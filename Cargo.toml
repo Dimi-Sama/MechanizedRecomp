@@ -1,0 +1,43 @@
+[workspace]
+resolver = "3"
+members = ["crates/*"]
+
+[workspace.package]
+version = "0.0.1"
+edition = "2024"
+publish = false
+# No license is selected yet: see THIRD_PARTY.md.
+
+[workspace.dependencies]
+mech-disc = { path = "crates/mech-disc" }
+mech-elf = { path = "crates/mech-elf" }
+mech-ppu = { path = "crates/mech-ppu" }
+mech-spu = { path = "crates/mech-spu" }
+mech-analysis = { path = "crates/mech-analysis" }
+mech-codegen = { path = "crates/mech-codegen" }
+mech-memory = { path = "crates/mech-memory" }
+mech-validation = { path = "crates/mech-validation" }
+anyhow = "1"
+rayon = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha1 = "0.10"
+sha2 = "0.10"
+
+[workspace.lints.clippy]
+# Shifts and masks read better without a pair of parentheses around every product.
+precedence = "allow"
+# `!(a <= b)` is how a comparison that is true for NaN is written.
+neg_cmp_op_on_partial_ord = "allow"
+
+[profile.dev]
+opt-level = 1
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+opt-level = 3
+debug = false
+
+[profile.release]
+debug = false
+strip = true

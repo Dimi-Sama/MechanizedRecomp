@@ -1,0 +1,19 @@
+# User-supplied game data and everything derived from it. Never commit.
+/Iso/
+/work/
+*.iso
+*.ISO
+*.elf
+*.self
+*.sprx
+*.prx
+*.pkg
+*.rap
+*.rif
+*.edat
+*.sdat
+*.PUP
+EBOOT*
+keys*.txt
+# Build output
+/target/
