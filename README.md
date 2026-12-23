@@ -3,17 +3,19 @@
 A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Verdict Day*. Targets: Windows and Linux on
 x86-64, with the Steam Deck as the performance yardstick.
 
-**The game does not run yet.** What exists: disc and executable inspection, whole-program analysis of the PPU code, a
-compiler that turns all of it into x86-64 code in seconds, and checks of that code against an independent interpreter.
-There is no runtime, no graphics, no audio and no SPU recompiler. See [known limitations](docs/known-limitations.md).
+**State: the USA version boots, and its first mission can be played.** Menus, pilot creation, saves, 3D graphics and sound
+work on Windows. Movies are not shown, there is no online play, and little beyond the first mission has been tried. It has
+not run on Linux or on a Steam Deck yet. See [known limitations](docs/known-limitations.md).
 
-No game data, firmware or keys are included. You need your own disc image and a decrypted `EBOOT.elf` made from it.
+No game data, firmware or keys are included. You need your own disc image, a decrypted `EBOOT.elf` made from it, and decrypted
+firmware modules.
 
 ## Use
 
 Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
 
     cargo build --release
+    mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>
     mech audit <disc.iso> <EBOOT.elf> <manifest.json>
     mech compare <a.iso> <a.elf> <b.iso> <b.elf> <report.md>
     mech report <manifest.json>... <report directory>
@@ -21,6 +23,19 @@ Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
     mech check <EBOOT.elf> [every Nth function] [seed]
     mech bench <EBOOT.elf> [every Nth function] [seed]
     cargo test --release        # needs no game data
+
+On Windows, `play.cmd` starts the game from `Iso/` and `work/`.
+
+| Pad | Keyboard | Pad | Keyboard |
+|---|---|---|---|
+| Left stick | W A S D | Right stick | I J K L |
+| Cross | Space or X | Circle | C or Escape |
+| Square | Z | Triangle | V |
+| L1, R1 | Q, E | L2, R2 | 1, 3 |
+| L3, R3 | F, G | Direction pad | Arrows |
+| Start | Enter | Select | Backspace |
+
+F11 switches to full screen. Gamepads work without setup.
 
 ## Read more
 

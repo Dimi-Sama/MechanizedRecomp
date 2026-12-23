@@ -65,6 +65,44 @@ impl GuestMemory {
     }
 }
 
+/// Notices which pages of a [`GuestMemory`] were written.
+pub struct Watch {
+    base: *mut u8,
+    /// For each page, the number of the question that found it written last.
+    seen: Vec<u32>,
+    count: u32,
+    found: Vec<*mut core::ffi::c_void>,
+}
+// SAFETY: the pointers are only addresses here; nothing is read or written through them.
+unsafe impl Send for Watch {}
+
+impl Watch {
+    /// The memory must outlive the watch, and only one watch of it may exist: asking resets what the system noted.
+    pub fn new(base: *mut u8) -> Watch {
+        Watch { base, seen: vec![0; SIZE / PAGE as usize], count: 0, found: Vec::new() }
+    }
+    /// A number that stays the same for this range of committed pages until something writes to a page of it. `None`
+    /// if the system cannot tell. Writes after the call show up in the next one.
+    pub fn version(&mut self, addr: u32, len: u32) -> Option<u32> {
+        let first = addr / PAGE;
+        let last = u32::try_from((addr as u64 + len.max(1) as u64 - 1) / PAGE as u64).ok()?;
+        if last as usize >= self.seen.len() {
+            return None;
+        }
+        let pages = (last + 1 - first) as usize;
+        self.found.resize(self.found.len().max(pages), std::ptr::null_mut());
+        // SAFETY: the pages are inside the reservation, as just checked; the list has room for each of them.
+        let n = unsafe { os::written(self.base.add((first * PAGE) as usize), pages, &mut self.found)? };
+        if n > 0 {
+            self.count = self.count.checked_add(1)?;
+            for p in &self.found[..n] {
+                self.seen[(*p as usize - self.base as usize) / PAGE as usize] = self.count;
+            }
+        }
+        self.seen[first as usize..=last as usize].iter().copied().max()
+    }
+}
+
 impl Drop for GuestMemory {
     fn drop(&mut self) {
         // SAFETY: `base` came from `reserve` with this size and is not used again.
@@ -75,18 +113,34 @@ impl Drop for GuestMemory {
 #[cfg(windows)]
 mod os {
     use windows_sys::Win32::System::Memory::*;
+    /// From `memoryapi.h` and `winnt.h`; the crate leaves them out.
+    const MEM_WRITE_WATCH: u32 = 0x20_0000;
+    const WRITE_WATCH_FLAG_RESET: u32 = 1;
+
     pub fn reserve(len: usize) -> *mut u8 {
         // SAFETY: asks for new address space only.
-        unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE, PAGE_NOACCESS).cast() }
+        unsafe { VirtualAlloc(std::ptr::null(), len, MEM_RESERVE | MEM_WRITE_WATCH, PAGE_NOACCESS).cast() }
     }
     /// # Safety
     /// The range must be inside a reservation made by [`reserve`].
     pub unsafe fn commit(at: *mut u8, len: usize) -> bool {
         unsafe { !VirtualAlloc(at.cast(), len, MEM_COMMIT, PAGE_READWRITE).is_null() }
     }
+    /// Lists the pages written since the last call for them.
+    ///
+    /// # Safety
+    /// The pages must be inside a reservation made by [`reserve`].
+    pub unsafe fn written(at: *mut u8, pages: usize, list: &mut [*mut core::ffi::c_void]) -> Option<usize> {
+        let (mut n, mut size) = (list.len().min(pages), 0);
+        let len = pages * super::PAGE as usize;
+        let list = list.as_mut_ptr();
+        // SAFETY: the caller gives pages of a reservation, and `n` is no more than `list` has room for.
+        (unsafe { GetWriteWatch(WRITE_WATCH_FLAG_RESET, at.cast(), len, list, &mut n, &mut size) } == 0).then_some(n)
+    }
     /// # Safety
     /// `at` must come from [`reserve`] and not be used afterwards.
     pub unsafe fn release(at: *mut u8, _: usize) {
+        // SAFETY: the caller gives the start of a reservation that nothing uses any more.
         unsafe { VirtualFree(at.cast(), 0, MEM_RELEASE) };
     }
 }
@@ -102,11 +156,20 @@ mod os {
     /// # Safety
     /// The range must be inside a reservation made by [`reserve`].
     pub unsafe fn commit(at: *mut u8, len: usize) -> bool {
+        // SAFETY: the caller gives a range inside our own reservation.
         unsafe { libc::mprotect(at.cast(), len, libc::PROT_READ | libc::PROT_WRITE) == 0 }
+    }
+    /// Not known here yet. Linux 6.7 has `PAGEMAP_SCAN` for it.
+    ///
+    /// # Safety
+    /// None needed; the signature is the same for every system.
+    pub unsafe fn written(_: *mut u8, _: usize, _: &mut [*mut core::ffi::c_void]) -> Option<usize> {
+        None
     }
     /// # Safety
     /// `at` must come from [`reserve`] with this length and not be used afterwards.
     pub unsafe fn release(at: *mut u8, len: usize) {
+        // SAFETY: the caller gives a whole reservation that nothing uses any more.
         unsafe { libc::munmap(at.cast(), len) };
     }
 }
@@ -114,6 +177,24 @@ mod os {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(windows)]
+    fn a_write_changes_the_version_of_its_page() {
+        let mut m = GuestMemory::new().unwrap();
+        m.commit(0x2_0000, 0x4000).unwrap();
+        m.get_mut(0x2_0000, 0x4000).unwrap().fill(1);
+        let mut w = Watch::new(m.base());
+        let (all, last) = (w.version(0x2_0000, 0x4000), w.version(0x2_3000, 0x1000));
+        assert!(all.is_some());
+        assert_eq!(all, w.version(0x2_0000, 0x4000));
+        m.get_mut(0x2_1ffc, 4).unwrap().fill(2);
+        // Asking for one range must not hide the write from another that shares the page.
+        let part = w.version(0x2_1000, 0x1000);
+        assert!(part > all);
+        assert_eq!(part, w.version(0x2_0000, 0x4000));
+        assert_eq!(last, w.version(0x2_3000, 0x1000));
+    }
 
     #[test]
     fn only_committed_pages_are_reachable() {

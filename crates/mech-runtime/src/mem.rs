@@ -1,0 +1,211 @@
+//! Guest memory shared by every thread of the running program.
+//!
+//! There is one reservation per process. Guest threads race on it as they would on the console, so everything here goes
+//! through raw pointers, and values that threads hand to each other go through atomics.
+
+use anyhow::Result;
+use mech_memory::GuestMemory;
+use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
+
+static BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
+static MEMORY: OnceLock<Mutex<GuestMemory>> = OnceLock::new();
+
+pub fn init() -> Result<()> {
+    let m = GuestMemory::new()?;
+    BASE.store(m.base(), Ordering::Release);
+    assert!(MEMORY.set(Mutex::new(m)).is_ok(), "memory is set up once");
+    Ok(())
+}
+
+pub fn base() -> *mut u8 {
+    BASE.load(Ordering::Relaxed)
+}
+
+/// Makes a range usable. It never becomes unusable again.
+pub fn commit(addr: u32, len: u32) -> Result<()> {
+    MEMORY.get().unwrap().lock().unwrap().commit(addr, len)
+}
+
+pub fn is_mapped(addr: u32, len: u32) -> bool {
+    MEMORY.get().unwrap().lock().unwrap().is_committed(addr, len as usize)
+}
+
+fn at(addr: u32) -> *mut u8 {
+    // SAFETY: any 32-bit offset is inside the reservation. An access to a page that is not committed faults on the host,
+    // and the fault handler reports it as the guest's.
+    unsafe { base().add(addr as usize) }
+}
+
+macro_rules! access {
+    ($read:ident, $write:ident, $t:ty) => {
+        pub fn $read(addr: u32) -> $t {
+            // SAFETY: see `at`. Unaligned addresses are allowed.
+            <$t>::from_be(unsafe { at(addr).cast::<$t>().read_unaligned() })
+        }
+        pub fn $write(addr: u32, v: $t) {
+            // SAFETY: see `at`.
+            unsafe { at(addr).cast::<$t>().write_unaligned(v.to_be()) }
+        }
+    };
+}
+access!(r8, w8, u8);
+access!(r16, w16, u16);
+access!(r32, w32, u32);
+access!(r64, w64, u64);
+
+/// A guest range as a host slice, for bulk copies.
+///
+/// The slice aliases memory that other guest threads can reach. It is only handed to code that copies bytes in or out,
+/// for which a torn value is what the console would give too.
+#[allow(clippy::mut_from_ref)]
+pub fn bytes<'a>(addr: u32, len: u32) -> &'a mut [u8] {
+    assert!(addr as u64 + len as u64 <= 1 << 32, "range {addr:#x}+{len:#x} leaves the address space");
+    // SAFETY: inside the reservation, which is never released while the program runs.
+    unsafe { std::slice::from_raw_parts_mut(at(addr), len as usize) }
+}
+
+/// Copies like an SPU does into memory that another processor reads from front to back while it is written.
+///
+/// The console changes a line of 128 bytes at once. Here its first word changes last, so that a reader who waits for a
+/// word also finds what follows it in the line. `addr` and the length are multiples of 8.
+pub fn write_lines(addr: u32, data: &[u8]) {
+    let mut at = 0;
+    while at < data.len() {
+        let end = data.len().min(at + 128 - (addr as usize + at) % 128);
+        for n in (at..end).step_by(8).rev() {
+            let v = u64::from_ne_bytes(data[n..n + 8].try_into().unwrap());
+            atomic64(addr + n as u32).store(v, Ordering::Release);
+        }
+        at = end;
+    }
+}
+
+pub fn cstr(addr: u32) -> String {
+    if addr == 0 {
+        return String::new();
+    }
+    let mut v = Vec::new();
+    while v.len() < 4096 {
+        match r8(addr + v.len() as u32) {
+            0 => break,
+            c => v.push(c),
+        }
+    }
+    String::from_utf8_lossy(&v).into_owned()
+}
+
+/// Writes a zero-terminated string into a field of `size` bytes, cutting it if needed.
+pub fn put_cstr(addr: u32, size: u32, s: &str) {
+    let n = s.len().min(size as usize - 1);
+    let b = bytes(addr, size);
+    b.fill(0);
+    b[..n].copy_from_slice(&s.as_bytes()[..n]);
+}
+
+/// The word at an aligned address as an atomic. Its value is big-endian.
+pub fn atomic32(addr: u32) -> &'static AtomicU32 {
+    assert!(addr & 3 == 0, "unaligned atomic at {addr:#x}");
+    // SAFETY: aligned, inside the reservation, and the reservation lives as long as the process.
+    unsafe { AtomicU32::from_ptr(at(addr).cast()) }
+}
+pub fn atomic64(addr: u32) -> &'static AtomicU64 {
+    assert!(addr & 7 == 0, "unaligned atomic at {addr:#x}");
+    // SAFETY: as above.
+    unsafe { AtomicU64::from_ptr(at(addr).cast()) }
+}
+/// Compares and exchanges a guest word; true if it was exchanged.
+pub fn cas32(addr: u32, old: u32, new: u32) -> bool {
+    atomic32(addr).compare_exchange(old.to_be(), new.to_be(), Ordering::SeqCst, Ordering::SeqCst).is_ok()
+}
+pub fn load32(addr: u32) -> u32 {
+    u32::from_be(atomic32(addr).load(Ordering::SeqCst))
+}
+pub fn store32(addr: u32, v: u32) {
+    atomic32(addr).store(v.to_be(), Ordering::SeqCst);
+}
+
+/// Lock lines. The SPU's 128-byte store-conditional and the PPU's `stwcx.` both take the lock of their line, so neither
+/// sees the other half done.
+const LINES: usize = 1024;
+static LINE_LOCKS: [Mutex<()>; LINES] = [const { Mutex::new(()) }; LINES];
+pub fn lock_line(addr: u32) -> std::sync::MutexGuard<'static, ()> {
+    LINE_LOCKS[(addr >> 7) as usize % LINES].lock().unwrap()
+}
+
+/// SPUs that sleep until their reserved line changes. Conditional stores of either processor wake them.
+pub struct LineWait {
+    pub sleepers: AtomicU32,
+    pub gate: Mutex<()>,
+    pub signal: std::sync::Condvar,
+}
+static LINE_WAITS: [LineWait; LINES] =
+    [const { LineWait { sleepers: AtomicU32::new(0), gate: Mutex::new(()), signal: std::sync::Condvar::new() } };
+        LINES];
+pub fn line_wait(addr: u32) -> &'static LineWait {
+    &LINE_WAITS[(addr >> 7) as usize % LINES]
+}
+/// Tells sleeping SPUs that a line was written.
+pub fn line_changed(addr: u32) {
+    let w = line_wait(addr);
+    if w.sleepers.load(Ordering::SeqCst) != 0 {
+        let _g = w.gate.lock().unwrap();
+        w.signal.notify_all();
+    }
+}
+
+/// The user memory the console gives an application, and the ranges handed out so far.
+pub struct Heap {
+    start: u32,
+    end: u32,
+    used: std::collections::BTreeMap<u32, u32>,
+}
+impl Heap {
+    pub const fn new(start: u32, end: u32) -> Heap {
+        Heap { start, end, used: std::collections::BTreeMap::new() }
+    }
+    /// First fit, cleared to zero.
+    pub fn take(&mut self, size: u32, align: u32) -> Option<u32> {
+        let at = self.take_address(size, align)?;
+        commit(at, size).ok()?;
+        bytes(at, size).fill(0);
+        Some(at)
+    }
+    /// First fit, addresses only.
+    pub fn take_address(&mut self, size: u32, align: u32) -> Option<u32> {
+        let mut at = self.start;
+        for (&a, &n) in &self.used {
+            if at as u64 + size as u64 <= a as u64 {
+                break;
+            }
+            at = (a + n).checked_next_multiple_of(align)?;
+        }
+        (at as u64 + size as u64 <= self.end as u64).then_some(())?;
+        self.used.insert(at, size);
+        Some(at)
+    }
+    pub fn give(&mut self, addr: u32) -> Option<u32> {
+        self.used.remove(&addr)
+    }
+    pub fn size_of(&self, addr: u32) -> Option<u32> {
+        self.used.get(&addr).copied()
+    }
+    pub fn total(&self) -> u32 {
+        self.used.values().sum()
+    }
+}
+
+/// `sys_memory_allocate` and mapped shared memory.
+pub static USER: Mutex<Heap> = Mutex::new(Heap::new(0x3000_0000, 0x4000_0000));
+/// Thread stacks.
+pub static STACKS: Mutex<Heap> = Mutex::new(Heap::new(0xd000_0000, 0xe000_0000));
+/// Small blocks the runtime itself needs in guest memory: thread-local storage, descriptors, strings.
+pub static SYSTEM: Mutex<Heap> = Mutex::new(Heap::new(0x2800_0000, 0x3000_0000));
+
+pub fn system(size: u32) -> u32 {
+    SYSTEM.lock().unwrap().take(size.next_multiple_of(16), 16).expect("runtime memory is used up")
+}
+/// The same at a multiple of `align`.
+pub fn system_aligned(size: u32, align: u32) -> u32 {
+    SYSTEM.lock().unwrap().take(size.next_multiple_of(16), align).expect("runtime memory is used up")
+}

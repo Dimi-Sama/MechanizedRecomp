@@ -4,6 +4,7 @@
 //! Decryption is deliberately absent. [`SelfHeader`] only reports what a wrapper says about itself.
 
 pub mod nid;
+pub mod prx;
 
 use anyhow::{Context, Result, ensure};
 use serde::Serialize;
@@ -113,6 +114,8 @@ pub struct Elf {
     pub entry: u64,
     pub segments: Vec<Segment>,
     pub sections: Vec<Section>,
+    /// TOC bases known from linked modules.
+    pub tocs: Vec<u32>,
 }
 
 impl Elf {
@@ -153,7 +156,7 @@ impl Elf {
                 })
             })
             .collect::<Result<Vec<_>>>()?;
-        Ok(Elf { data, entry, segments, sections })
+        Ok(Elf { data, entry, segments, sections, tocs: Vec::new() })
     }
 
     /// File-backed bytes at a guest address, up to the end of its segment.
@@ -162,6 +165,17 @@ impl Elf {
             let d = (addr as u64).checked_sub(s.vaddr).filter(|d| *d < s.file_size)?;
             self.data.get((s.offset + d) as usize..(s.offset + s.file_size) as usize)
         })
+    }
+
+    /// Changes a word that is backed by the file.
+    fn write_u32(&mut self, addr: u32, v: u32) -> Result<()> {
+        let at = self.segments.iter().filter(|s| s.kind == PT_LOAD).find_map(|s| {
+            let d = (addr as u64).checked_sub(s.vaddr).filter(|d| d + 4 <= s.file_size)?;
+            Some((s.offset + d) as usize)
+        });
+        let at = at.with_context(|| format!("no file data at {addr:#x}"))?;
+        self.data[at..at + 4].copy_from_slice(&v.to_be_bytes());
+        Ok(())
     }
 
     pub fn u32_at(&self, addr: u32) -> Option<u32> {
@@ -215,14 +229,18 @@ impl Elf {
         let Some(p) = self.special(PT_PROC_PRX_PARAM) else { return Ok(Vec::new()) };
         let b = Be(p);
         ensure!(b.u32(4)? == 0x1b43_4cec, "bad module parameter magic");
-        let (mut at, end) = (b.u32(24)?, b.u32(28)?);
+        self.import_table(b.u32(24)?, b.u32(28)?)
+    }
+
+    fn import_table(&self, mut at: u32, end: u32) -> Result<Vec<Import>> {
         let names = nid::table();
         let mut out = Vec::new();
         while at < end {
             let stub = Be(self.at(at).with_context(|| format!("import table at {at:#x}"))?);
             let size = stub.u8(0)? as u32;
             ensure!(size >= 0x2c, "import record of {size} bytes at {at:#x}");
-            let functions = stub.u16(6)? as u32;
+            let (functions, variables) = (stub.u16(6)? as u32, stub.u16(8)?);
+            ensure!(variables == 0, "imported variables are not supported");
             let name_at = stub.u32(16)?;
             let module = cstr(self.at(name_at).context("module name")?, 0);
             let (nids, slots) = (stub.u32(20)?, stub.u32(24)?);

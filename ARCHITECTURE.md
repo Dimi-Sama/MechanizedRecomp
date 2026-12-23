@@ -10,11 +10,13 @@
 | `mech-disc` | Disc regions, ISO 9660 with multi-extent files, PARAM.SFO, archive index (BHD5) |
 | `mech-elf` | SELF header, ELF, imports and their names, embedded SPU programs |
 | `mech-ppu` | PPU/VMX decoder and the reference interpreter |
-| `mech-spu` | SPU decoder. No translation yet |
+| `mech-spu` | SPU decoder and interpreter |
 | `mech-analysis` | Functions, blocks, jump tables; pairing of functions between regions |
-| `mech-codegen` | PPU code to x86-64 through Cranelift |
+| `mech-codegen` | PPU and SPU code to x86-64 through Cranelift |
 | `mech-memory` | 4 GB guest address reservation, committed on demand |
 | `mech-validation` | Native code against the interpreter: single instructions and whole functions |
+| `mech-runtime` | Threads, kernel, libraries, SPU units, RSX command stream, files, sound, input, window |
+| `mech-video` | RSX state to Vulkan 1.3: shaders, targets, textures, transfers |
 | `mech-cli` | The `mech` command |
 
 ## Generated code
@@ -28,6 +30,22 @@
 - Rare instructions call the interpreter, one at a time, by design; `mech recompile` lists them. An instruction with no
   translation is a compile error for its function.
 - Baseline: the Steam Deck's Zen 2 (AVX2, FMA, BMI, LZCNT). AVX-512 is never used.
+
+## Running the game
+
+- The PPU program and two firmware modules (SPURS and its job queue) are linked and compiled at every start, in seconds.
+  SPURS schedules most of the game's work, so its own code runs. All other libraries are written anew in Rust.
+- Each guest thread and each SPU is a host thread. SPU programs are compiled region by region when they are first met;
+  `MECH_SPU_CHECK=1` runs the interpreter beside them and stops at the first difference.
+- One host thread reads the RSX command stream and records Vulkan commands. Programs are translated to WGSL, then to SPIR-V.
+- Drawn surfaces stay on the GPU, by address. A texture whose memory was drawn into is made from the surfaces there, also when
+  colour is read as depth, or faces and levels were drawn one by one. Targets in main memory are written back before the
+  program is told that drawing is done, because it reads them: machine paint is drawn, then compressed on an SPU.
+- Textures are read again when a page of theirs was written. Windows tells which; elsewhere a digest does.
+- What is missing stops the program with its name, or prints a note if only the picture suffers.
+
+Settings for looking inside are environment variables: `MECH_STATS` (times per picture), `MECH_PROFILE=file` (where threads
+spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`.
 
 ## How correctness is checked
 

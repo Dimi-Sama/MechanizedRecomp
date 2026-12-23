@@ -1,0 +1,210 @@
+//! Host input: keyboard and gamepads, merged into the program's first controller.
+
+use crate::hle::io::{PAD, Pad};
+use crate::hle::osk;
+use crate::thread;
+use std::sync::Mutex;
+use std::time::Duration;
+use winit::keyboard::KeyCode;
+
+/// Bits of `Pad::buttons`.
+const NAMES: [(&str, u16); 16] = [
+    ("l2", 0),
+    ("r2", 1),
+    ("l1", 2),
+    ("r1", 3),
+    ("triangle", 4),
+    ("circle", 5),
+    ("cross", 6),
+    ("square", 7),
+    ("select", 8),
+    ("l3", 9),
+    ("r3", 10),
+    ("start", 11),
+    ("up", 12),
+    ("right", 13),
+    ("down", 14),
+    ("left", 15),
+];
+
+const MIDDLE: Pad = Pad { buttons: 0, sticks: [128; 4] };
+/// Keyboard, gamepad, and `MECH_INPUT`.
+static SOURCES: Mutex<[Pad; 3]> = Mutex::new([MIDDLE; 3]);
+
+fn update(n: usize, change: impl FnOnce(&mut Pad)) {
+    let mut s = SOURCES.lock().unwrap();
+    change(&mut s[n]);
+    let mut all = MIDDLE;
+    for p in s.iter() {
+        all.buttons |= p.buttons;
+        for (a, v) in all.sticks.iter_mut().zip(p.sticks) {
+            // The source that pushes a stick furthest wins.
+            if v.abs_diff(128) > a.abs_diff(128) {
+                *a = v;
+            }
+        }
+    }
+    *PAD.lock().unwrap() = all;
+}
+
+pub fn key(code: KeyCode, down: bool) {
+    use KeyCode as K;
+    let button = |bit: u16| update(0, |p| if down { p.buttons |= 1 << bit } else { p.buttons &= !(1 << bit) });
+    let stick = |n: usize, v: u8| {
+        update(0, |p| {
+            if down {
+                p.sticks[n] = v
+            } else if p.sticks[n] == v {
+                p.sticks[n] = 128
+            }
+        })
+    };
+    match code {
+        K::KeyQ => button(2),
+        K::KeyE => button(3),
+        K::Digit1 => button(0),
+        K::Digit3 => button(1),
+        K::KeyV => button(4),
+        K::KeyC | K::Escape => button(5),
+        K::Space | K::KeyX => button(6),
+        K::KeyZ => button(7),
+        K::Backspace => button(8),
+        K::KeyF => button(9),
+        K::KeyG => button(10),
+        K::Enter => button(11),
+        K::ArrowUp => button(12),
+        K::ArrowRight => button(13),
+        K::ArrowDown => button(14),
+        K::ArrowLeft => button(15),
+        K::KeyA => stick(2, 0),
+        K::KeyD => stick(2, 255),
+        K::KeyW => stick(3, 0),
+        K::KeyS => stick(3, 255),
+        K::KeyJ => stick(0, 0),
+        K::KeyL => stick(0, 255),
+        K::KeyI => stick(1, 0),
+        K::KeyK => stick(1, 255),
+        _ => {}
+    }
+}
+
+/// Bits for names like `up+cross`; sticks as `lx-`, `lx+`, `ly-`, ... for a full push.
+fn parse(names: &str) -> Pad {
+    let mut pad = MIDDLE;
+    for name in names.split('&').flat_map(|n| if n.ends_with('+') { vec![n] } else { n.split('+').collect() }) {
+        let stick = ["rx", "ry", "lx", "ly"].iter().position(|s| name.starts_with(s));
+        if let Some(n) = NAMES.iter().find(|n| n.0 == name) {
+            pad.buttons |= 1 << n.1;
+        } else if let Some(n) = stick {
+            pad.sticks[n] = if name.ends_with('-') { 0 } else { 255 };
+        } else {
+            eprintln!("no button is called {name}");
+        }
+    }
+    pad
+}
+fn press(names: &str, time: f64) {
+    let pad = parse(names);
+    update(2, |p| *p = pad);
+    std::thread::sleep(Duration::from_secs_f64(time.clamp(0.0, 600.0)));
+    update(2, |p| *p = MIDDLE);
+}
+
+/// `MECH_INPUT="12.5:cross 14:start+up"` presses buttons at these seconds, for runs that nobody watches.
+fn script(text: &str) {
+    for part in text.split_whitespace() {
+        let Some((at, names)) = part.split_once(':') else { continue };
+        let Ok(at) = at.parse::<f64>() else { continue };
+        std::thread::sleep(Duration::from_secs_f64(at.max(0.0)).saturating_sub(thread::since_boot()));
+        press(names, 0.12);
+    }
+}
+
+/// `MECH_CONTROL=file` follows a file while it grows. Lines: `press cross 0.2`, `wait 1`, `shot name.png`, `text name`,
+/// `frame folder` (records a frame), `state` (says where all threads are), `quit`.
+fn follow(path: &str) {
+    let mut done = 0;
+    loop {
+        let text = std::fs::read_to_string(path).unwrap_or_default();
+        let whole = text.rfind('\n').map_or(0, |n| n + 1);
+        for line in text.get(done..whole).unwrap_or_default().lines() {
+            let words: Vec<&str> = line.split_whitespace().collect();
+            let number = |n: usize, or: f64| words.get(n).and_then(|w| w.parse().ok()).unwrap_or(or);
+            match words[..] {
+                ["press", names, ..] => {
+                    press(names, number(2, 0.12));
+                    std::thread::sleep(Duration::from_millis(80));
+                }
+                ["wait", ..] => std::thread::sleep(Duration::from_secs_f64(number(1, 1.0).clamp(0.0, 600.0))),
+                ["shot", name] => mech_video::ask_picture(name.into()),
+                ["frame", folder] => mech_video::ask_record(folder.into()),
+                ["text", text] => {
+                    osk::typed(text);
+                    osk::finish(0);
+                }
+                // Where every thread is, without stopping.
+                ["state"] => crate::hle::describe(),
+                ["quit"] => crate::exit_process(0),
+                _ => eprintln!("MECH_CONTROL: {line}"),
+            }
+        }
+        done = whole.max(done);
+        std::thread::sleep(Duration::from_millis(30));
+    }
+}
+
+fn gamepads() {
+    let mut g = match gilrs::Gilrs::new() {
+        Ok(g) => g,
+        Err(e) => return eprintln!("note: no gamepads: {e}"),
+    };
+    loop {
+        let Some(e) = g.next_event_blocking(None) else { continue };
+        use gilrs::{Axis, Button as B};
+        let pad = g.gamepad(e.id);
+        let on = [
+            (B::LeftTrigger, 2),
+            (B::RightTrigger, 3),
+            (B::North, 4),
+            (B::East, 5),
+            (B::South, 6),
+            (B::West, 7),
+            (B::Select, 8),
+            (B::LeftThumb, 9),
+            (B::RightThumb, 10),
+            (B::Start, 11),
+            (B::DPadUp, 12),
+            (B::DPadRight, 13),
+            (B::DPadDown, 14),
+            (B::DPadLeft, 15),
+        ];
+        let mut buttons = on.iter().fold(0, |m, (b, bit)| m | (pad.is_pressed(*b) as u16) << bit);
+        // Analog triggers count from a third of their way.
+        for (b, bit) in [(B::LeftTrigger2, 0), (B::RightTrigger2, 1)] {
+            let deep = pad.button_data(b).is_some_and(|d| d.value() > 0.33);
+            buttons |= (deep as u16) << bit;
+        }
+        let axis = |a, sign: f32| (128.0 + pad.value(a) * sign * 127.5).clamp(0.0, 255.0) as u8;
+        let sticks = [
+            axis(Axis::RightStickX, 1.0),
+            axis(Axis::RightStickY, -1.0),
+            axis(Axis::LeftStickX, 1.0),
+            axis(Axis::LeftStickY, -1.0),
+        ];
+        let gone = !pad.is_connected();
+        update(1, |p| *p = if gone { MIDDLE } else { Pad { buttons, sticks } });
+    }
+}
+
+pub fn start() {
+    let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
+        std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
+    };
+    spawn("gamepads", Box::new(gamepads));
+    if let Ok(text) = std::env::var("MECH_INPUT") {
+        spawn("input script", Box::new(move || script(&text)));
+    }
+    if let Ok(path) = std::env::var("MECH_CONTROL") {
+        spawn("control", Box::new(move || follow(&path)));
+    }
+}

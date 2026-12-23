@@ -17,6 +17,8 @@ mech-analysis = { path = "crates/mech-analysis" }
 mech-codegen = { path = "crates/mech-codegen" }
 mech-memory = { path = "crates/mech-memory" }
 mech-validation = { path = "crates/mech-validation" }
+mech-video = { path = "crates/mech-video" }
+mech-runtime = { path = "crates/mech-runtime" }
 anyhow = "1"
 rayon = "1"
 serde = { version = "1", features = ["derive"] }
@@ -29,6 +31,10 @@ sha2 = "0.10"
 precedence = "allow"
 # `!(a <= b)` is how a comparison that is true for NaN is written.
 neg_cmp_op_on_partial_ord = "allow"
+# The types in question are private and used in one place each.
+type_complexity = "allow"
+# Reads better in a chain of iterators.
+chunks_exact_to_as_chunks = "allow"
 
 [profile.dev]
 opt-level = 1

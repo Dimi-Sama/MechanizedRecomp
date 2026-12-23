@@ -94,34 +94,6 @@
       "magic": "..M."
     },
     {
-      "path": "/PS3_GAME/USRDIR/BIND/DVDBND5_LAYER0.BHD",
-      "size": 290304,
-      "extents": 1,
-      "sha256": "6d4637f0550b5ecae064aa9a0c578f123f52afe61b01c96a4d3dd52c7d8d7295",
-      "magic": "BHD5"
-    },
-    {
-      "path": "/PS3_GAME/USRDIR/BIND/DVDBND_LAYER0.BDT",
-      "size": 5519661441,
-      "extents": 6,
-      "sha256": "868f6a4f8668cfb58f8e43a4894d62544b92352c2d51918ac4a45e09718b76fb",
-      "magic": "BDF3"
-    },
-    {
-      "path": "/PS3_GAME/USRDIR/BIND/SCRIPT_BDT.SDAT",
-      "size": 3393680,
-      "extents": 1,
-      "sha256": "a88813d30b0267e9d28fcccee8a3244fb00320d11aba3dcfc6e95cc07636b0a6",
-      "magic": "NPD."
-    },
-    {
-      "path": "/PS3_GAME/USRDIR/BIND/SCRIPT_BHD.SDAT",
-      "size": 54368,
-      "extents": 1,
-      "sha256": "17e4b3aa61e2a97ae87c01cc754526984405fa08ad4c86249a4026cc4b1fbe9a",
-      "magic": "NPD."
-    },
-    {
       "path": "/PS3_GAME/USRDIR/EBOOT.BIN",
       "size": 12350128,
       "extents": 1,
@@ -129,294 +101,322 @@
       "magic": "SCE."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE100_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/bind/dvdbnd5_layer0.bhd",
+      "size": 290304,
+      "extents": 1,
+      "sha256": "6d4637f0550b5ecae064aa9a0c578f123f52afe61b01c96a4d3dd52c7d8d7295",
+      "magic": "BHD5"
+    },
+    {
+      "path": "/PS3_GAME/USRDIR/bind/dvdbnd_layer0.bdt",
+      "size": 5519661441,
+      "extents": 6,
+      "sha256": "868f6a4f8668cfb58f8e43a4894d62544b92352c2d51918ac4a45e09718b76fb",
+      "magic": "BDF3"
+    },
+    {
+      "path": "/PS3_GAME/USRDIR/bind/script.bdt.sdat",
+      "size": 3393680,
+      "extents": 1,
+      "sha256": "a88813d30b0267e9d28fcccee8a3244fb00320d11aba3dcfc6e95cc07636b0a6",
+      "magic": "NPD."
+    },
+    {
+      "path": "/PS3_GAME/USRDIR/bind/script.bhd.sdat",
+      "size": 54368,
+      "extents": 1,
+      "sha256": "17e4b3aa61e2a97ae87c01cc754526984405fa08ad4c86249a4026cc4b1fbe9a",
+      "magic": "NPD."
+    },
+    {
+      "path": "/PS3_GAME/USRDIR/license/net_license100.bin.sdat",
       "size": 672,
       "extents": 1,
       "sha256": "fff1b917a34b8d8fc9957a106a7eb971aff40402d049547b9f46b7b7782c98a7",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE101_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license101.bin.sdat",
       "size": 656,
       "extents": 1,
       "sha256": "7cbf8f494916194b0e3f57fc22cd0b13286a62b3782c7937b0bfadd6453ba92e",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE102_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license102.bin.sdat",
       "size": 656,
       "extents": 1,
       "sha256": "ae56e6b796dc682f1c382439b58f92a5c5dc3c1b1c17f071d0bcfbc46d76e65d",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE103_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license103.bin.sdat",
       "size": 1120,
       "extents": 1,
       "sha256": "84314baf507f15e2177c7dfaf23138bddf043c6637a811c18bb08cd8609d3089",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE104_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license104.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "0b75ce3358b3d9d7d524b152411ba82e0f3d74b5e58dcc419b880cc25df7c0eb",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE105_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license105.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "82139a6958777d3fbeb5a9bb762b830905b42631477d35006900cd7ee20156a8",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE106_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license106.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "90462ebcadeccb04b54e9f28f169920855f6ae799ab8bf35418ed3c2a25ed1c7",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE107_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license107.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "0ce129f2268c2463e97ea24fc3ca01954348e1da34b67e76ebd9269977852611",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE108_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license108.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "b92e0ed667abf2c06551d89d9d0d427082292d665973a056b498b29c7cf097d9",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE109_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license109.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "35deb700f0410d68d4862e54f46dc6a06cd3c19130d23047fb5159842cfcdc3e",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE190_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license190.bin.sdat",
       "size": 1616,
       "extents": 1,
       "sha256": "95885319181f430f11fe905c9f2c7e6ccfcde3902e63caca38e4426d2b8c39f7",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE200_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license200.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "beaa559684fdd68cfd8aa548be22d57d21d9a1b36cef4f5d18e602c550190dca",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE201_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license201.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "b210321f308bcca3b482d33f9fcf71f99b19e8db4ae3e263a119382445d505d2",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE202_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license202.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "9798c658421e16ac0162429ffaeb3244594b2ab24a7d8ab45b0ab369c49aaabc",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE203_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license203.bin.sdat",
       "size": 512,
       "extents": 1,
       "sha256": "d3692e8f7af9933f126a67e8f1481d529c4dc83ac073406019b4b31002fbcd2b",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE290_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license290.bin.sdat",
       "size": 640,
       "extents": 1,
       "sha256": "29ad2f1cdcc13f532bdcea5e018a48cd79f3a54c3c7b7077642388796018ca42",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/LICENSE/NET_LICENSE300_BIN.SDAT",
+      "path": "/PS3_GAME/USRDIR/license/net_license300.bin.sdat",
       "size": 1888,
       "extents": 1,
       "sha256": "e66010ddba08f3ef5ef9f91b5898f598ce98564c4b81367561a2b233b8e96e22",
       "magic": "NPD."
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/CHAP00_MOVIE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/chap00_movie.pam",
       "size": 2691072,
       "extents": 1,
       "sha256": "950d06b0bbb288e3dc2a4c1afab8548f8400394554beb84da8a0ffcd4f7c9fcb",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/DUMMY_MOH.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/dummy_moh.pam",
       "size": 2535424,
       "extents": 1,
       "sha256": "6c21deaa071c3b434b4ffa4f33a0f4ad0232bbc4a3050c5b5292693e239a3efa",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/EGF_EMBLEM.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/egf_emblem.pam",
       "size": 2922496,
       "extents": 1,
       "sha256": "24ac9e0e97cfd533f40900f196725b40d77d69661035e77bed7da11a160ae642",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/EGF_NEWS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/egf_news.pam",
       "size": 4384768,
       "extents": 1,
       "sha256": "b820a5c40c6a418a32f4a40f2df4a1e09b817bb9161c38b0fee809c6d3f5b06a",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/ENDWAR_ALLDEATH.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/endwar_alldeath.pam",
       "size": 12881920,
       "extents": 1,
       "sha256": "7a80267a52a48aa67902407d1b981894bdff434a8504778cc8bf9062c7bd2e3c",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/ENDWAR_DRAW.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/endwar_draw.pam",
       "size": 12881920,
       "extents": 1,
       "sha256": "7a80267a52a48aa67902407d1b981894bdff434a8504778cc8bf9062c7bd2e3c",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/ENDWAR_EGF.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/endwar_egf.pam",
       "size": 14858240,
       "extents": 1,
       "sha256": "60475415b06564d12c1ba9718c6cb6691f7be8047d8136c44795c587fc4a977f",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/ENDWAR_SIRIUS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/endwar_sirius.pam",
       "size": 14862336,
       "extents": 1,
       "sha256": "a78b8fb2151cc1170b19e8d1b667811653567281800493313bd15faf180e72bc",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/ENDWAR_VENIDE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/endwar_venide.pam",
       "size": 14862336,
       "extents": 1,
       "sha256": "77bfffca2040d54a65b7f34457500138c7dc700e8891910dd164383f9ad6ebbe",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/INISETTINGS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/inisettings.pam",
       "size": 21125120,
       "extents": 1,
       "sha256": "20b788d4a971f5d71e19a3964cfa867743f1c5ad958020d8c5e81b8d9ca156db",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/MOH_EMBLEM.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/moh_emblem.pam",
       "size": 4380672,
       "extents": 1,
       "sha256": "c48fcd6a1903092a4b474982e307245d6f97a149c18d7c26ca3914525831f222",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/MONITOR_TEST01.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/monitor_test01.pam",
       "size": 649216,
       "extents": 1,
       "sha256": "80eff899c859717c315dcb465688d8736cd81e738d5e31f891907b7aa25e77d0",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/OPENWAR_NEWS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/openwar_news.pam",
       "size": 10233856,
       "extents": 1,
       "sha256": "b0cc2e650689b78b5f1595a41626c95bbc897eef03f40aace3a8eb21ee8e9a81",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/PROLOGUE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/prologue.pam",
       "size": 121788416,
       "extents": 1,
       "sha256": "7c6485ed3f7d99f6ca55335814fe2c1770fac876ac66edcd976b0d566cd2df30",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/SIRIUS_EMBLEM.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/sirius_emblem.pam",
       "size": 2920448,
       "extents": 1,
       "sha256": "dbf62e7aa699d0a9262c6906b854343d6ec028f85a108d3a0effed0f98d95276",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/SIRIUS_NEWS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/sirius_news.pam",
       "size": 4384768,
       "extents": 1,
       "sha256": "23e01b44df58c48db3a3b3963bb53094256f0e2e7a0f6c80cdce60228f6e9a6b",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_ADV_MOVE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_adv_move.pam",
       "size": 3452928,
       "extents": 1,
       "sha256": "675da9bd07a5ad3e1a8b6ad5e01f81ec21961945470dc22f0256d092c11adf01",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_ATTACK.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_attack.pam",
       "size": 3833856,
       "extents": 1,
       "sha256": "b731026202d90e11527a7692e2059c112f606613b0a3b198acad6f4619d08c5a",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_BOOST.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_boost.pam",
       "size": 1914880,
       "extents": 1,
       "sha256": "d2cc80588ebce135169a5dd86f5709d7806f67d890aa8b9f1aa2150fe0cb06a3",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_MODE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_mode.pam",
       "size": 1468416,
       "extents": 1,
       "sha256": "1ceba6fb69c7c6a78a8042ec951ff6b18a543827112480f29c35fa4e5d517886",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_MOVE.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_move.pam",
       "size": 3254272,
       "extents": 1,
       "sha256": "59266baabca02ae909a282003893eb774f55afc13cfa9dc67179baf10f42ea52",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_RECON.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_recon.pam",
       "size": 1533952,
       "extents": 1,
       "sha256": "42d4dd195d96f2402eca1930cbc2e54f9dd17c7d12e0c260c95e8d20223c5b74",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/TU_SCAN.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/tu_scan.pam",
       "size": 1245184,
       "extents": 1,
       "sha256": "1ae7ee64ec30796ac02592052af2a2c6c877e3ea8ac2d005dc5edabf7bd01f6a",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/VENIDE_EMBLEM.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/venide_emblem.pam",
       "size": 2922496,
       "extents": 1,
       "sha256": "48afcd8001710b8aee01514f412b138f2a1d4fb4a2041e39d8e739ecadf8ff08",
       "magic": "PAMF"
     },
     {
-      "path": "/PS3_GAME/USRDIR/MOVIE/JP/VENIDE_NEWS.PAM",
+      "path": "/PS3_GAME/USRDIR/movie/jp/venide_news.pam",
       "size": 4382720,
       "extents": 1,
       "sha256": "cd8b170e35288f3e91cc042de54738adaa3cd18790eb39f3669cf1c93471e894",
@@ -658,7 +658,7 @@
         "cellSailDescriptorCreateDatabase",
         "0x10298371",
         "cellSailPlayerSetSoundAdapter",
-        "0x145f9b11",
+        "cellSailPlayerOpenEsAudio",
         "cellSailGraphicsAdapterPtsToTimePosition",
         "cellSailPlayerFinalize",
         "cellSailPlayerSetGraphicsAdapter",
@@ -672,23 +672,23 @@
         "cellSailSoundAdapterInitialize",
         "cellSailGraphicsAdapterUpdateAvSync",
         "cellSailPlayerReplaceEventHandler",
-        "0x477501f6",
+        "cellSailPlayerOpenEsVideo",
         "cellSailFutureInitialize",
         "cellSailPlayerSetParameter",
-        "0x69793952",
+        "cellSailPlayerUnsubscribeEvent",
         "cellSailGraphicsAdapterFinalize",
         "cellSailDescriptorSetAutoSelection",
         "cellSailPlayerAddDescriptor",
         "cellSailSoundAdapterGetFrame",
         "cellSailPlayerCloseStream",
-        "0x91d287f6",
+        "cellSailPlayerSetEsAudioMuted",
         "cellSailFutureFinalize",
         "cellSailFutureSet",
         "cellSailPlayerBoot",
         "0xc09e2f23",
         "0xcc3cca60",
         "cellSailSoundAdapterFinalize",
-        "0xd1d55a90",
+        "cellSailPlayerSetPaused",
         "cellSailDescriptorGetStreamType",
         "cellSailPlayerCreateDescriptor",
         "0xddebd2a5",

@@ -12,6 +12,7 @@ mech-spu.workspace = true
 mech-analysis.workspace = true
 mech-codegen.workspace = true
 mech-validation.workspace = true
+mech-runtime.workspace = true
 anyhow.workspace = true
 rayon.workspace = true
 serde.workspace = true

@@ -102,7 +102,9 @@ fn descriptors(elf: &Elf, code: &Code) -> (Vec<(u32, usize)>, BTreeMap<u32, u32>
         for w in d.windows(8).step_by(4) {
             let f = u32::from_be_bytes(w[..4].try_into().unwrap());
             let toc = u32::from_be_bytes(w[4..].try_into().unwrap());
-            if code.get(f).is_some_and(|i| i.0 != 0) && toc & 3 == 0 && elf.is_mapped(toc) && code.get(toc).is_none() {
+            // A TOC base points 0x8000 into its table, which for a small module is past the end of its memory.
+            let is_toc = elf.tocs.contains(&toc) || toc & 3 == 0 && elf.is_mapped(toc) && code.get(toc).is_none();
+            if is_toc && code.get(f).is_some_and(|i| i.0 != 0) {
                 pairs.push((f, toc));
             }
         }
@@ -111,7 +113,7 @@ fn descriptors(elf: &Elf, code: &Code) -> (Vec<(u32, usize)>, BTreeMap<u32, u32>
     for (_, t) in &pairs {
         *uses.entry(*t).or_default() += 1;
     }
-    let mut tocs: Vec<_> = uses.into_iter().filter(|(_, n)| *n >= MIN_TOC_USES).collect();
+    let mut tocs: Vec<_> = uses.into_iter().filter(|(t, n)| *n >= MIN_TOC_USES || elf.tocs.contains(t)).collect();
     tocs.sort();
     let known: BTreeSet<u32> = tocs.iter().map(|t| t.0).collect();
     (tocs, pairs.into_iter().filter(|(_, t)| known.contains(t)).collect())

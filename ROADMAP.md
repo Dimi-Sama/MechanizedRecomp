@@ -2,16 +2,14 @@
 
 Ordered by risk to the goal, a fast game on a Steam Deck, not by ease.
 
-1. **SPU recompiler.** The authors of two other ports name SPU or CPU work as what limits heavy fights. The 24 embedded
-   programs are byte-identical in both regions. Same method as for the PPU: interpreter, direct compile, comparison.
-   Done when all 24 compile and agree with the interpreter on random states.
-2. **Cheaper calls.** Stop saving registers that the calling convention says are dead, after proving it for the whole
-   program. Targets to measure: under 15 bytes of native code per guest instruction (23.4 today) and a higher `mech bench`.
-3. **A Steam Deck measurement.** Run `mech bench` on one. No performance claim about the Deck before that.
-4. **First boot.** Loader, threads, synchronisation, files; then each of the 496 imports as the game reaches it.
-   An import that is missing stops the program and says its name.
-5. **RSX to Vulkan.** First frame, then shader translation.
-6. **SPURS, audio, video, input, saves.**
-7. **Native replacements for hot functions,** each checked against the recompiled original, as Drakengard 3 Recompiled
-   does.
-8. **One package for both regions,** sharing code where the comparison allows it.
+Done: PPU and SPU recompilers, loader, kernel and libraries as far as the first mission, RSX to Vulkan, sound, input, saves.
+
+1. **Steady 30 pictures per second in the mission, then more.** Fewer hand-overs between game and drawing thread, vertex data that
+   stays on the GPU, pipelines compiled aside and kept on disk. Then the game's own limit.
+2. **A Steam Deck measurement.** Page tracking on Linux first. No performance claim about the Deck before that.
+3. **Movies.** Needs a decoder with a license that fits.
+4. **The rest of the game.** Every mission type, the garage, the missing library functions as the game reaches them.
+5. **Cheaper calls.** Stop saving registers that the calling convention says are dead, after proving it for the whole program.
+6. **Native replacements for hot functions,** each checked against the recompiled original.
+7. **The European version,** in one package with the American one.
+8. **No 5.2 GB copy:** answer reads of the installed files from the disc image.

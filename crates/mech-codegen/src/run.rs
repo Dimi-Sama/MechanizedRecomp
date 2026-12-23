@@ -60,6 +60,19 @@ impl Loaded {
         })
     }
 
+    /// Where the code block starts, to tell which function a host address belongs to.
+    pub fn start(&self) -> usize {
+        self.memory.as_ptr::<u8>() as usize
+    }
+
+    /// The entry stub and the function at `offset`, for callers that have their own way of calling.
+    pub fn entry(&self, offset: u32) -> (*const u8, *const u8) {
+        let base = self.memory.as_ptr::<u8>();
+        assert!(self.enter < self.memory.len() && (offset as usize) < self.memory.len());
+        // SAFETY: both offsets are inside the allocation.
+        unsafe { (base.add(self.enter), base.add(offset as usize)) }
+    }
+
     /// Calls a compiled guest function.
     ///
     /// # Safety

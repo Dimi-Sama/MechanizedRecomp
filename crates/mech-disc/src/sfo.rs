@@ -34,6 +34,29 @@ pub fn parse(b: &[u8]) -> Result<BTreeMap<String, String>> {
     Ok(out)
 }
 
+/// Builds a file from text values. Keys must be sorted, as in every such file.
+pub fn write(values: &[(&str, String)]) -> Vec<u8> {
+    let (mut index, mut keys, mut data) = (Vec::new(), Vec::new(), Vec::new());
+    for (k, v) in values {
+        let (len, room) = (v.len() as u32 + 1, (v.len() as u32 + 1).next_multiple_of(4));
+        index.extend((keys.len() as u16).to_le_bytes());
+        index.extend(0x0204u16.to_le_bytes());
+        for n in [len, room, data.len() as u32] {
+            index.extend(n.to_le_bytes());
+        }
+        keys.extend(k.bytes().chain([0]));
+        data.extend(v.bytes());
+        data.resize(data.len().next_multiple_of(4).max((data.len() / 4 + 1) * 4), 0);
+    }
+    keys.resize(keys.len().next_multiple_of(4), 0);
+    let at = 20 + index.len() as u32;
+    let mut out = b"\0PSF".to_vec();
+    for n in [0x101, at, at + keys.len() as u32, values.len() as u32] {
+        out.extend(n.to_le_bytes());
+    }
+    [out, index, keys, data].concat()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -53,6 +76,12 @@ mod tests {
         b.extend(b"A\0BC\0\0\0\0xyz\0");
         b.extend(7u32.to_le_bytes());
         b
+    }
+
+    #[test]
+    fn what_is_written_reads_back() {
+        let m = parse(&write(&[("A", "x".into()), ("BC", "four".into()), ("D", String::new())])).unwrap();
+        assert_eq!((m["A"].as_str(), m["BC"].as_str(), m["D"].as_str()), ("x", "four", ""));
     }
 
     #[test]

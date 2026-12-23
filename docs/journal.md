@@ -44,3 +44,30 @@ to the immediate.
     mech check work/usa/EBOOT.elf 1 21
     mech check work/eur/EBOOT.elf 1 11
     mech bench work/usa/EBOOT.elf 8
+
+## 2026-12-23, later: the game runs
+
+**Did.** Wrote the runtime, the SPU recompiler and the Vulkan renderer. The USA version starts, goes through its menus, saves,
+and plays the first mission with picture and sound. Ran the same way through RPCS3, only to compare pictures.
+
+**Found.**
+- The mission is locked to 30 pictures a second, the menus to 60.
+- In the mission the main PPU threads mostly wait. SPUs 1 to 3 prepare vertices and write the command stream, and the chip
+  waits for them about 300 times per picture.
+- The paint of the machine is drawn by the chip and then read by the program from memory, so targets have to be written back.
+- The mission makes about 118 pixel counts per picture.
+- Dust in the air is drawn as points whose size comes from the vertex program.
+- With its default settings RPCS3 stops while loading the mission: the game itself reports that its sound library ran out of
+  memory. With the settings RPCS3 recommends for this game it goes on.
+
+**Compared.** The start of the mission, side by side with RPCS3: city, light, shadows, machine and display match by eye. The
+missing dust was found this way. This is no pixel comparison: the two pictures are never taken at the same moment.
+
+**Measured** (i7-14650HX, RTX 5070 Laptop, Windows 11, 1280x720, no window, one copy, no captures while measuring). Seven stretches
+of 5 seconds from the start of the mission: 33.8, 33.3, 34.5, 34.0, 37.0, 33.3 and 33.6 ms per picture. That is 27 to 30 pictures
+a second against the game's limit of 30. The slowest one meets new effects, whose textures and pipelines are made on the spot. The
+drawing thread works for about 10 ms per picture and otherwise waits for the SPUs. This says nothing yet about a Steam Deck.
+
+**Not tried.** Any mission but the first, Linux, a Steam Deck, the EUR version.
+
+**Reproduce.** `play.cmd`, or `mech run` as in the README with `MECH_STATS=1` for the times.

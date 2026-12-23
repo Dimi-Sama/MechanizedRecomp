@@ -1,0 +1,187 @@
+//! Host sound output.
+//!
+//! The program's blocks are added up to one block of stereo at 48 kHz, which goes through a short queue to the host's
+//! device. The queue also sets the pace: the device's clock is the one that is heard, so blocks are taken from the
+//! program a little faster or slower to follow it.
+//!
+//! `MECH_SOUND=file.wav` writes the sound to a file. With `MECH_HEADLESS` nothing is played.
+
+use crate::once;
+use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
+use cpal::{FromSample, SampleFormat, SizedSample};
+use std::collections::VecDeque;
+use std::fs::File;
+use std::io::{Seek, SeekFrom, Write};
+use std::sync::{Arc, Mutex};
+
+const RATE: u32 = 48_000;
+/// Stereo frames that should wait for the device: 40 ms.
+const WANTED: usize = 1920;
+const MOST: usize = 3 * WANTED;
+
+#[derive(Default)]
+struct Queue {
+    frames: VecDeque<[f32; 2]>,
+    /// False until the queue has filled up, at the start and after it ran empty.
+    going: bool,
+}
+type Shared = Arc<Mutex<Queue>>;
+
+pub struct Output {
+    mix: Vec<[f32; 2]>,
+    device: Option<(cpal::Stream, Shared)>,
+    file: Option<(File, u32)>,
+}
+
+impl Output {
+    pub fn new() -> Output {
+        let file = std::env::var_os("MECH_SOUND").and_then(|p| {
+            let f = File::create(&p).and_then(|mut f| f.write_all(&wav_head(0)).map(|()| f));
+            f.map_err(|e| eprintln!("{}: {e}", p.display())).ok()
+        });
+        let device = if std::env::var_os("MECH_HEADLESS").is_some() {
+            None
+        } else {
+            open().map_err(|e| eprintln!("no sound: {e}")).ok()
+        };
+        Output { mix: Vec::new(), device, file: file.map(|f| (f, 0)) }
+    }
+
+    /// Adds one block of big-endian 32-bit float samples, interleaved.
+    pub fn add(&mut self, samples: &[u8], channels: u32) {
+        let width = channels as usize * 4;
+        self.mix.resize(self.mix.len().max(samples.len() / width), [0.0; 2]);
+        for (to, frame) in self.mix.iter_mut().zip(samples.chunks_exact(width)) {
+            let at = |n: usize| f32::from_be_bytes(frame[n * 4..n * 4 + 4].try_into().unwrap());
+            let v = to_stereo(channels, at);
+            (to[0], to[1]) = (to[0] + v[0], to[1] + v[1]);
+        }
+    }
+
+    /// Sends off what was added since the last time. Returns how much longer or shorter the next block should take.
+    pub fn finish(&mut self, frames: usize) -> f64 {
+        self.mix.resize(frames, [0.0; 2]);
+        if let Some((f, n)) = &mut self.file {
+            let raw = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes();
+            let data: Vec<u8> = self.mix.iter().flatten().flat_map(|v| raw(*v)).collect();
+            *n += data.len() as u32;
+            let done = f.write_all(&data).and_then(|()| {
+                f.seek(SeekFrom::Start(0))?;
+                f.write_all(&wav_head(*n))?;
+                f.seek(SeekFrom::End(0))
+            });
+            if let Err(e) = done {
+                eprintln!("MECH_SOUND: {e}");
+                self.file = None;
+            }
+        }
+        let mut pace = 1.0;
+        if let Some((_, q)) = &self.device {
+            let mut q = q.lock().unwrap();
+            q.frames.extend(&self.mix);
+            let level = q.frames.len();
+            if level > MOST {
+                q.frames.drain(..level - WANTED);
+            }
+            pace = 1.0 + (level as f64 / WANTED as f64 - 1.0).clamp(-1.0, 1.0) * 0.005;
+        }
+        self.mix.clear();
+        pace
+    }
+}
+
+/// Left and right of one frame. More than two channels are: left, right, centre, bass, rear pair, side pair.
+fn to_stereo(channels: u32, at: impl Fn(usize) -> f32) -> [f32; 2] {
+    const HALF: f32 = std::f32::consts::FRAC_1_SQRT_2;
+    let mut v = [at(0), if channels > 1 { at(1) } else { at(0) }];
+    if channels >= 6 {
+        for (side, v) in v.iter_mut().enumerate() {
+            *v += HALF * at(2);
+            for pair in (4..channels as usize).step_by(2) {
+                *v += HALF * at(pair + side);
+            }
+        }
+    }
+    v
+}
+
+fn wav_head(bytes: u32) -> Vec<u8> {
+    let mut h = b"RIFF".to_vec();
+    h.extend((36 + bytes).to_le_bytes());
+    h.extend(b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
+    h.extend(RATE.to_le_bytes());
+    h.extend((RATE * 4).to_le_bytes());
+    h.extend(b"\x04\0\x10\0data");
+    h.extend(bytes.to_le_bytes());
+    h
+}
+
+fn open() -> anyhow::Result<(cpal::Stream, Shared)> {
+    let d = cpal::default_host().default_output_device().ok_or_else(|| anyhow::anyhow!("the system has no output"))?;
+    let c = d.default_output_config()?;
+    let q = Shared::default();
+    let (config, to) = (c.config(), q.clone());
+    let stream = match c.sample_format() {
+        SampleFormat::F32 => start::<f32>(&d, config, to),
+        SampleFormat::I16 => start::<i16>(&d, config, to),
+        SampleFormat::I32 => start::<i32>(&d, config, to),
+        SampleFormat::U16 => start::<u16>(&d, config, to),
+        f => anyhow::bail!("the device wants samples as {f}"),
+    }?;
+    stream.play()?;
+    Ok((stream, q))
+}
+
+fn start<T: SizedSample + FromSample<f32>>(
+    d: &cpal::Device,
+    c: cpal::StreamConfig,
+    q: Shared,
+) -> anyhow::Result<cpal::Stream> {
+    let channels = c.channels as usize;
+    let step = RATE as f64 / c.sample_rate as f64;
+    // Position between the two frames that are being played.
+    let (mut last, mut next, mut at) = ([0.0f32; 2], [0.0f32; 2], 0.0f64);
+    let fill = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
+        let mut q = q.lock().unwrap();
+        q.going |= q.frames.len() >= WANTED;
+        for frame in out.chunks_exact_mut(channels) {
+            at += step;
+            while at >= 1.0 {
+                at -= 1.0;
+                last = next;
+                let new = if q.going { q.frames.pop_front() } else { None };
+                q.going &= new.is_some();
+                next = new.unwrap_or([0.0; 2]);
+            }
+            let v = [0, 1].map(|n| last[n] + (next[n] - last[n]) * at as f32);
+            for (n, to) in frame.iter_mut().enumerate() {
+                *to = T::from_sample(match (channels, n) {
+                    (1, _) => (v[0] + v[1]) / 2.0,
+                    (_, 0 | 1) => v[n],
+                    _ => 0.0,
+                });
+            }
+        }
+    };
+    let failed = |e: cpal::Error| once!("sound output: {e}");
+    Ok(d.build_output_stream(c, fill, failed, None)?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn surround_folds_into_stereo() {
+        let frame = [1.0, 2.0, 0.0, 9.0, 0.0, 0.0, 0.0, 1.0];
+        let v = to_stereo(8, |n| frame[n]);
+        assert_eq!(v[0], 1.0);
+        assert!((v[1] - 2.707).abs() < 0.001);
+        assert_eq!(to_stereo(2, |n| frame[n]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn a_wav_head_has_44_bytes() {
+        assert_eq!(wav_head(8).len(), 44);
+    }
+}

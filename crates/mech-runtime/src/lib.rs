@@ -1,0 +1,115 @@
+//! Runs a recompiled program: guest memory and threads, the console's kernel, and the libraries it imports.
+//!
+//! What is missing stops the program and is named. Nothing pretends to have worked.
+
+mod fault;
+mod hle;
+mod input;
+mod lv2;
+mod mem;
+mod profile;
+mod rsx;
+mod sound;
+mod spu;
+mod thread;
+mod vfs;
+mod window;
+
+pub use fault::stop;
+
+use anyhow::{Context, Result};
+use mech_elf::{Elf, PT_LOAD, PT_TLS, prx};
+use std::path::{Path, PathBuf};
+use std::time::Instant;
+
+pub struct Config {
+    pub disc: PathBuf,
+    /// Decrypted executable from that disc.
+    pub executable: PathBuf,
+    /// Folder with decrypted firmware modules, and `dev_flash` for firmware files that the program opens.
+    pub firmware: PathBuf,
+    /// Folder for everything the program writes.
+    pub data: PathBuf,
+    /// Folder with decrypted copies of the disc's SDATA files.
+    pub sdata: PathBuf,
+}
+
+/// Firmware modules that run as compiled code. SPURS schedules most of the game's work, so its exact behaviour matters
+/// more than that of any other library.
+const MODULES: [&str; 2] = ["libsre.prx", "libspurs_jq.prx"];
+const PROGRAM_PATH: &str = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
+
+pub fn exit_process(code: i32) -> ! {
+    eprintln!("the program ended with code {code} after {:.2?}", thread::since_boot());
+    std::process::exit(code)
+}
+
+fn read(p: &Path) -> Result<Vec<u8>> {
+    std::fs::read(p).with_context(|| format!("reading {}", p.display()))
+}
+
+pub fn run(config: &Config) -> Result<()> {
+    let begin = Instant::now();
+    let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
+    let linked = prx::link(Elf::parse(read(&config.executable)?)?, &modules)?;
+    let elf = &linked.elf;
+    let analysis = mech_analysis::analyze(elf, &linked.imports);
+    let image = mech_codegen::compile(elf, &analysis, true, |_| true)?;
+    anyhow::ensure!(image.stats.failed.is_empty(), "not compiled: {:?}", image.stats.failed);
+    eprintln!("{} functions compiled, {:.2?}", image.stats.compiled, begin.elapsed());
+
+    mem::init()?;
+    fault::install();
+    profile::start();
+    // Waits with a time limit are only as exact as the system's timer, 15 ms unless asked otherwise.
+    #[cfg(windows)]
+    // SAFETY: has no requirements; the request ends with the process.
+    unsafe {
+        windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
+    vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
+    for s in elf.segments.iter().filter(|s| s.kind == PT_LOAD && s.mem_size > 0) {
+        mem::commit(s.vaddr as u32, s.mem_size as u32)?;
+        let bytes = &elf.data[s.offset as usize..(s.offset + s.file_size) as usize];
+        mem::bytes(s.vaddr as u32, s.file_size as u32).copy_from_slice(bytes);
+    }
+    let tls = elf.segments.iter().find(|s| s.kind == PT_TLS);
+    let tls = tls.map_or((0, 0, 0), |s| (s.vaddr as u32, s.file_size as u32, s.mem_size as u32));
+    thread::set_program(image, tls)?;
+    let total = linked.imports.len();
+    let written = hle::install(linked.imports);
+    eprintln!("{written} of {total} imported functions are written");
+
+    let param = elf.proc_param()?.context("the executable has no process parameters")?;
+    let _ = lv2::SDK_VERSION.set(param.sdk_version);
+    let main = thread::create("main".into(), param.primary_priority, param.primary_stack, false).context("stack")?;
+    let (id, starts) = (main.id, linked.modules.iter().filter_map(|m| m.start).collect::<Vec<_>>());
+    let (entry, page) = (elf.entry as u32, param.malloc_page_size);
+    // argv, then envp, each a list of 64-bit pointers that ends with 0.
+    let args = mem::system(0x100);
+    mem::put_cstr(args + 0x40, 0xc0, PROGRAM_PATH);
+    mem::w64(args, args as u64 + 0x40);
+    thread::since_boot();
+    thread::start(main.clone(), entry, 0, move |c| {
+        for s in starts {
+            thread::call(c, s, &[0, 0]);
+        }
+        let r = [1, args as u64, args as u64 + 0x10, 0, id as u64, tls.0 as u64, tls.1 as u64, tls.2 as u64];
+        c.gpr[3..11].copy_from_slice(&r);
+        c.gpr[11] = entry as u64;
+        c.gpr[12] = page as u64;
+    });
+    input::start();
+    let wait = move || -> ! {
+        let mut done = main.exited.lock().unwrap();
+        while done.is_none() {
+            done = main.exit_signal.wait(done).unwrap();
+        }
+        exit_process(done.unwrap() as i32)
+    };
+    if window::headless() {
+        wait();
+    }
+    std::thread::Builder::new().name("wait for the end".into()).spawn(move || wait())?;
+    window::run("MechanizedRecomp".into())
+}

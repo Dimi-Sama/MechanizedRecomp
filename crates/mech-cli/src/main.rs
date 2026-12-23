@@ -22,7 +22,9 @@ mech compare <a.iso> <a.elf> <b.iso> <b.elf> <report.md>      compare two region
 mech report <manifest.json>... <report directory>             write the readable reports
 mech recompile <EBOOT.elf> <output file>                      compile the PPU code to native code
 mech check <EBOOT.elf> [every Nth function] [seed]            compare native code with the interpreter
-mech bench <EBOOT.elf> [every Nth function] [seed]            time native code against the interpreter";
+mech bench <EBOOT.elf> [every Nth function] [seed]            time native code against the interpreter
+mech link <EBOOT.elf> <module.prx>...                         link firmware modules and describe their code
+mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -33,7 +35,15 @@ fn main() -> Result<()> {
         ["compare", ai, ae, bi, be, out] => compare([ai, bi], [ae, be], out),
         ["report", manifests @ .., dir] if !manifests.is_empty() => report::write(manifests, Path::new(dir)),
         ["recompile", elf, out] => recompile(elf, out),
+        ["link", elf, prx @ ..] => link(elf, prx),
         ["check", elf, rest @ ..] => check(elf, rest),
+        ["run", disc, executable, firmware, data, sdata] => mech_runtime::run(&mech_runtime::Config {
+            disc: disc.into(),
+            executable: executable.into(),
+            firmware: firmware.into(),
+            data: data.into(),
+            sdata: sdata.into(),
+        }),
         ["bench", elf, rest @ ..] => bench(elf, rest),
         _ => bail!("usage:\n{USAGE}"),
     }
@@ -462,5 +472,31 @@ fn bench(elf_path: &str, rest: &[&str]) -> Result<()> {
     for x in t.iter().take(5) {
         println!("  {:#x}: {} instructions, native {:.0} ns, interpreter {:.0} ns", x.0, x.1, x.3, x.2);
     }
+    Ok(())
+}
+
+/// Links firmware modules into the executable and says how well their code was understood.
+fn link(elf_path: &str, prx: &[&str]) -> Result<()> {
+    let prx = prx.iter().map(std::fs::read).collect::<std::io::Result<Vec<_>>>()?;
+    let l = mech_elf::prx::link(Elf::parse(std::fs::read(elf_path)?)?, &prx)?;
+    let a = analyze(&l.elf, &l.imports);
+    for m in &l.modules {
+        let inside = |p: u32| (m.base..m.end).contains(&p);
+        let f: Vec<_> = a.functions.values().filter(|f| inside(f.start)).collect();
+        let unknown: Vec<_> = f
+            .iter()
+            .flat_map(|f| &f.exits)
+            .filter_map(|e| if let Exit::Unknown(p) = e { Some(p) } else { None })
+            .collect();
+        let bad: usize = f.iter().map(|f| f.undecodable.len()).sum();
+        println!("{} at {:#x}..{:#x}, toc {:#x}, start {:x?}", m.name, m.base, m.end, m.toc, m.start);
+        println!("  {} functions, {bad} undecodable, unknown jumps {unknown:x?}", f.len());
+        for f in f.iter().filter(|f| !f.undecodable.is_empty()).take(5) {
+            println!("    {:#x}: {:x?}", f.start, &f.undecodable[..f.undecodable.len().min(4)]);
+        }
+    }
+    println!("{} imports left to the runtime", l.imports.len());
+    let image = mech_codegen::compile(&l.elf, &a, true, |_| true)?;
+    println!("{} of {} functions compiled; {:?}", image.stats.compiled, image.stats.functions, image.stats.failed);
     Ok(())
 }

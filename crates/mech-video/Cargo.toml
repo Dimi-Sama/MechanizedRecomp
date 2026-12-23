@@ -1,0 +1,14 @@
+[package]
+name = "mech-video"
+version.workspace = true
+edition.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+anyhow.workspace = true
+ash = "0.38"
+ash-window = "0.13"
+naga = { version = "31", features = ["wgsl-in", "spv-out"] }
+raw-window-handle = "0.6"

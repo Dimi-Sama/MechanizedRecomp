@@ -1,13 +1,35 @@
 # Known limitations
 
-- The game does not run. No loader, system calls, imports, threads, SPU execution, graphics, sound, input or saves.
-- Decrypting `EBOOT.BIN` is left to the user's own tools. `SCRIPT_BHD/BDT.SDAT` and `NET_LICENSE*.SDAT` are still encrypted and
-  were not inspected.
+## The game
+
+- Only the USA version has been started, and only as far as the first mission.
+- Movies are not decoded. Opening one ends with the console's "unsupported stream", and the game goes on without it.
+- No online play, voice, microphone or camera.
+- Indices and vertices inside the command stream, clears of single colour channels and stencil values in packed depth are
+  missing. Each prints a note the first time the game asks for it.
+- Pixel counts of occlusion reports arrive when the host's chip has finished the frame, up to a few pictures later than on the
+  console. Until then a report shows the last count written there. Counts of the console's early depth test stay 0.
+- The list and delete windows of the save library, PNG and JPEG decoding and the platinum trophy are missing. A library function
+  that is missing stops the program and says its name.
+- The way into the game installs 5.2 GB to the data folder, as on the console.
+- The Vulkan device was lost once, for a reason that is not known.
+- The Vulkan validation layers have not been run on the current renderer.
+
+## Speed
+
+- Picture rate in the mission: see the journal. Pipelines are compiled when they are first needed, which can stutter.
+- Nothing is cached between runs: PPU code is compiled at every start, SPU code and shaders as they come.
+- On Linux every texture is read again for each picture, because there the runtime cannot tell which pages were written.
+
+## Tools and code
+
+- Decrypting `EBOOT.BIN`, the firmware modules and SDATA files is left to the user's own tools.
 - `mech recompile` writes raw code for measuring size. It has no header and cannot be loaded.
 - `lwarx`/`stwcx.` are only checked on one thread. `mftb` and system calls are not covered by `mech check`.
 - Random states reach the end of about 40 % of functions. For the rest, only their single instructions are checked.
 - Known differences from the console: `vrefp`/`vrsqrtefp` are exact instead of estimates; denormals are not flushed; FPSCR status
   bits are not set; NaN bits can differ; `stfs` rounds a value that is not a single, where the console truncates.
-- Linux: the code type-checks. It has not been run there, nor on a Steam Deck.
+- C++ exceptions and `longjmp` of the guest are not supported.
+- Linux: not run there, nor on a Steam Deck.
 - Function pairs between regions are matched on instructions only, not on the data they refer to.
 - 6,131 words of the code segments are never reached by the analysis and are not compiled.

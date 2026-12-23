@@ -233,9 +233,9 @@ impl<'a> Worker<'a> {
             c.vr[r] = (0..4).fold(0, |v, _| v << 32 | rng.single().to_bits() as u128);
         }
         // Arguments are more often pointers than anything else.
-        for r in 3..11 {
+        for r in &mut c.gpr[3..11] {
             if rng.below(3) != 0 {
-                c.gpr[r] = (SCRATCH + rng.below(SCRATCH_LEN / 2) & !15) as u64;
+                *r = (SCRATCH + rng.below(SCRATCH_LEN / 2) & !15) as u64;
             }
         }
         for b in &mut c.cr {

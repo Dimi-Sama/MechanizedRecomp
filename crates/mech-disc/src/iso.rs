@@ -83,8 +83,8 @@ struct Record {
     continues: bool,
 }
 
-/// The records of one directory extent, without the `.` and `..` entries.
-fn parse_directory(data: &[u8]) -> Result<Vec<Record>> {
+/// The records of one directory extent, without the `.` and `..` entries. Joliet names are 16-bit.
+fn parse_directory(data: &[u8], joliet: bool) -> Result<Vec<Record>> {
     let mut out = Vec::new();
     let mut at = 0usize;
     while at < data.len() {
@@ -101,7 +101,8 @@ fn parse_directory(data: &[u8]) -> Result<Vec<Record>> {
         if name == [0] || name == [1] {
             continue;
         }
-        let name = String::from_utf8_lossy(name);
+        let wide = || name.as_chunks::<2>().0.iter().map(|c| u16::from_be_bytes([c[0], c[1]])).collect::<Vec<_>>();
+        let name = if joliet { String::from_utf16_lossy(&wide()).into() } else { String::from_utf8_lossy(name) };
         let name = name.split(';').next().unwrap_or_default().trim_end_matches('.').to_string();
         ensure!(!name.is_empty() && !name.contains(['/', '\\']), "unsafe file name {name:?}");
         out.push(Record {
@@ -136,8 +137,20 @@ impl Disc {
         ensure!(pvd[0] == 1 && &pvd[1..6] == b"CD001", "no ISO 9660 volume descriptor");
         disc.volume_id = String::from_utf8_lossy(&pvd[40..72]).trim().to_string();
         disc.volume_sectors = le32(&pvd, 80);
+        // The Joliet tree has the names that programs use; the plain one shortens them: `a.b.c` becomes `A_B.C`.
+        let mut root = (pvd, false);
+        for n in 17..32 {
+            let d = disc.sectors(n, SECTOR as u32)?;
+            if d[0] == 255 || &d[1..6] != b"CD001" {
+                break;
+            }
+            if d[0] == 2 && matches!(&d[88..91], b"%/@" | b"%/C" | b"%/E") {
+                root = (d, true);
+            }
+        }
+        let (d, joliet) = root;
         let mut entries = Vec::new();
-        disc.walk(le32(&pvd, 158), le32(&pvd, 166), "", 0, &mut entries)?;
+        disc.walk((le32(&d, 158), le32(&d, 166)), joliet, "", 0, &mut entries)?;
         disc.entries = entries;
         Ok(disc)
     }
@@ -152,14 +165,15 @@ impl Disc {
         Ok(buf)
     }
 
-    fn walk(&self, sector: u32, bytes: u32, prefix: &str, depth: u32, out: &mut Vec<Entry>) -> Result<()> {
+    fn walk(&self, at: (u32, u32), joliet: bool, prefix: &str, depth: u32, out: &mut Vec<Entry>) -> Result<()> {
+        let (sector, bytes) = at;
         ensure!(depth < MAX_DEPTH, "directories nested too deeply at {prefix}");
         ensure!(bytes <= MAX_DIR_BYTES, "directory {prefix} is implausibly large");
         let mut open: Option<Entry> = None;
-        for r in parse_directory(&self.sectors(sector, bytes)?)? {
+        for r in parse_directory(&self.sectors(sector, bytes)?, joliet)? {
             let path = format!("{prefix}/{}", r.name);
             if r.is_dir {
-                self.walk(r.sector, r.bytes, &path, depth + 1, out)?;
+                self.walk((r.sector, r.bytes), joliet, &path, depth + 1, out)?;
                 continue;
             }
             let end = r.sector as u64 * SECTOR + r.bytes as u64;
@@ -308,6 +322,18 @@ mod tests {
         std::fs::remove_file(path).unwrap();
     }
 
+    #[test]
+    fn joliet_names_keep_their_dots() {
+        let wide: Vec<u8> = "a.b.c;1".encode_utf16().flat_map(u16::to_be_bytes).collect();
+        let mut r = record("", 5, 6, 0);
+        r.truncate(33);
+        r[32] = wide.len() as u8;
+        r.extend(wide);
+        r.push(0);
+        r[0] = r.len() as u8;
+        assert_eq!(parse_directory(&r, true).unwrap()[0].name, "a.b.c");
+    }
+
     /// Damaged directories must give an error, never a panic.
     #[test]
     fn damaged_directories_do_not_panic() {
@@ -322,7 +348,7 @@ mod tests {
                 let i = seed as usize % d.len();
                 d[i] = (seed >> 24) as u8;
             }
-            let _ = parse_directory(&d);
+            let _ = (parse_directory(&d, false), parse_directory(&d, true));
         }
     }
 }

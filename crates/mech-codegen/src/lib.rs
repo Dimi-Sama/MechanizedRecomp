@@ -4,6 +4,7 @@
 pub mod effects;
 pub mod program;
 pub mod run;
+pub mod spu;
 pub mod translate;
 
 pub use program::{Image, Stats, compile, compile_functions};
