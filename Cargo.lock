@@ -1072,6 +1072,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mech-cache"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "mech-cli"
 version = "0.0.1"
 dependencies = [
@@ -1097,6 +1104,7 @@ dependencies = [
  "cranelift-codegen",
  "cranelift-frontend",
  "mech-analysis",
+ "mech-cache",
  "mech-elf",
  "mech-ppu",
  "mech-spu",
@@ -1133,6 +1141,13 @@ dependencies = [
 ]
 
 [[package]]
+name = "mech-movie"
+version = "0.0.1"
+dependencies = [
+ "anyhow",
+]
+
+[[package]]
 name = "mech-ppu"
 version = "0.0.1"
 
@@ -1148,6 +1163,7 @@ dependencies = [
  "mech-disc",
  "mech-elf",
  "mech-memory",
+ "mech-movie",
  "mech-ppu",
  "mech-spu",
  "mech-video",
@@ -1180,6 +1196,7 @@ dependencies = [
  "anyhow",
  "ash",
  "ash-window",
+ "mech-cache",
  "naga",
  "raw-window-handle",
 ]

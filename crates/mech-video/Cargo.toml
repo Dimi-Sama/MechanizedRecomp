@@ -8,6 +8,7 @@ workspace = true
 
 [dependencies]
 anyhow.workspace = true
+mech-cache.workspace = true
 ash = "0.38"
 ash-window = "0.13"
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }

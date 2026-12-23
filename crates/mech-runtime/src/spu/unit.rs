@@ -85,6 +85,12 @@ pub fn position(t: &Spu) -> String {
 /// Programs compiled so far. `MECH_SPU_CHECK=1` compares all they do with the interpreter.
 pub static LIBRARY: LazyLock<mech_codegen::spu::Library> =
     LazyLock::new(|| mech_codegen::spu::Library::new(std::env::var_os("MECH_SPU_CHECK").is_some()));
+/// Prepares the programs of earlier runs in the background.
+pub fn remember(file: &std::path::Path) {
+    if let Err(e) = LIBRARY.remember::<Unit>(file, crate::processor::spare()) {
+        eprintln!("note: nothing is remembered of the SPU programs: {e:#}");
+    }
+}
 /// `MECH_SPU_INTERPRET=1` runs SPU programs without compiling them, to compare.
 static INTERPRET: LazyLock<bool> = LazyLock::new(|| std::env::var_os("MECH_SPU_INTERPRET").is_some());
 

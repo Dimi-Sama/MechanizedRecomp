@@ -6,6 +6,7 @@ use crate::texture::{Description, Shape, digest, mapping};
 use crate::{Renderer, State, barrier, view};
 use anyhow::Result;
 use ash::vk;
+use std::cell::Cell;
 use std::collections::HashMap;
 
 pub struct Surface {
@@ -17,6 +18,9 @@ pub struct Surface {
     pub pitch: u32,
     /// Digest of parts of the guest memory below, to notice when the program puts something else there.
     mark: u64,
+    /// The frame in which `mark` was last found right. Within a frame it is not checked again: reading that much memory
+    /// for every texture of every draw would take longer than drawing.
+    checked: Cell<u64>,
     /// When it was last drawn into, by the clock in [`Surfaces`].
     version: u64,
     /// The version that guest memory holds as well, for targets in main memory.
@@ -139,6 +143,18 @@ impl Renderer {
         h
     }
 
+    /// Whether guest memory still holds what the surface was drawn over.
+    fn holds(&self, place: u32, s: &Surface) -> bool {
+        if s.checked.get() == self.frame {
+            return true;
+        }
+        let same = self.mark(place, s.pitch * s.image.size[1]) == s.mark;
+        if same {
+            s.checked.set(self.frame);
+        }
+        same
+    }
+
     pub(crate) fn surface(&mut self, place: u32, format: vk::Format, size: [u32; 2], pitch: u32) -> Result<()> {
         let deep = format == DEPTH;
         let map = if deep { &self.surfaces.depths } else { &self.surfaces.colors };
@@ -157,7 +173,16 @@ impl Renderer {
         let kept = self.surfaces.spare.iter().position(fits).filter(|_| old.is_none());
         if let Some(n) = kept {
             let kept = self.surfaces.spare.swap_remove(n);
-            let s = Surface { pitch, mark: 0, version: 0, written: 0, fresh: true, used, ..kept };
+            let s = Surface {
+                pitch,
+                mark: 0,
+                checked: Cell::new(u64::MAX),
+                version: 0,
+                written: 0,
+                fresh: true,
+                used,
+                ..kept
+            };
             return self.replace(place, deep, s);
         }
         let target = if deep { U::DEPTH_STENCIL_ATTACHMENT } else { U::COLOR_ATTACHMENT };
@@ -170,6 +195,7 @@ impl Renderer {
             remapped: HashMap::new(),
             pitch,
             mark: 0,
+            checked: Cell::new(u64::MAX),
             version: 0,
             written: 0,
             fresh: true,
@@ -284,6 +310,7 @@ impl Renderer {
             barrier(gpu, main, s.image.image, s.image.aspect, s.image.layout, layout);
             s.image.layout = layout;
             (s.mark, s.used) = (mark, frame);
+            s.checked.set(frame);
             s.version = clock;
             let op = if s.fresh { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD };
             s.fresh = false;
@@ -337,7 +364,7 @@ impl Renderer {
         let all = self.surfaces.colors.iter().filter(|(p, s)| holds(**p, s));
         let (p, s) = all.max_by_key(|(p, s)| (s.used, s.version, **p))?;
         let within = place - p;
-        (self.mark(*p, s.pitch * s.image.size[1]) == s.mark).then_some((*p, within % pitch / bytes, within / pitch))
+        self.holds(*p, s).then_some((*p, within % pitch / bytes, within / pitch))
     }
     /// Takes note that the depth here is what was drawn as colours.
     pub(crate) fn deepened(&mut self, place: u32) {
@@ -348,6 +375,7 @@ impl Renderer {
         let clock = self.surfaces.clock;
         let s = self.surfaces.depths.get_mut(&place).unwrap();
         (s.mark, s.used, s.fresh, s.version) = (mark, frame, false, clock);
+        s.checked.set(frame);
     }
     /// Takes note that a target was changed by a copy.
     pub(crate) fn mark_drawn(&mut self, place: u32) {
@@ -358,6 +386,7 @@ impl Renderer {
         let clock = self.surfaces.clock;
         let s = self.surfaces.colors.get_mut(&place).unwrap();
         (s.mark, s.used, s.fresh, s.version) = (mark, frame, false, clock);
+        s.checked.set(frame);
     }
     /// The program wrote here, so targets that overlap no longer show what is in memory.
     pub(crate) fn forget_drawn(&mut self, place: u32, bytes: u32) {
@@ -366,6 +395,7 @@ impl Renderer {
             let size = s.pitch * s.image.size[1];
             if place < p + size && *p < place + bytes {
                 s.mark = !s.mark;
+                s.checked.set(u64::MAX);
             }
         }
     }
@@ -400,7 +430,7 @@ impl Renderer {
             .collect();
         found.sort_by_key(|(p, s, deep)| std::cmp::Reverse((*p == t.place, s.used, s.version, *deep)));
         let Some(first) = found.first().map(|f| f.1.image.format) else { return Ok(None) };
-        let best = found.iter().find(|(p, s, _)| fits(s) && self.mark(*p, s.pitch * s.image.size[1]) == s.mark);
+        let best = found.iter().find(|(p, s, _)| fits(s) && self.holds(*p, s));
         let Some(&(place, s, deep)) = best else {
             let lost = found.iter().filter(|f| fits(f.1)).count();
             self.record(|| format!("    {t:x?}: {lost} fitting surfaces were overwritten, the first had {first:?}"));
@@ -454,7 +484,20 @@ impl Renderer {
         let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
         let map = if deep { &mut self.surfaces.depths } else { &mut self.surfaces.colors };
         let format = map[&place].image.format;
-        let mut copy = self.gpu.image(vk::ImageType::TYPE_2D, format, [t.width, t.height, 1], 1, false, usage)?;
+        // The last copy can be written over: the barrier below lets everything recorded so far read it first. Effects
+        // that look at what is behind them need a new copy for every draw, and new images would take the longest part.
+        let (mut copy, mut views) = match self.surfaces.parts.remove(t) {
+            Some((image, views, _)) if image.format == format => (image, views),
+            other => {
+                if let Some((image, views, _)) = other {
+                    let f = &mut self.frames[self.frame as usize % crate::FRAMES];
+                    f.images.push(image);
+                    f.views.extend(views.into_values());
+                }
+                let size = [t.width, t.height, 1];
+                (self.gpu.image(vk::ImageType::TYPE_2D, format, size, 1, false, usage)?, HashMap::new())
+            }
+        };
         let s = map.get_mut(&place).unwrap();
         let (from, to) = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
         barrier(&self.gpu, main, s.image.image, s.image.aspect, s.image.layout, from);
@@ -472,7 +515,9 @@ impl Renderer {
                 depth: 1,
             });
         if region.extent.width == 0 || region.extent.height == 0 {
-            self.now().images.push(copy);
+            let f = self.now();
+            f.images.push(copy);
+            f.views.extend(views.into_values());
             return Ok(None);
         }
         // SAFETY: the region lies in both images.
@@ -482,13 +527,12 @@ impl Renderer {
         // Another unit may sample the whole of it.
         barrier(&self.gpu, main, source, copy.aspect, from, layout);
         self.surface_layout(deep, place, layout);
-        let v = view(&self.gpu, &copy, vk::ImageViewType::TYPE_2D, mapped, aspect)?;
-        let views = HashMap::from([(remap, v)]);
-        if let Some((image, views, _)) = self.surfaces.parts.insert(*t, (copy, views, version)) {
-            let f = self.now();
-            f.images.push(image);
-            f.views.extend(views.into_values());
-        }
+        let v = match views.get(&remap) {
+            Some(v) => *v,
+            None => view(&self.gpu, &copy, vk::ImageViewType::TYPE_2D, mapped, aspect)?,
+        };
+        views.insert(remap, v);
+        self.surfaces.parts.insert(*t, (copy, views, version));
         Ok(Some((v, deep)))
     }
 
@@ -515,10 +559,7 @@ impl Renderer {
         if known.is_some_and(|c| c.checked == frame) {
             return Ok(true);
         }
-        let valid = |p: &u32| {
-            let s = &self.surfaces.colors[p];
-            self.mark(*p, s.pitch * s.image.size[1]) == s.mark
-        };
+        let valid = |p: &u32| self.holds(*p, &self.surfaces.colors[p]);
         if !parts.iter().all(|(_, _, p, _)| valid(p)) {
             return Ok(false);
         }
@@ -564,10 +605,8 @@ impl Renderer {
     /// The image behind a display buffer, ready to be copied from.
     pub(crate) fn shown(&mut self, offset: u32, pitch: u32, w: u32, h: u32) -> Result<Option<(vk::Image, [u32; 2])>> {
         let to = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
-        let ours = self.surfaces.colors.get(&offset).map(|s| (s.pitch, s.image.size, s.mark));
-        if let Some((pitch, size, mark)) = ours
-            && self.mark(offset, pitch * size[1]) == mark
-        {
+        let ours = self.surfaces.colors.get(&offset).filter(|s| self.holds(offset, s)).map(|s| s.image.size);
+        if let Some(size) = ours {
             let main = self.main()?;
             let s = self.surfaces.colors.get_mut(&offset).unwrap();
             barrier(&self.gpu, main, s.image.image, s.image.aspect, s.image.layout, to);

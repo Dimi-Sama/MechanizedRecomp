@@ -388,7 +388,7 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
     Ok(())
 }
 
-pub use unit::{LIBRARY, last_command, log};
+pub use unit::{LIBRARY, last_command, log, remember};
 
 /// Says where every SPU thread is, for the report when the program stops.
 pub fn describe() {

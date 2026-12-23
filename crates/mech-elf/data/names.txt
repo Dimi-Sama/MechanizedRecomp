@@ -168,6 +168,8 @@ cellPadSetActDirect
 cellPadSetPortSetting
 cellPamfReaderGetNumberOfSpecificStreams
 cellPamfReaderGetStreamInfo
+cellPamfReaderGetStreamTypeAndChannel
+cellPamfReaderSetStreamWithTypeAndIndex
 cellPngDecClose
 cellPngDecCreate
 cellPngDecDecodeData

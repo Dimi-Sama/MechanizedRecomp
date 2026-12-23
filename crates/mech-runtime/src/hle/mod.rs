@@ -82,6 +82,7 @@ const LIBRARIES: &[(&str, Library)] = &[
     ("sceNpTrophy", trophy::LIBRARY),
     ("cellRtc", rtc::LIBRARY),
     ("cellSail", sail::LIBRARY),
+    ("cellPamf", sail::PAMF),
     ("cellLibprof", system::LIBPROF),
     ("cellFiber", system::FIBER),
 ];

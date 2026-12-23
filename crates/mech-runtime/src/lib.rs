@@ -7,6 +7,7 @@ mod hle;
 mod input;
 mod lv2;
 mod mem;
+mod processor;
 mod profile;
 mod rsx;
 mod sound;
@@ -66,6 +67,12 @@ pub fn run(config: &Config) -> Result<()> {
     // SAFETY: has no requirements; the request ends with the process.
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1);
+    }
+    // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
+    if std::env::var_os("MECH_FORGET").is_none() {
+        let folder = config.data.join("cache");
+        spu::remember(&folder.join("spu.bin"));
+        let _ = rsx::REMEMBER.set(folder.join("graphics.bin"));
     }
     vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
     for s in elf.segments.iter().filter(|s| s.kind == PT_LOAD && s.mem_size > 0) {

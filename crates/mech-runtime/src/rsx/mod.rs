@@ -105,6 +105,9 @@ struct Processor {
     back: Option<u32>,
 }
 
+/// File for what [`Renderer::remember`] keeps.
+pub static REMEMBER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
+
 /// Runs for as long as the program does.
 pub fn run() {
     crate::profile::watch("rsx", None);
@@ -113,8 +116,13 @@ pub fn run() {
     for (at, v) in FIRST_VALUES {
         state.r[*at as usize / 4] = *v;
     }
-    let renderer =
+    let mut renderer =
         Renderer::new(window::handles(), fetch, store, version).unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+    if let Some(file) = REMEMBER.get()
+        && let Err(e) = renderer.remember(file, crate::processor::spare())
+    {
+        eprintln!("note: nothing is remembered of what is drawn: {e:#}");
+    }
     let mut p = Processor {
         state,
         renderer,
@@ -184,6 +192,36 @@ pub fn waits() -> Vec<(String, u64, u64)> {
     all.sort_by_key(|w| std::cmp::Reverse(w.2));
     all.truncate(6);
     all
+}
+
+/// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
+fn slow_picture() {
+    use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
+    type Seen = (Instant, [u64; 10], [[u64; 3]; 6], [u64; 3]);
+    static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
+    let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
+    let spu = &crate::spu::LIBRARY;
+    let new = NEW.each_ref().map(|k| k.each_ref().map(get));
+    let now = (Instant::now(), TIMES.each_ref().map(get), new, [get(&IDLE), get(&spu.compiled), get(&spu.nanoseconds)]);
+    let Some(last) = LAST.lock().unwrap().replace(now) else { return };
+    let ms = |a: u64, b: u64| (a - b) as f64 / 1e6;
+    let all = (now.0 - last.0).as_secs_f64() * 1e3;
+    if all < 40.0 {
+        return;
+    }
+    let mut line =
+        format!("slow picture at {:.2?}: {all:.0} ms, idle {:.1}", thread::since_boot(), ms(now.3[0], last.3[0]));
+    for (k, name) in TIME_NAMES.iter().enumerate().filter(|(k, _)| ms(now.1[*k], last.1[*k]) >= 2.0) {
+        line += &format!(", {name} {:.1}", ms(now.1[k], last.1[k]));
+    }
+    for (k, name) in NEW_NAMES.iter().enumerate().filter(|(k, _)| now.2[*k] != last.2[*k]) {
+        let (n, l) = (now.2[k], last.2[k]);
+        line += &format!("; {} {name} in {:.1} ms, {} kB", n[0] - l[0], ms(n[1], l[1]), (n[2] - l[2]) / 1024);
+    }
+    if now.3[1] != last.3[1] {
+        line += &format!("; {} new SPU regions in {:.1} ms", now.3[1] - last.3[1], ms(now.3[2], last.3[2]));
+    }
+    eprintln!("{line}");
 }
 
 impl Processor {
@@ -364,6 +402,9 @@ impl Processor {
                     let done = self.renderer.flip(offset, pitch, w, h);
                     done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
                     self.write_counts();
+                }
+                if *COUNTED {
+                    slow_picture();
                 }
                 gcm::flip(v)
             }

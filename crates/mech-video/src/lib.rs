@@ -10,6 +10,7 @@ mod gpu;
 mod picture;
 mod pipeline;
 pub mod quick;
+mod recipe;
 pub mod shader;
 mod target;
 pub mod texture;
@@ -122,6 +123,23 @@ pub static TIMES: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomi
 pub const TIME_NAMES: [&str; 10] =
     ["program", "textures", "vertices", "upload", "constants", "pipeline", "pass", "commands", "submit", "gpu wait"];
 static TIMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
+/// Work that most draws do not need: how often, nanoseconds, and bytes.
+pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 6] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 6];
+pub const NEW_NAMES: [&str; 6] = [
+    "new shaders",
+    "new pipelines",
+    "new textures",
+    "textures asked about",
+    "textures compared",
+    "texture units looked up",
+];
+pub(crate) fn new_work(kind: usize, since: std::time::Instant, bytes: u64) {
+    for (a, v) in NEW[kind].iter().zip([1, since.elapsed().as_nanos() as u64, bytes]) {
+        a.fetch_add(v, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
 /// Counts the time between its calls.
 pub(crate) struct Clock(Option<std::time::Instant>);
 impl Clock {
@@ -436,7 +454,9 @@ impl Renderer {
             return Ok(false);
         };
         // Asked before reading, so that a write during the reading counts as a later one.
+        let start = std::time::Instant::now();
         let version = (self.version)(t.place >> 31 != 0, t.place & 0x7fff_ffff, bytes);
+        new_work(3, start, bytes as u64);
         if let Some(c) = self.textures.get_mut(t)
             && version.is_some()
             && c.version == version
@@ -444,13 +464,16 @@ impl Renderer {
             c.checked = frame;
             return Ok(true);
         }
+        let start = std::time::Instant::now();
         let new = digest(data);
+        new_work(4, start, bytes as u64);
         if let Some(c) = self.textures.get_mut(t)
             && c.digest == new
         {
             (c.checked, c.version) = (frame, version);
             return Ok(true);
         }
+        let start = std::time::Instant::now();
         let Some(levels) = t.decode(data) else { return Ok(false) };
         self.main()?;
         if let Some(old) = self.textures.remove(t) {
@@ -498,6 +521,7 @@ impl Renderer {
         }
         self.change(before, &mut image, vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL);
         self.textures.insert(*t, Cached { image, view: HashMap::new(), digest: new, version, checked: frame });
+        new_work(2, start, bytes as u64);
         Ok(true)
     }
 
@@ -593,6 +617,7 @@ impl Renderer {
             self.submit(None)?;
         }
         self.forget_old();
+        self.take_prepared();
         self.turn_record()
     }
 

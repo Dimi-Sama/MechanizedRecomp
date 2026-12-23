@@ -8,7 +8,7 @@
 //! A register is held as the little-endian number that the big-endian register spells: its first word is lane 3.
 
 use crate::program::target;
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Context as _, Result, anyhow, bail};
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::*;
@@ -19,13 +19,15 @@ use cranelift_codegen::ir::{
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::{Context, ir};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use mech_cache::{Log, Words};
 use mech_spu::field::*;
 use mech_spu::interp::{self, Environment, LS_ROOM, LS_SIZE, LocalStore, NOTED, Registers, SLOTS};
 use mech_spu::{Op, operation};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
-use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, RwLock};
+use std::path::Path;
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, RwLock};
 
 const LS_MASK: u32 = LS_SIZE - 1;
 /// Longer regions take Cranelift longer than they gain.
@@ -42,6 +44,15 @@ struct Calls {
     read: usize,
     write: usize,
     count: usize,
+}
+impl Calls {
+    fn new<E: Environment>() -> Calls {
+        Calls {
+            read: read::<E> as *const () as usize,
+            write: write::<E> as *const () as usize,
+            count: count::<E> as *const () as usize,
+        }
+    }
 }
 
 pub struct Region {
@@ -60,6 +71,15 @@ unsafe impl Sync for Region {}
 impl Region {
     fn matches(&self, ls: &LocalStore) -> bool {
         self.source.iter().all(|(at, b)| *ls.bytes(*at, b.len() as u32) == **b)
+    }
+    /// Address, then address, length and instructions of each run.
+    fn record(&self, pc: u32) -> Vec<u8> {
+        let mut out = pc.to_le_bytes().to_vec();
+        for (at, b) in &self.source {
+            out.extend([*at, b.len() as u32].iter().flat_map(|n| n.to_le_bytes()));
+            out.extend(b);
+        }
+        out
     }
     fn parts(&self) -> impl Iterator<Item = u32> {
         self.parts.iter().flat_map(|(a, b)| *a..=*b)
@@ -100,7 +120,10 @@ pub struct Library {
     /// Runs every region a second time in the interpreter and stops with an error where the results differ.
     pub check: bool,
     regions: RwLock<HashMap<u32, Vec<Arc<Region>>>>,
-    compiling: Mutex<Option<Compiler>>,
+    /// Compilers that nobody uses at the moment.
+    compilers: Mutex<Vec<Compiler>>,
+    /// Where new regions are written down for the next start.
+    log: OnceLock<Mutex<Log>>,
     pub compiled: AtomicU64,
     pub nanoseconds: AtomicU64,
 }
@@ -129,22 +152,98 @@ impl Library {
         if let Some(r) = self.find(pc, ls) {
             return Ok(r);
         }
-        let mut c = self.compiling.lock().unwrap();
-        // Another SPU may have been faster.
-        if let Some(r) = self.find(pc, ls) {
-            return Ok(r);
-        }
         let start = std::time::Instant::now();
-        if c.is_none() {
-            *c = Some(Compiler { isa: target(true)?, ctx: Context::new(), builder: FunctionBuilderContext::new() });
+        let r = self.compile(pc, ls, calls)?;
+        let (r, new) = self.keep(pc, r);
+        if new {
+            self.compiled.fetch_add(1, Ordering::Relaxed);
+            self.nanoseconds.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
+            if let Some(log) = self.log.get() {
+                log.lock().unwrap().add(&r.record(pc));
+            }
         }
-        let r = Arc::new(c.as_mut().unwrap().compile(pc, ls, calls, self.check)?);
-        self.regions.write().unwrap().entry(pc).or_default().push(r.clone());
-        self.compiled.fetch_add(1, Ordering::Relaxed);
-        self.nanoseconds.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
         Ok(r)
     }
+
+    fn compile(&self, pc: u32, ls: &LocalStore, calls: &Calls) -> Result<Region> {
+        let free = self.compilers.lock().unwrap().pop();
+        let mut c = match free {
+            Some(c) => c,
+            None => Compiler { isa: target(true)?, ctx: Context::new(), builder: FunctionBuilderContext::new() },
+        };
+        let r = c.compile(pc, ls, calls, self.check);
+        self.compilers.lock().unwrap().push(c);
+        r
+    }
+
+    /// Adds a region, unless another thread was faster with the same one. Says whether it was added.
+    fn keep(&self, pc: u32, r: Region) -> (Arc<Region>, bool) {
+        let mut all = self.regions.write().unwrap();
+        let list = all.entry(pc).or_default();
+        if let Some(old) = list.iter().find(|o| o.source == r.source) {
+            return (old.clone(), false);
+        }
+        let r = Arc::new(r);
+        list.push(r.clone());
+        (r, true)
+    }
+
+    /// Compiles what earlier runs needed, in the background, and writes down what this one needs in addition.
+    /// Regions are made for one kind of environment, so all runs with this library must use the same.
+    pub fn remember<E: Environment>(&'static self, file: &Path, threads: usize) -> Result<()> {
+        if self.check {
+            // Regions to compare end at other places.
+            return Ok(());
+        }
+        let (log, records) = Log::open(file, RECORDS)?;
+        if self.log.set(Mutex::new(log)).is_err() {
+            bail!("the library already has a file");
+        }
+        let work = Arc::new((records, AtomicUsize::new(0)));
+        for _ in 0..threads {
+            let work = work.clone();
+            std::thread::Builder::new().name("prepare spu".into()).spawn(move || {
+                let mut memory = vec![0u128; LS_ROOM as usize / 16 + 8];
+                let at = memory.as_mut_ptr().cast::<u8>();
+                // SAFETY: there is room for a local store after moving to the next multiple of 128, and the memory
+                // outlives it.
+                let ls = unsafe { LocalStore::new(at.add(at.align_offset(128))) };
+                while let Some(r) = work.0.get(work.1.fetch_add(1, Ordering::Relaxed)) {
+                    // What does not work out here is made when it is needed.
+                    let _ = self.prepare(r, &ls, &Calls::new::<E>());
+                }
+            })?;
+        }
+        Ok(())
+    }
+
+    fn prepare(&self, record: &[u8], ls: &LocalStore, calls: &Calls) -> Option<()> {
+        let mut w = Words::new(record);
+        let pc = w.word().filter(|pc| *pc < LS_SIZE && pc % 4 == 0)?;
+        let mut source: Vec<(u32, Box<[u8]>)> = Vec::new();
+        while !w.is_empty() {
+            let (at, len) = (w.word()?, w.word()?);
+            let fits = at % 4 == 0 && len % 4 == 0 && len > 0 && at < LS_SIZE && len <= LS_SIZE - at;
+            source.push((at, w.bytes(len as usize).filter(|_| fits)?.into()));
+        }
+        for (at, b) in &source {
+            ls.bytes(*at, b.len() as u32).copy_from_slice(b);
+        }
+        let r = match self.find(pc, ls) {
+            Some(_) => None,
+            None => self.compile(pc, ls, calls).ok(),
+        };
+        for (at, b) in &source {
+            ls.bytes(*at, b.len() as u32).fill(0);
+        }
+        // Compared with memory before each use like all others; this only keeps out what can never be used.
+        let r = r.filter(|r| r.source == source)?;
+        self.keep(pc, r);
+        Some(())
+    }
 }
+/// Layout of the records of [`Library::remember`].
+const RECORDS: u32 = 0x5350_0001;
 
 /// What the host functions get.
 #[repr(C)]
@@ -245,11 +344,7 @@ fn run_regions<E: Environment>(
     ending: &AtomicBool,
     at: &AtomicU32,
 ) -> Result<()> {
-    let calls = Calls {
-        read: read::<E> as *const () as usize,
-        write: write::<E> as *const () as usize,
-        count: count::<E> as *const () as usize,
-    };
+    let calls = Calls::new::<E>();
     // The region each address led to last, and when it was compared with memory.
     let mut recent: Vec<Option<(Arc<Region>, u32)>> = vec![None; LS_SIZE as usize / 4];
     let mut changes = Changes { at: [0; (LS_SIZE / NOTED) as usize], now: 0 };

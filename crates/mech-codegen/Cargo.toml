@@ -6,6 +6,7 @@ publish.workspace = true
 
 [dependencies]
 mech-analysis.workspace = true
+mech-cache.workspace = true
 mech-elf.workspace = true
 mech-ppu.workspace = true
 mech-spu.workspace = true

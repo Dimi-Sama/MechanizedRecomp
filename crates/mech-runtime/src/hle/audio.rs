@@ -68,6 +68,18 @@ fn pump() {
         }
     }
 }
+/// The queue with a key. The mixer library starts a thread of high priority that creates the queue, and names it here
+/// right after. On the console that thread has run by then; here it may need a moment.
+fn queue(key: u64) -> Option<Arc<lv2::EventQueue>> {
+    let start = Instant::now();
+    loop {
+        let q = lv2::queue_by_key(key);
+        if q.is_some() || start.elapsed() > Duration::from_millis(50) {
+            return q;
+        }
+        std::thread::sleep(Duration::from_micros(100));
+    }
+}
 fn port(n: u32) -> Option<Port> {
     STATE.lock().unwrap().get(n as usize).copied().filter(|p| p.open)
 }
@@ -148,7 +160,7 @@ pub const LIBRARY: Library = &[
         mem::w64(c.arg(1), key);
         0
     }),
-    ("cellAudioSetNotifyEventQueue", |c| match lv2::queue_by_key(c.long(0)) {
+    ("cellAudioSetNotifyEventQueue", |c| match queue(c.long(0)) {
         Some(q) => {
             QUEUES.lock().unwrap().push((c.long(0), q));
             0

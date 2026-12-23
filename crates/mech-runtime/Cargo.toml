@@ -11,6 +11,7 @@ mech-codegen.workspace = true
 mech-disc.workspace = true
 mech-elf.workspace = true
 mech-memory.workspace = true
+mech-movie.workspace = true
 mech-ppu.workspace = true
 mech-spu.workspace = true
 mech-video.workspace = true

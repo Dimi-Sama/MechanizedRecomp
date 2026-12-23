@@ -17,6 +17,8 @@
 | `mech-validation` | Native code against the interpreter: single instructions and whole functions |
 | `mech-runtime` | Threads, kernel, libraries, SPU units, RSX command stream, files, sound, input, window |
 | `mech-video` | RSX state to Vulkan 1.3: shaders, targets, textures, transfers |
+| `mech-movie` | The movies: container, MPEG-2 video, sound, colours |
+| `mech-cache` | A file that remembers what a run had to make, so that the next one prepares it |
 | `mech-cli` | The `mech` command |
 
 ## Generated code
@@ -45,7 +47,8 @@
 - What is missing stops the program with its name, or prints a note if only the picture suffers.
 
 Settings for looking inside are environment variables: `MECH_STATS` (times per picture), `MECH_PROFILE=file` (where threads
-spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`.
+spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`,
+`MECH_FORGET` (neither read nor write the cache).
 
 ## How correctness is checked
 

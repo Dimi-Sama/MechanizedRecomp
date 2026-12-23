@@ -71,3 +71,32 @@ drawing thread works for about 10 ms per picture and otherwise waits for the SPU
 **Not tried.** Any mission but the first, Linux, a Steam Deck, the EUR version.
 
 **Reproduce.** `play.cmd`, or `mech run` as in the README with `MECH_STATS=1` for the times.
+
+## 2026-12-23, night: fewer stutters, movies
+
+**Did.**
+- `mech-cache`: a run writes down which SPU regions, shaders and pipelines it needed, and the next start prepares them in the
+  background. The file (1.2 MB) holds what was needed, never the result, so a changed compiler cannot meet old code.
+- A texture taken from a surface that is still drawn into reuses its copy. Before, each copy made a new Vulkan image.
+- `mech-movie`: the container, MPEG-2 video and sound of the 25 movies, with no foreign code. The movie player of the console
+  (`cellSail`) now opens, plays, repeats, pauses and stops them.
+
+**Found.**
+- The 25 movies are all progressive MPEG-2 at 29.97 pictures a second, with 16-bit sound that is not compressed, or with none.
+- The game's sound mixer starts a thread that makes an event queue, and names that queue right after. The console runs the thread
+  first; here it could be late, the mixer failed ten times in a row, and the game gave up on the movie. A trace hid it by being
+  slow. Naming a queue now waits up to 50 ms for it.
+- The game turns repetition on after it has started a movie.
+- Two guesses about slow pictures were wrong and measured to be so: threads on slow cores, and marking of surface memory.
+
+**Compared.** Seven movies with FFmpeg's decoder: 98 % of the samples are the same, none differs by more than 4 of 255.
+
+**Measured** (same computer as above). Entering the mission: pictures of 773, 339 and 53 ms became 52 to 67 ms at worst. Pictures
+over 40 ms in the measured part of the mission: 13, before 25 to 80. Decoding: 0.2 to 1.2 ms for a picture of the small movies,
+3.1 ms at 1280x720.
+
+The final version, alone: nine stretches of 5 seconds in the mission took 33.1 to 35.5 ms per picture, with the movies playing. A run
+before it took 65 ms from 97 s on. That was six seconds after a compiler of another project had started on the same computer.
+Measuring runs now have to log which compilers run beside them.
+
+**Not tried.** The movies outside the tutorial in the places where the game plays them.

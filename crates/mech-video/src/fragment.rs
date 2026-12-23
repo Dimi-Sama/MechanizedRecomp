@@ -21,6 +21,9 @@ pub enum Unit {
     Shadow,
 }
 
+/// All kinds, each at its number.
+pub const UNITS: [Unit; 5] = [Unit::Flat, Unit::Volume, Unit::Cube, Unit::DepthAsColor, Unit::Shadow];
+
 #[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
 pub struct Key {
     /// Instructions without the constants between them.

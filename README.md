@@ -4,8 +4,8 @@ A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Ve
 x86-64, with the Steam Deck as the performance yardstick.
 
 **State: the USA version boots, and its first mission can be played.** Menus, pilot creation, saves, 3D graphics and sound
-work on Windows. Movies are not shown, there is no online play, and little beyond the first mission has been tried. It has
-not run on Linux or on a Steam Deck yet. See [known limitations](docs/known-limitations.md).
+work on Windows, and so do the movies of the tutorial. There is no online play, and little beyond the first mission has been
+tried. It has not run on Linux or on a Steam Deck yet. See [known limitations](docs/known-limitations.md).
 
 No game data, firmware or keys are included. You need your own disc image, a decrypted `EBOOT.elf` made from it, and decrypted
 firmware modules.

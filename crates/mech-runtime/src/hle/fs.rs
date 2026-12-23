@@ -60,16 +60,23 @@ fn host(path: &str) -> Result<std::path::PathBuf, u32> {
 }
 
 fn open(path: &str, flags: u32) -> Result<u32, u32> {
+    Ok(keep(handle(path, flags)?, None))
+}
+/// For parts of the runtime that read a file the program names.
+pub fn open_to_read(path: &str) -> Result<Handle, u32> {
+    handle(path, 0)
+}
+fn handle(path: &str, flags: u32) -> Result<Handle, u32> {
     // Octal in the headers: 1 write, 2 read and write, 0100 create, 0200 exclusive, 01000 truncate, 02000 append.
-    let handle = match vfs::resolve(path).ok_or(ENOENT)? {
+    match vfs::resolve(path).ok_or(ENOENT)? {
         Place::Disc(p) => {
             let e = vfs::on_disc(&p).ok_or(ENOENT)?;
             if flags & 3 != 0 {
                 return Err(EROFS);
             }
-            Handle::disc(e).map_err(code)?
+            Handle::disc(e).map_err(code)
         }
-        Place::Flash(_) if flags & 3 != 0 => return Err(EROFS),
+        Place::Flash(_) if flags & 3 != 0 => Err(EROFS),
         Place::Host(p) | Place::Flash(p) => {
             if p.is_dir() {
                 return Err(EISDIR);
@@ -81,10 +88,9 @@ fn open(path: &str, flags: u32) -> Result<u32, u32> {
                 o.append(flags & 0o2000 != 0).truncate(flags & 0o1000 != 0);
                 o.create(flags & 0o100 != 0).create_new(flags & 0o300 == 0o300);
             }
-            Handle::host(&p, &o).map_err(code)?
+            Handle::host(&p, &o).map_err(code)
         }
-    };
-    Ok(keep(handle, None))
+    }
 }
 
 struct Stat {

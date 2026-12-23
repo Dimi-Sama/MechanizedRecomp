@@ -3,7 +3,8 @@
 ## The game
 
 - Only the USA version has been started, and only as far as the first mission.
-- Movies are not decoded. Opening one ends with the console's "unsupported stream", and the game goes on without it.
+- Movies: only what the 25 on the disc use is written (progressive MPEG-2, sound without compression). Only the ones of the
+  tutorial have been seen where they belong; two with sound were played in their place.
 - No online play, voice, microphone or camera.
 - Indices and vertices inside the command stream, clears of single colour channels and stencil values in packed depth are
   missing. Each prints a note the first time the game asks for it.
@@ -17,8 +18,10 @@
 
 ## Speed
 
-- Picture rate in the mission: see the journal. Pipelines are compiled when they are first needed, which can stutter.
-- Nothing is cached between runs: PPU code is compiled at every start, SPU code and shaders as they come.
+- Picture rate in the mission: see the journal. SPU code, shaders and pipelines are made when they are first needed, which can
+  stutter. What a run needed is written down and prepared at the next start; PPU code is compiled at every start.
+- Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
+  that (see the journal) and may be the whole cause; it has not been shown for each case.
 - On Linux every texture is read again for each picture, because there the runtime cannot tell which pages were written.
 
 ## Tools and code

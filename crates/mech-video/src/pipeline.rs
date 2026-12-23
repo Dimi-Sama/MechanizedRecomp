@@ -2,31 +2,34 @@
 
 use crate::gpu::{Gpu, Image};
 use crate::quick::{Code, Codes, Map};
+use crate::recipe::{self, Made, Recipe};
 use crate::shader::{Stage, compile};
 use crate::target::{DEPTH, Targets};
 use crate::texture::Description;
 use crate::{Renderer, State, Vertices, barrier, fragment, vertex, view};
 use anyhow::{Context, Result, anyhow};
 use ash::vk;
+use mech_cache::Log;
 use std::sync::Arc;
+use std::sync::mpsc::{Receiver, TryRecvError};
 
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Default, Debug)]
-struct Blend {
-    on: bool,
-    factors: [u32; 2],
-    equation: u32,
-    mask: u8,
+pub(crate) struct Blend {
+    pub on: bool,
+    pub factors: [u32; 2],
+    pub equation: u32,
+    pub mask: u8,
 }
 #[derive(Clone, PartialEq, Eq, Hash, Debug)]
-struct Fixed {
-    vertex: u32,
-    fragment: u32,
-    topology: i32,
-    clamp: bool,
-    formats: [vk::Format; 4],
-    count: u8,
-    depth: bool,
-    blend: [Blend; 4],
+pub(crate) struct Fixed {
+    pub vertex: u32,
+    pub fragment: u32,
+    pub topology: i32,
+    pub clamp: bool,
+    pub formats: [vk::Format; 4],
+    pub count: u8,
+    pub depth: bool,
+    pub blend: [Blend; 4],
 }
 
 /// State that is set while recording. Kept to leave out what has not changed.
@@ -64,6 +67,9 @@ pub(crate) struct Pipelines {
     modules: u32,
     /// Writes colours as the depth they stand for.
     deepen: Option<vk::Pipeline>,
+    /// Where new pipelines are written down for the next start, and those that the last one asked for.
+    log: Option<Log>,
+    prepared: Option<Receiver<Made>>,
 }
 
 const DEEPEN_VERTEX: &str = "
@@ -122,22 +128,59 @@ impl Pipelines {
                 codes: Codes::default(),
                 fragments: Map::default(),
                 units: [None; 16],
+                log: None,
+                prepared: None,
             })
         }
     }
 
     fn module(&mut self, gpu: &Gpu, wgsl: &str, stage: Stage) -> Result<(u32, vk::ShaderModule), String> {
-        let code = compile(wgsl, stage)?;
+        let start = std::time::Instant::now();
         self.modules += 1;
         if let Some(folder) = std::env::var_os("MECH_SHADERS") {
             let name = format!("{:04}.{}.wgsl", self.modules, if matches!(stage, Stage::Vertex) { "v" } else { "f" });
             let _ = std::fs::write(std::path::Path::new(&folder).join(name), wgsl);
         }
-        let info = vk::ShaderModuleCreateInfo::default().code(&code);
-        // SAFETY: naga validated the module it wrote.
-        let m = unsafe { gpu.device.create_shader_module(&info, None) }.map_err(|e| e.to_string())?;
+        let m = module(&gpu.device, wgsl, stage)?;
+        crate::new_work(0, start, wgsl.len() as u64);
         Ok((self.modules, m))
     }
+
+    /// Takes over what was made in the background, or `most` of it.
+    fn take_prepared(&mut self, most: usize) {
+        for _ in 0..most {
+            match self.prepared.as_ref().map(|p| p.try_recv()) {
+                Some(Ok(m)) => self.take(m),
+                Some(Err(TryRecvError::Disconnected)) => return self.prepared = None,
+                _ => return,
+            }
+        }
+    }
+    fn take(&mut self, m: Made) {
+        let Recipe { mut vertex, mut fragment, mut fixed, .. } = m.recipe;
+        // From here on programs are compared by number.
+        vertex.code = self.codes.get(&vertex.code);
+        fragment.code = self.codes.get(&fragment.code);
+        let modules = &mut self.modules;
+        let mut number = |module| {
+            *modules += 1;
+            Some((*modules, module))
+        };
+        // A module that is there already may be the same one, so the other stays, unused.
+        let v = *self.vertex.entry(vertex).or_insert_with(|| number(m.vertex));
+        let f = *self.fragment.entry(fragment).or_insert_with(|| number(m.fragment));
+        if let (Some(v), Some(f)) = (v, f) {
+            (fixed.vertex, fixed.fragment) = (v.0, f.0);
+            self.all.entry(fixed).or_insert(m.pipeline);
+        }
+    }
+}
+
+pub(crate) fn module(device: &ash::Device, wgsl: &str, stage: Stage) -> Result<vk::ShaderModule, String> {
+    let code = compile(wgsl, stage)?;
+    let info = vk::ShaderModuleCreateInfo::default().code(&code);
+    // SAFETY: naga validated the module it wrote.
+    unsafe { device.create_shader_module(&info, None) }.map_err(|e| e.to_string())
 }
 
 fn factor(v: u32) -> vk::BlendFactor {
@@ -184,6 +227,80 @@ fn stencil_op(v: u32) -> vk::StencilOp {
 }
 fn comparison(v: u32) -> vk::CompareOp {
     vk::CompareOp::from_raw((v & 7) as i32)
+}
+
+/// Any thread may do this.
+pub(crate) fn make(
+    device: &ash::Device,
+    cache: vk::PipelineCache,
+    layout: vk::PipelineLayout,
+    x: &Fixed,
+    v: vk::ShaderModule,
+    f: vk::ShaderModule,
+) -> Result<vk::Pipeline> {
+    use vk::DynamicState as D;
+    let stage = |s, m| vk::PipelineShaderStageCreateInfo::default().stage(s).module(m).name(c"main");
+    let stages = [stage(vk::ShaderStageFlags::VERTEX, v), stage(vk::ShaderStageFlags::FRAGMENT, f)];
+    let input = vk::PipelineVertexInputStateCreateInfo::default();
+    let assembly =
+        vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::from_raw(x.topology));
+    let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
+    let raster = vk::PipelineRasterizationStateCreateInfo::default().depth_clamp_enable(x.clamp).line_width(1.0);
+    let samples = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
+    let depth = vk::PipelineDepthStencilStateCreateInfo::default();
+    let blends: Vec<_> = x.blend[..x.count as usize]
+        .iter()
+        .map(|b| {
+            vk::PipelineColorBlendAttachmentState::default()
+                .blend_enable(b.on)
+                .src_color_blend_factor(factor(b.factors[0] & 0xffff))
+                .dst_color_blend_factor(factor(b.factors[1] & 0xffff))
+                .src_alpha_blend_factor(factor(b.factors[0] >> 16))
+                .dst_alpha_blend_factor(factor(b.factors[1] >> 16))
+                .color_blend_op(equation(b.equation & 0xffff))
+                .alpha_blend_op(equation(b.equation >> 16))
+                .color_write_mask(vk::ColorComponentFlags::from_raw(b.mask as u32))
+        })
+        .collect();
+    let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
+    let dynamic = [
+        D::VIEWPORT,
+        D::SCISSOR,
+        D::BLEND_CONSTANTS,
+        D::DEPTH_BIAS,
+        D::DEPTH_BIAS_ENABLE,
+        D::CULL_MODE,
+        D::FRONT_FACE,
+        D::DEPTH_TEST_ENABLE,
+        D::DEPTH_WRITE_ENABLE,
+        D::DEPTH_COMPARE_OP,
+        D::STENCIL_TEST_ENABLE,
+        D::STENCIL_OP,
+        D::STENCIL_COMPARE_MASK,
+        D::STENCIL_WRITE_MASK,
+        D::STENCIL_REFERENCE,
+    ];
+    let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
+    let deep = if x.depth { DEPTH } else { vk::Format::UNDEFINED };
+    let mut formats = vk::PipelineRenderingCreateInfo::default()
+        .color_attachment_formats(&x.formats[..x.count as usize])
+        .depth_attachment_format(deep)
+        .stencil_attachment_format(deep);
+    let info = vk::GraphicsPipelineCreateInfo::default()
+        .stages(&stages)
+        .vertex_input_state(&input)
+        .input_assembly_state(&assembly)
+        .viewport_state(&viewport)
+        .rasterization_state(&raster)
+        .multisample_state(&samples)
+        .depth_stencil_state(&depth)
+        .color_blend_state(&blend)
+        .dynamic_state(&dynamic)
+        .layout(layout)
+        .push_next(&mut formats);
+    // SAFETY: everything the description points to lives through the call.
+    let made = unsafe { device.create_graphics_pipelines(cache, &[info], None) };
+    made.map_err(|e| anyhow!("{:?}", e.1)).context("building a pipeline").map(|p| p[0])
 }
 
 /// Bytes of one attribute in its array.
@@ -250,6 +367,18 @@ struct Texture {
 }
 
 impl Renderer {
+    /// Prepares what earlier runs drew with, in the background, and writes down what this one needs in addition.
+    pub fn remember(&mut self, file: &std::path::Path, threads: usize) -> Result<()> {
+        let p = &mut self.pipelines;
+        let (log, made) = recipe::start(file, threads, &self.gpu.device, p.cache, p.layout)?;
+        (p.log, p.prepared) = (Some(log), Some(made));
+        Ok(())
+    }
+    /// Between pictures, so that little is left to do when something new is drawn.
+    pub(crate) fn take_prepared(&mut self) {
+        self.pipelines.take_prepared(100);
+    }
+
     /// Registers of a texture unit.
     fn unit(s: &State, n: u32) -> [u32; 8] {
         std::array::from_fn(|k| s.get(0x1a00 + n * 0x20 + k as u32 * 4))
@@ -309,7 +438,7 @@ impl Renderer {
                     depth: true,
                     blend: Default::default(),
                 };
-                let made = self.make(&fixed, v.1, f.1)?;
+                let made = make(&self.gpu.device, self.pipelines.cache, self.pipelines.layout, &fixed, v.1, f.1)?;
                 *self.pipelines.deepen.insert(made)
             }
         };
@@ -380,7 +509,9 @@ impl Renderer {
         {
             return Ok((k.texture, k.kind, k.size));
         }
+        let start = std::time::Instant::now();
         let (texture, kind, size) = self.find_texture(s, n)?;
+        crate::new_work(5, start, 0);
         let (clock, frame) = (self.surfaces.clock, self.frame);
         self.pipelines.units[n as usize] = Some(Sampled { registers, control, frame, clock, texture, kind, size });
         Ok((texture, kind, size))
@@ -871,6 +1002,9 @@ impl Renderer {
         primitive: u32,
     ) -> Result<Option<vk::Pipeline>> {
         let p = &mut self.pipelines;
+        if !p.vertex.contains_key(&vkey) || !p.fragment.contains_key(&fkey) {
+            p.take_prepared(usize::MAX);
+        }
         let mut trouble = None;
         if !p.vertex.contains_key(&vkey) {
             let m = vertex::translate(&vkey, start).and_then(|v| p.module(&self.gpu, &v.wgsl, Stage::Vertex));
@@ -922,76 +1056,17 @@ impl Renderer {
         if let Some(p) = self.pipelines.all.get(&fixed) {
             return Ok(Some(*p));
         }
-        let made = self.make(&fixed, v.1, f.1)?;
-        self.pipelines.all.insert(fixed, made);
+        let start_time = std::time::Instant::now();
+        let p = &mut self.pipelines;
+        let made = make(&self.gpu.device, p.cache, p.layout, &fixed, v.1, f.1)?;
+        crate::new_work(1, start_time, 0);
+        if let Some(log) = &mut p.log {
+            let mut fixed = fixed.clone();
+            (fixed.vertex, fixed.fragment) = (0, 0);
+            log.add(&Recipe { vertex: vkey, start, fragment: fkey, fixed }.record());
+        }
+        p.all.insert(fixed, made);
         Ok(Some(made))
-    }
-
-    fn make(&self, x: &Fixed, v: vk::ShaderModule, f: vk::ShaderModule) -> Result<vk::Pipeline> {
-        use vk::DynamicState as D;
-        let stage = |s, m| vk::PipelineShaderStageCreateInfo::default().stage(s).module(m).name(c"main");
-        let stages = [stage(vk::ShaderStageFlags::VERTEX, v), stage(vk::ShaderStageFlags::FRAGMENT, f)];
-        let input = vk::PipelineVertexInputStateCreateInfo::default();
-        let assembly =
-            vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::from_raw(x.topology));
-        let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
-        let raster = vk::PipelineRasterizationStateCreateInfo::default().depth_clamp_enable(x.clamp).line_width(1.0);
-        let samples =
-            vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
-        let depth = vk::PipelineDepthStencilStateCreateInfo::default();
-        let blends: Vec<_> = x.blend[..x.count as usize]
-            .iter()
-            .map(|b| {
-                vk::PipelineColorBlendAttachmentState::default()
-                    .blend_enable(b.on)
-                    .src_color_blend_factor(factor(b.factors[0] & 0xffff))
-                    .dst_color_blend_factor(factor(b.factors[1] & 0xffff))
-                    .src_alpha_blend_factor(factor(b.factors[0] >> 16))
-                    .dst_alpha_blend_factor(factor(b.factors[1] >> 16))
-                    .color_blend_op(equation(b.equation & 0xffff))
-                    .alpha_blend_op(equation(b.equation >> 16))
-                    .color_write_mask(vk::ColorComponentFlags::from_raw(b.mask as u32))
-            })
-            .collect();
-        let blend = vk::PipelineColorBlendStateCreateInfo::default().attachments(&blends);
-        let dynamic = [
-            D::VIEWPORT,
-            D::SCISSOR,
-            D::BLEND_CONSTANTS,
-            D::DEPTH_BIAS,
-            D::DEPTH_BIAS_ENABLE,
-            D::CULL_MODE,
-            D::FRONT_FACE,
-            D::DEPTH_TEST_ENABLE,
-            D::DEPTH_WRITE_ENABLE,
-            D::DEPTH_COMPARE_OP,
-            D::STENCIL_TEST_ENABLE,
-            D::STENCIL_OP,
-            D::STENCIL_COMPARE_MASK,
-            D::STENCIL_WRITE_MASK,
-            D::STENCIL_REFERENCE,
-        ];
-        let dynamic = vk::PipelineDynamicStateCreateInfo::default().dynamic_states(&dynamic);
-        let deep = if x.depth { DEPTH } else { vk::Format::UNDEFINED };
-        let mut formats = vk::PipelineRenderingCreateInfo::default()
-            .color_attachment_formats(&x.formats[..x.count as usize])
-            .depth_attachment_format(deep)
-            .stencil_attachment_format(deep);
-        let info = vk::GraphicsPipelineCreateInfo::default()
-            .stages(&stages)
-            .vertex_input_state(&input)
-            .input_assembly_state(&assembly)
-            .viewport_state(&viewport)
-            .rasterization_state(&raster)
-            .multisample_state(&samples)
-            .depth_stencil_state(&depth)
-            .color_blend_state(&blend)
-            .dynamic_state(&dynamic)
-            .layout(self.pipelines.layout)
-            .push_next(&mut formats);
-        // SAFETY: everything the description points to lives through the call.
-        let made = unsafe { self.gpu.device.create_graphics_pipelines(self.pipelines.cache, &[info], None) };
-        made.map_err(|e| anyhow!("{:?}", e.1)).context("building a pipeline").map(|p| p[0])
     }
 
     fn dynamic(&mut self, c: vk::CommandBuffer, s: &State, t: &Targets, points: bool) -> Result<()> {
