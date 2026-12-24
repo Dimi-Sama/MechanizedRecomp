@@ -32,6 +32,8 @@ goes to the user's data folder, to `data` beside the program if there is a `port
 
 `recomplauncher.json` describes the same to [RecompLauncher](https://recomplauncher.com). It has to be at the top of every
 release archive; `tools/package.py` makes such an archive with the notices of all libraries. There is no release yet.
+Started from RecompLauncher, the game also tells it about trophies (`crates/mech-runtime/src/launcher.rs`), for its
+[Recomp Achievements](https://github.com/elripalda/RecompAchievements).
 
 Missions run at 30 pictures per second, as on the console. `MECH_RATE=60` in the environment allows up to 60, or any other number
 up to 1000; the game keeps its speed. This is new and has only been tried in the first mission.

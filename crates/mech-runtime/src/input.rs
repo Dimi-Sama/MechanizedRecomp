@@ -1,7 +1,7 @@
 //! Host input: keyboard and gamepads, merged into the program's first controller.
 
 use crate::hle::io::{PAD, Pad};
-use crate::hle::osk;
+use crate::hle::{choose, osk};
 use crate::{leave, search, thread};
 use std::sync::Mutex;
 use std::time::Duration;
@@ -45,8 +45,13 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
         }
     }
     let leaving = leave::asking();
-    let entry = if leaving { leave::pressed } else { osk::pressed };
-    *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || osk::open(), entry);
+    let choosing = choose::open();
+    let entry = match () {
+        _ if leaving => leave::pressed,
+        _ if choosing => choose::pressed,
+        _ => osk::pressed,
+    };
+    *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || choosing || osk::open(), entry);
 }
 
 /// The buttons that are down now, also those that the program does not see.

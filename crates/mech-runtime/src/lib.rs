@@ -6,7 +6,9 @@ mod canvas;
 mod fault;
 mod hle;
 mod input;
+mod launcher;
 mod leave;
+mod look;
 mod lv2;
 mod mem;
 mod processor;
@@ -81,8 +83,10 @@ pub fn run(config: Config) -> Result<Infallible> {
     let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
     let mut executable = read(&config.executable)?;
     rate::adjust(&mut executable);
+    let look = look::adjust(&mut executable);
     let linked = prx::link(Elf::parse(executable)?, &modules)?;
     let elf = &linked.elf;
+    look::expect(elf, &look);
     // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
     let forget = std::env::var_os("MECH_FORGET").is_some();
     let kept = config.data.join("cache/program.bin");

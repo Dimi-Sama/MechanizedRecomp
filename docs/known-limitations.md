@@ -13,8 +13,9 @@
 - Pixel counts of occlusion reports arrive when the host's chip has finished the frame, up to a few pictures later than on the
   console. Until then a report shows the last count written there. Counts of the console's early depth test stay 0.
 - The keyboard over the picture has the characters of ASCII. Others can be typed on the host's keyboard, and are shown as a box.
-- The list and delete windows of the save library, PNG and JPEG decoding and the platinum trophy are missing. A library function
-  that is missing stops the program and says its name.
+- JPEG encoding, voice and most of the online libraries are missing. A library function that is missing stops the program and
+  says its name. The lists for choosing and deleting saves are written but have not been seen in the game.
+- What was drawn into the graphics chip's local memory reaches guest memory only when the game locks it as a texture.
 - The way into the game installs 5.2 GB to the data folder, as on the console.
 - Textures, and vertices in local memory, are looked at once in each frame, when they are first used. A program that changes them
   and draws with them again in the same frame would see the old ones the second time. Nothing like that has been seen yet.
@@ -27,7 +28,10 @@
 
 - Picture rate in the mission: see the journal. SPU code, shaders and pipelines are made when they are first needed, which can
   stutter, mostly in the first run. Later runs start with what earlier ones made. That takes about 90 MB in the cache folder after
-  two missions, 59 of them for PPU code; the file for SPU code never gets longer than 96 MB.
+  two missions, 59 of them for PPU code; the file for SPU code never gets longer than 96 MB. Other threads make new pipelines, but
+  a picture still waits for the slowest one it needs.
+- RecompLauncher is told about trophies. This was tried on Windows with a stand-in for it, not with the program itself, whose
+  achievements are only open to testers so far. The way over a socket, for Linux, has only been compiled.
 - `MECH_RATE` changes a few instructions of the game before it is compiled (`crates/mech-runtime/src/rate.rs`). It has been tried
   in the first mission only. Anything in missions that counts pictures instead of time would run too fast; nothing like that
   has been seen yet. The heaviest view reached 64 to 83 pictures a second on the development computer.

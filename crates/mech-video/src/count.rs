@@ -31,6 +31,13 @@ pub struct Counts {
     finished: Vec<(u32, u32)>,
 }
 
+impl Counts {
+    /// The open query, which someone else ends.
+    pub(crate) fn leave_open(&mut self) -> Option<u32> {
+        self.open.take()
+    }
+}
+
 impl Renderer {
     pub fn count(&mut self, on: bool) {
         self.end_query();

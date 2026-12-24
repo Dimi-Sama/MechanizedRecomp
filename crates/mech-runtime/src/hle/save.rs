@@ -3,9 +3,10 @@
 //! The program describes what it wants through callbacks. Files are changed in memory and written when the last callback
 //! has returned: into a new folder that then takes the place of the old one, so an interrupted save leaves the old save.
 
+use super::choose::{self, Line};
 use super::{Call, sysutil::error};
 use crate::vfs::{self, Place};
-use crate::{mem, stop};
+use crate::{launcher, mem, stop};
 use std::collections::BTreeMap;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -17,6 +18,9 @@ const ACCESS: u32 = 0x8002_b402;
 const PARAM: u32 = 0x8002_b404;
 const BUSY: u32 = 0x8002_b408;
 const NO_DATA: u32 = 0x8002_b40b;
+
+/// What a request returns when the player goes back.
+const CANCELLED: u64 = 1;
 
 const FOLDER: &str = "/dev_hdd0/home/00000001/savedata";
 const FREE_KB: u32 = 32 << 20;
@@ -50,6 +54,12 @@ struct Save {
     /// Contents of PARAM.SFO.
     texts: BTreeMap<String, String>,
     time: u64,
+}
+
+impl Save {
+    fn text(&self, key: &str) -> &str {
+        self.texts.get(key).map_or("", String::as_str)
+    }
 }
 
 fn host(name: &str) -> Option<PathBuf> {
@@ -292,7 +302,11 @@ fn transfer(
         let n = file_step(&mut s, saving)?;
         mem::w32(get, n);
     }
-    if saving { write(&mut s) } else { Ok(()) }
+    if saving {
+        return write(&mut s);
+    }
+    launcher::save_loaded();
+    Ok(())
 }
 
 fn finish(what: &str, name: &str, r: Result<(), u32>) -> u64 {
@@ -322,12 +336,9 @@ pub fn auto_save(c: &mut Call) -> u64 {
     auto(c, true)
 }
 
-/// (version, list settings, buffers, choice callback, status callback, file callback, container, user value)
-fn fixed(c: &mut Call, saving: bool) -> u64 {
-    let Ok(_one) = WORKING.try_lock() else { return error(BUSY) };
-    let [settings, buffers, choice, status, file, _, user] = std::array::from_fn(|n| c.arg(n + 1));
-    let prefixes = mem::cstr(mem::r32(settings + 8));
-    let mut found: Vec<(u64, String, String)> = Vec::new();
+/// The saves whose names start as the list settings (sort by, order, name starts) ask, in the order they ask for.
+fn saves(prefixes: &str, by: u32, order: u32) -> Vec<Save> {
+    let mut found = Vec::new();
     if let Some(Place::Host(p)) = vfs::resolve(FOLDER) {
         for e in std::fs::read_dir(p).into_iter().flatten().flatten() {
             let n = e.file_name().to_string_lossy().into_owned();
@@ -335,15 +346,21 @@ fn fixed(c: &mut Call, saving: bool) -> u64 {
                 && prefixes.split('|').any(|p| n.starts_with(p))
                 && let Ok(s) = read(&n)
             {
-                found.push((s.time, n, s.texts.get("SAVEDATA_LIST_PARAM").cloned().unwrap_or_default()));
+                found.push(s);
             }
         }
     }
-    // By time or by subtitle, falling or rising; the game asks for the newest first.
-    found.sort_by(|a, b| b.cmp(a));
-    if mem::r32(settings + 4) == 1 {
+    let key =
+        |s: &Save| (if by == 1 { s.text("SUB_TITLE").to_string() } else { String::new() }, s.time, s.name.clone());
+    found.sort_by_key(key);
+    if order != 1 {
         found.reverse();
     }
+    found
+}
+/// Describes the saves to the program: how many there are, how many it gets, and the list in the buffer it brought.
+fn list(settings: u32, buffers: u32) {
+    let found = saves(&mem::cstr(mem::r32(settings + 8)), mem::r32(settings), mem::r32(settings + 4));
     let g = block().get;
     let (most, room, list) = (mem::r32(buffers), mem::r32(buffers + 32) / 48, mem::r32(buffers + 36));
     let shown = (found.len() as u32).min(most).min(room);
@@ -351,12 +368,19 @@ fn fixed(c: &mut Call, saving: bool) -> u64 {
     for (n, v) in [found.len() as u32, shown, list].into_iter().enumerate() {
         mem::w32(g + n as u32 * 4, v);
     }
-    for (n, (_, name, param)) in found.iter().take(shown as usize).enumerate() {
+    for (n, s) in found.iter().take(shown as usize).enumerate() {
         let e = list + n as u32 * 48;
         mem::bytes(e, 48).fill(0);
-        mem::put_cstr(e, 32, name);
-        mem::put_cstr(e + 32, 8, param);
+        mem::put_cstr(e, 32, &s.name);
+        mem::put_cstr(e + 32, 8, s.text("SAVEDATA_LIST_PARAM"));
     }
+}
+
+/// (version, list settings, buffers, choice callback, status callback, file callback, container, user value)
+fn fixed(c: &mut Call, saving: bool) -> u64 {
+    let Ok(_one) = WORKING.try_lock() else { return error(BUSY) };
+    let [settings, buffers, choice, status, file, _, user] = std::array::from_fn(|n| c.arg(n + 1));
+    list(settings, buffers);
     let what = if saving { "save" } else { "load" };
     match ask(c, choice, user) {
         Ok(GO_ON) => {}
@@ -372,4 +396,161 @@ pub fn fixed_load(c: &mut Call) -> u64 {
 }
 pub fn fixed_save(c: &mut Call) -> u64 {
     fixed(c, true)
+}
+
+fn line(s: &Save) -> Line {
+    let size: usize = s.files.values().map(Vec::len).sum();
+    let (title, sub) = (s.text("TITLE"), s.text("SUB_TITLE"));
+    let name = if title.is_empty() { &s.name } else { title };
+    Line { name: name.into(), detail: format!("{}  {} KB  {sub}", super::rtc::text(s.time), size.div_ceil(1024)) }
+}
+/// The line that is marked first, from a `CellSaveDataListSet` whose list is `names`.
+fn first(set: u32, names: &[String], times: &[u64]) -> usize {
+    let all = || (0..names.len()).filter(|n| times[*n] > 0);
+    let at = match mem::r32(set) {
+        0 => names.iter().position(|n| *n == mem::cstr(mem::r32(set + 4))),
+        1 => Some(0),
+        2 => names.len().checked_sub(1),
+        3 => all().max_by_key(|n| times[*n]),
+        4 => all().min_by_key(|n| times[*n]),
+        // The place for a new save.
+        5 => times.iter().position(|t| *t == 0),
+        _ => None,
+    };
+    at.unwrap_or(0)
+}
+
+/// The same as `fixed`, but the player chooses from a list that the program makes.
+fn listed(c: &mut Call, saving: bool) -> u64 {
+    let Ok(_one) = WORKING.try_lock() else { return error(BUSY) };
+    let [settings, buffers, choice, status, file, _, user] = std::array::from_fn(|n| c.arg(n + 1));
+    list(settings, buffers);
+    let what = if saving { "save" } else { "load" };
+    match ask(c, choice, user) {
+        Ok(GO_ON) => {}
+        Ok(_) => return finish(what, "(nothing chosen)", Ok(())),
+        Err(e) => return finish(what, "(nothing chosen)", Err(e)),
+    }
+    let set = block().set;
+    let (count, at, new) = (mem::r32(set + 8), mem::r32(set + 12), mem::r32(set + 16));
+    let (mut names, mut times, mut lines) = (Vec::new(), Vec::new(), Vec::new());
+    for n in 0..count {
+        let name = mem::cstr(at + n * 48);
+        match read(&name) {
+            Ok(s) if s.exists => {
+                lines.push(line(&s));
+                times.push(s.time.max(1));
+                names.push(name);
+            }
+            _ => eprintln!("note: the program lists a save that is not there: {name}"),
+        }
+    }
+    if saving && new != 0 {
+        let n = if mem::r32(new) == 0 { 0 } else { names.len() };
+        let icon = mem::r32(new + 8);
+        let title = if icon == 0 { String::new() } else { mem::cstr(mem::r32(icon)) };
+        let title = if title.is_empty() { "New save".into() } else { title };
+        lines.insert(n, Line { name: title, detail: String::new() });
+        times.insert(n, 0);
+        names.insert(n, mem::cstr(mem::r32(new + 4)));
+    }
+    let mut at = first(set, &names, &times);
+    let name = loop {
+        let lines = lines.iter().map(|l| Line { name: l.name.clone(), detail: l.detail.clone() }).collect();
+        match choose::ask(if saving { "Save where?" } else { "Load which save?" }, lines, at) {
+            None => return CANCELLED,
+            Some(n) if saving && times[n] > 0 && !choose::sure("Write over this save?", &names[n]) => at = n,
+            Some(n) => break names[n].clone(),
+        }
+    };
+    let r = transfer(c, &name, saving, buffers, status, file, user);
+    finish(what, &name, r)
+}
+pub fn list_load(c: &mut Call) -> u64 {
+    listed(c, false)
+}
+pub fn list_save(c: &mut Call) -> u64 {
+    listed(c, true)
+}
+
+/// Deletes a save that the player has agreed to lose.
+fn delete(s: &Save) -> Result<(), u32> {
+    let go = || -> io::Result<()> {
+        // An old copy would come back at the next start (see `read`).
+        for p in [s.path.with_extension("old"), s.path.with_extension("deleted")] {
+            if p.exists() {
+                std::fs::remove_dir_all(p)?;
+            }
+        }
+        // Under another name first, so that an interruption never leaves half a save.
+        let gone = s.path.with_extension("deleted");
+        std::fs::rename(&s.path, &gone)?;
+        std::fs::remove_dir_all(gone)
+    };
+    go().map_err(|e| failed(&s.name, e))
+}
+/// (list settings, buffers, choice callback, callback at the end, container, user value)
+pub fn fixed_delete(c: &mut Call) -> u64 {
+    let Ok(_one) = WORKING.try_lock() else { return error(BUSY) };
+    let [settings, buffers, choice, done, _, user] = std::array::from_fn(|n| c.arg(n));
+    list(settings, buffers);
+    match ask(c, choice, user) {
+        Ok(GO_ON) => {}
+        Ok(_) => return finish("delete", "(nothing chosen)", Ok(())),
+        Err(e) => return finish("delete", "(nothing chosen)", Err(e)),
+    }
+    let name = mem::cstr(mem::r32(block().set));
+    let asked = mem::r32(block().set + 8) & 0xffff == 0;
+    let r = read(&name).and_then(|s| if s.exists { Ok(s) } else { Err(NO_DATA) });
+    let r = match r {
+        Ok(s) if asked && !choose::sure("Delete this save?", &line(&s).name) => return CANCELLED,
+        Ok(s) => delete(&s),
+        Err(e) => Err(e),
+    };
+    // `CellSaveDataDoneGet`: result, name, size, free space.
+    let g = block().get;
+    mem::bytes(g, 108).fill(0);
+    mem::w32(g, r.err().map_or(0, |e| error(e) as u32));
+    mem::put_cstr(g + 4, 32, &name);
+    mem::w32(g + 40, FREE_KB);
+    let last = if done == 0 { Ok(0) } else { ask(c, done, user) };
+    finish("delete", &name, r.and(last.map(|_| ())))
+}
+/// The player deletes any of the saves, until they go back.
+pub fn delete_any(_: &mut Call) -> u64 {
+    let Ok(_one) = WORKING.try_lock() else { return error(BUSY) };
+    let mut result = CANCELLED;
+    loop {
+        let found = saves("", 0, 0);
+        let Some(n) = choose::ask("Delete which save?", found.iter().map(line).collect(), 0) else { return result };
+        if choose::sure("Delete this save?", &line(&found[n]).name) {
+            result = finish("delete", &found[n].name, delete(&found[n]));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_the_chosen_save_is_deleted() {
+        let folder = std::env::temp_dir().join(format!("mech-saves-{}", std::process::id()));
+        let make = |name: &str, time| {
+            let path = folder.join(name);
+            std::fs::create_dir_all(&path).unwrap();
+            std::fs::write(path.join("DATA"), name).unwrap();
+            Save { name: name.into(), path, exists: true, files: BTreeMap::new(), texts: BTreeMap::new(), time }
+        };
+        let all = [make("A1", 1), make("A1.old", 1), make("A10", 1), make("B", 1)];
+        delete(&all[0]).unwrap();
+        let mut left: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["A10", "B"]);
+        assert_eq!(std::fs::read(folder.join("B/DATA")).unwrap(), b"B");
+        // What is not there cannot be deleted.
+        assert!(delete(&all[0]).is_err());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 }

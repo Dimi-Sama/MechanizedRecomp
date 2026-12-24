@@ -7,6 +7,7 @@
 mod count;
 pub mod fragment;
 mod gpu;
+mod late;
 mod mirror;
 mod panel;
 mod picture;
@@ -127,9 +128,9 @@ pub const TIME_NAMES: [&str; 10] =
     ["program", "textures", "vertices", "upload", "constants", "pipeline", "pass", "commands", "submit", "gpu wait"];
 static TIMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
 /// Work that most draws do not need: how often, nanoseconds, and bytes.
-pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 7] =
-    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 7];
-pub const NEW_NAMES: [&str; 7] = [
+pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 8] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 8];
+pub const NEW_NAMES: [&str; 8] = [
     "new shaders",
     "new pipelines",
     "new textures",
@@ -137,6 +138,7 @@ pub const NEW_NAMES: [&str; 7] = [
     "textures compared",
     "texture units looked up",
     "blocks of vertices copied",
+    "waits for new pipelines",
 ];
 pub(crate) fn new_work(kind: usize, since: std::time::Instant, bytes: u64) {
     for (a, v) in NEW[kind].iter().zip([1, since.elapsed().as_nanos() as u64, bytes]) {
@@ -196,6 +198,10 @@ struct Frame {
     /// Uploads, which run before everything in `main`.
     before: vk::CommandBuffer,
     main: vk::CommandBuffer,
+    /// What runs between `before` and `main`.
+    parts: Vec<late::Part>,
+    /// Command buffers for later.
+    free: Vec<vk::CommandBuffer>,
     fence: vk::Fence,
     ready: vk::Semaphore,
     ring: Buffer,
@@ -274,6 +280,8 @@ impl Renderer {
                     pool,
                     before: c[0],
                     main: c[1],
+                    parts: Vec::new(),
+                    free: Vec::new(),
                     fence: gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)?,
                     ready: gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None)?,
                     ring,
@@ -337,7 +345,8 @@ impl Renderer {
     fn main(&mut self) -> Result<vk::CommandBuffer> {
         if !self.recording {
             self.reclaim(self.frame as usize % FRAMES)?;
-            let f = &self.frames[self.frame as usize % FRAMES];
+            let f = &mut self.frames[self.frame as usize % FRAMES];
+            f.free.extend(f.parts.drain(..).map(|p| p.buffer));
             let info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             // SAFETY: `reclaim` waited for the last use of this frame.
             unsafe {
@@ -389,6 +398,7 @@ impl Renderer {
         if !self.recording {
             return Ok(());
         }
+        self.finish_late()?;
         let mut clock = Clock::new();
         let f = &mut self.frames[self.frame as usize % FRAMES];
         // SAFETY: both buffers are recording, and the fence is unsignalled.
@@ -403,7 +413,8 @@ impl Renderer {
             d.cmd_pipeline_barrier2(f.before, &vk::DependencyInfo::default().memory_barriers(&sync));
             d.end_command_buffer(f.before)?;
             d.end_command_buffer(f.main)?;
-            let buffers = [f.before, f.main].map(|c| vk::CommandBufferSubmitInfo::default().command_buffer(c));
+            let all_parts = std::iter::once(f.before).chain(f.parts.iter().map(|p| p.buffer)).chain([f.main]);
+            let buffers: Vec<_> = all_parts.map(|c| vk::CommandBufferSubmitInfo::default().command_buffer(c)).collect();
             let point = |s| [vk::SemaphoreSubmitInfo::default().semaphore(s).stage_mask(all)];
             let (wait, signal) = show.map_or((None, None), |(w, s)| (Some(point(w)), Some(point(s))));
             let mut info = vk::SubmitInfo2::default().command_buffer_infos(&buffers);

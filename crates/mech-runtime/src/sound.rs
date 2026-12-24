@@ -29,6 +29,7 @@ type Shared = Arc<Mutex<Queue>>;
 
 pub struct Output {
     mix: Vec<[f32; 2]>,
+    limiter: Limiter,
     device: Option<(cpal::Stream, Shared)>,
     file: Option<(File, u32)>,
 }
@@ -44,7 +45,7 @@ impl Output {
         } else {
             open().map_err(|e| eprintln!("no sound: {e}")).ok()
         };
-        Output { mix: Vec::new(), device, file: file.map(|f| (f, 0)) }
+        Output { mix: Vec::new(), limiter: Limiter::new(), device, file: file.map(|f| (f, 0)) }
     }
 
     /// Adds one block of big-endian 32-bit float samples, interleaved.
@@ -61,6 +62,7 @@ impl Output {
     /// Sends off what was added since the last time. Returns how much longer or shorter the next block should take.
     pub fn finish(&mut self, frames: usize) -> f64 {
         self.mix.resize(frames, [0.0; 2]);
+        self.limiter.pass(&mut self.mix);
         if let Some((f, n)) = &mut self.file {
             let raw = |v: f32| ((v.clamp(-1.0, 1.0) * 32767.0) as i16).to_le_bytes();
             let data: Vec<u8> = self.mix.iter().flatten().flat_map(|v| raw(*v)).collect();
@@ -88,6 +90,42 @@ impl Output {
         }
         self.mix.clear();
         pace
+    }
+}
+
+/// Joining eight channels in two can be louder than the output allows. All of it becomes 3 dB quieter, which is about the
+/// level that RPCS3 plays the same music at, and what still stands out is turned down for a moment instead of being cut off, which would crackle.
+/// The sound comes one block later for it.
+struct Limiter {
+    held: Vec<[f32; 2]>,
+    /// The highest gain that the held block can take, and the one that it starts with, below full.
+    room: f32,
+    start: f32,
+}
+impl Limiter {
+    const LOUDEST: f32 = 0.99;
+    /// How much the gain may rise from one block to the next, which last 5 ms.
+    const RISE: f32 = 0.005;
+    fn new() -> Limiter {
+        Limiter { held: Vec::new(), room: 1.0, start: 1.0 }
+    }
+    fn pass(&mut self, mix: &mut Vec<[f32; 2]>) {
+        let mut peak = 0.0f32;
+        for v in mix.iter_mut().flatten() {
+            *v *= std::f32::consts::FRAC_1_SQRT_2;
+            peak = peak.max(v.abs());
+        }
+        let room = (Self::LOUDEST / peak.max(Self::LOUDEST)).min(1.0);
+        // Neither this block nor the next is too loud where they meet, so neither is in between.
+        let end = self.room.min(room).min(self.start + Self::RISE);
+        std::mem::swap(mix, &mut self.held);
+        let n = mix.len() as f32;
+        for (k, f) in mix.iter_mut().enumerate() {
+            let gain = self.start + (end - self.start) * k as f32 / n;
+            *f = f.map(|v| v * gain);
+        }
+        mix.resize(self.held.len(), [0.0; 2]);
+        (self.room, self.start) = (room, end);
     }
 }
 
@@ -179,6 +217,35 @@ mod tests {
         assert_eq!(v[0], 1.0);
         assert!((v[1] - 2.707).abs() < 0.001);
         assert_eq!(to_stereo(2, |n| frame[n]), [1.0, 2.0]);
+    }
+
+    #[test]
+    fn loud_moments_are_turned_down_and_not_cut_off() {
+        let mut l = Limiter::new();
+        // Quiet blocks with one far too loud value in the seventh.
+        let block = |n: usize| -> Vec<[f32; 2]> {
+            (0..256).map(|k| if n == 6 && k == 100 { [5.0, -0.1] } else { [0.5, -0.1] }).collect()
+        };
+        let mut out: Vec<[f32; 2]> = Vec::new();
+        for n in 0..300 {
+            let mut b = block(n);
+            l.pass(&mut b);
+            assert_eq!(b.len(), 256);
+            out.extend(b);
+        }
+        let quiet = 0.5 * std::f32::consts::FRAC_1_SQRT_2;
+        // One block late, and unchanged until the block before the loud one.
+        assert_eq!(out[255], [0.0; 2]);
+        assert!(out[256..6 * 256].iter().all(|f| f[0] == quiet));
+        let loud = 7 * 256 + 100;
+        assert!((out[loud][0] - 0.99).abs() < 1e-4, "{:?}", out[loud]);
+        assert!(out.iter().flatten().all(|v| v.abs() < 0.9901));
+        // Both sides and all neighbours change alike, without a step.
+        let gain = |n: usize| out[n][1] / (-0.1 * std::f32::consts::FRAC_1_SQRT_2);
+        assert!((gain(loud) - 0.99 / 5.0 * std::f32::consts::SQRT_2).abs() < 1e-3);
+        assert!((257..out.len()).all(|n| (gain(n) - gain(n - 1)).abs() < 0.005));
+        // Full again within a second.
+        assert_eq!(out[250 * 256][0], quiet);
     }
 
     #[test]

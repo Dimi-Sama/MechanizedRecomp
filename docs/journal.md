@@ -409,3 +409,71 @@ graphics chip's, of which 1.1 MB are free in the second mission, so it only work
 took as long as from a disk with 50 MB per second, which is 26 ms here. The first read after a rest of 100 ms now takes 40 ms more. With a
 disk made ten times faster (`MECH_DISK=500`) the same way stopped without the 40 ms and
 reached the report with them, one run each. The same stop was seen on 2026-12-23 without any limit for the disk.
+
+## 2026-12-24, evening: photos, saves, and the end of a mission
+
+**The black picture before the report is the game's.** The first mission was won again by a script, with armour held in memory as before, and
+a picture taken every two seconds. After the last scene the screen is black for about 2 seconds, shows "MISSION COMPLETE", and is black again
+for about 4 while the report loads. The earlier run had only looked at the two black moments.
+
+**Did.**
+- The trophy for having all others is awarded. Which ones it needs is read from the list on the disc (`hle/trophy.rs`).
+- Saves can be chosen from a list, written over after a question, and deleted (`hle/choose.rs`, `hle/save.rs`). Before, the four functions
+  for that stopped the program. A save is only deleted after a question whose first answer is no.
+- PNG pictures are written and read (`hle/picture.rs`). Taking a photo in the workshop had stopped the program.
+
+**Photos were black at first.** The file was fine, but the game reads the picture from the graphics chip's local memory, where nothing of what the
+host draws arrives. Copying every target there would be far too much. Now the copy is made when the game's graphics library locks a texture
+(`look.rs`): an instruction without effect in that function becomes a call into the runtime. The first try missed locks of a whole texture,
+which leave the function another way. The USA version has the function twice. There were 85 such locks in the 151 seconds up to the photo.
+Seen in the game afterwards: the photo in the list, in full size, and removed again.
+
+**Open.** The lists for choosing and deleting saves passed their tests but have not been seen in the game: "Remove" in the screenshots changes the
+game's own file instead. The JPEG encoder is still missing. The menus have no sound except for the buttons; whether the console plays
+something there has not been compared. Times on the screen are UTC. (Both corrected the same night, see below.)
+
+## 2026-12-24, night: trophies for RecompLauncher, and new shaders without the long waits
+
+**Trophies.** RecompLauncher takes the trophies of PS3 games. It names a pipe in `RL_SESSION`; `launcher.rs` sends the list of trophies
+from the disc, those the player has, new ones as they are won, and that a save was loaded, as
+[its description](https://github.com/elripalda/RecompAchievements/blob/main/docs/SPEC.md) asks. This is our own code: its library is not used, and
+its license allows that. The platinum trophy is left out, as the description says. When the test tool holds a number in memory,
+the launcher is told that the session does not count against others. Tried in the game with a script that plays the launcher and cuts the
+connection once: the list came, the connection came back after 2.4 seconds, and trophy 18, won by taking a photo, arrived.
+
+**New pipelines.** The drawing thread made each one itself, one after the other, and one picture can bring 34. Now up to eight threads make them
+while drawing goes on. A draw whose pipeline is not ready keeps its place in a command buffer of its own, which gets the pipeline just before
+the frame is handed over (`late.rs`). So no picture lacks anything, but it waits only for the slowest pipeline and not for the sum.
+
+**Smaller shaders.** The console's registers can be read as one whole or as two halves. The translation kept both up to date after every
+instruction, which in the largest program (1,547 instructions) made 2,986 conversions. It now converts only when the other name is read, or
+where branches meet. All 65 fragment programs of this way that write colours were drawn with the old and the new translation, on random inputs,
+and compared. Three explanations for the pixels that differed turned out wrong (rounding, joined multiplications, divisions). The real one was an error
+of the old translation: writing one half also sent the neighbouring component through two short numbers and back, which changes some
+values. With only that corrected in the old version, all 65 gave the same pixels.
+
+First run with nothing kept, up to the photo in the workshop, one run each (development computer, RTX 5070 Laptop; other threads make SPU code at
+the same time):
+
+| | pictures over 50 ms | longest | the one with 34 pipelines | all slow pictures together |
+|---|---|---|---|---|
+| one pipeline after the other | 17 | 1,414 ms | 1,255 ms | 4.5 s |
+| side by side | 14 | 969 ms | 258 ms | 2.5 s |
+| and smaller shaders | 14 | 748 ms | 239 ms | 2.1 s |
+
+In the test alone, the largest program takes 58 ms to translate and 286 ms in the driver, before 218 and 528. In the game its picture still takes
+twice that; why is not known. Later runs have the pipelines before they need them.
+
+**The menus had no music, and that was an error here.** RPCS3 plays music from the title on; here were only the buttons. The game asks the system
+every so often whether the player listens to music of their own, and is silent if so. It looks at the first byte of the answer, where 0 means
+yes; `cellSysutilGetBgmPlaybackStatus` put its number in the fourth. Now the title, the world menu and the workshop have their music, and its
+loudness over time follows the recording from RPCS3 (12 seconds of the workshop, correlation 0.93).
+
+**Loud moments crackled.** Joining the program's channels in two gave values above the limit, which were cut off: up to 1.8 % of the values in a
+second of the first mission. Everything is now 3 dB quieter, about the level of RPCS3, and a limiter turns down what is still
+too loud (`sound.rs`).
+
+The same fight played in RPCS3 is as loud: its mix reaches 1.8 times the limit there, and about -10 dB over a second, ours -12 dB now. So the
+loudness is the game's own, and only the cutting off was ours.
+
+**Local time.** The clock follows the time zone of the host. Until now the console was set to UTC.

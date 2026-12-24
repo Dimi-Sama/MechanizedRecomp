@@ -5,7 +5,7 @@
 
 use crate::{hle::gcm, mem, once, stop, thread, window};
 use mech_video::{Area, Blit, Renderer, State, Vertices};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 /// Local memory as the program sees it.
@@ -133,8 +133,33 @@ pub fn run() {
         get: mem::load32(control + 4),
         back: None,
     };
+    RUNNING.store(true, Ordering::Release);
     loop {
         p.step(control);
+    }
+}
+
+/// A place in local memory that a thread of the program is about to look at: offset and bytes from row to row.
+static WANTED: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
+static SHOWN: std::sync::Condvar = std::sync::Condvar::new();
+/// Whether `WANTED` holds something, for the drawing thread, which asks after every command.
+static LOOKS: AtomicBool = AtomicBool::new(false);
+static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Returns when guest memory holds what was drawn there.
+pub fn show(offset: u32, pitch: u32) {
+    if !RUNNING.load(Ordering::Acquire) {
+        return;
+    }
+    let mut w = WANTED.lock().unwrap();
+    // One thread after the other.
+    while w.is_some() {
+        w = SHOWN.wait(w).unwrap();
+    }
+    *w = Some((offset, pitch));
+    LOOKS.store(true, Ordering::Release);
+    // The drawing thread clears the flag and the place together.
+    while LOOKS.load(Ordering::Acquire) {
+        w = SHOWN.wait(w).unwrap();
     }
 }
 
@@ -142,8 +167,8 @@ pub fn run() {
 const PATIENCE: Duration = Duration::from_millis(1);
 /// Nanoseconds spent waiting.
 pub static IDLE: AtomicU64 = AtomicU64::new(0);
-/// Waits for something another thread will do: first by spinning, then in short sleeps.
-fn wait_until(what: impl Fn() -> bool, name: impl Fn() -> String) {
+/// Waits for something another thread will do: first by spinning, then in short sleeps. `idle` runs again and again.
+fn wait_until(what: impl Fn() -> bool, mut idle: impl FnMut(), name: impl Fn() -> String) {
     if what() {
         return;
     }
@@ -151,6 +176,7 @@ fn wait_until(what: impl Fn() -> bool, name: impl Fn() -> String) {
     let mut said = false;
     let mut n = 0u32;
     while !what() {
+        idle();
         n += 1;
         if n < 200 {
             std::hint::spin_loop();
@@ -197,7 +223,7 @@ pub fn waits() -> Vec<(String, u64, u64)> {
 /// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
 fn slow_picture() {
     use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
-    type Seen = (Instant, [u64; 10], [[u64; 3]; 7], [u64; 3]);
+    type Seen = (Instant, [u64; 10], [[u64; 3]; 8], [u64; 3]);
     static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let spu = &crate::spu::LIBRARY;
@@ -225,15 +251,34 @@ fn slow_picture() {
 }
 
 impl Processor {
+    /// Waits, and serves threads that want to look at something in the meantime: what is waited for may come from them.
+    fn wait(&mut self, what: impl Fn() -> bool, name: impl Fn() -> String) {
+        wait_until(what, || self.look(), name);
+    }
+    /// Copies what a thread of the program wants to look at into guest memory.
+    fn look(&mut self) {
+        if !LOOKS.load(Ordering::Acquire) {
+            return;
+        }
+        let mut w = WANTED.lock().unwrap();
+        if let Some((offset, pitch)) = w.take() {
+            let done = self.renderer.write_drawn(offset, pitch);
+            done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+        }
+        LOOKS.store(false, Ordering::Release);
+        SHOWN.notify_all();
+    }
+
     fn move_to(&mut self, control: u32, get: u32) {
         self.get = get;
         mem::store32(control + 4, get);
     }
 
     fn step(&mut self, control: u32) {
+        self.look();
         let get = self.get;
         if mem::load32(control) == get {
-            wait_until(|| mem::load32(control) != get, || "new commands".into());
+            self.wait(|| mem::load32(control) != get, || "new commands".into());
         }
         let Some(at) = io_address(get) else { stop(&format!("command stream at offset {get:#x}")) };
         let word = mem::load32(at);
@@ -278,7 +323,7 @@ impl Processor {
             let at = io_address(to).unwrap_or(0);
             // `word` is what was read there before: reading it again here could already give what it was replaced with.
             let start = Instant::now();
-            wait_until(|| mem::load32(at) != word, || format!("the jump at offset {to:#x} to be replaced"));
+            self.wait(|| mem::load32(at) != word, || format!("the jump at offset {to:#x} to be replaced"));
             crate::spu::log(0, || {
                 format!("jump {to:x} replaced after {:.1} us", start.elapsed().as_nanos() as f64 / 1e3)
             });
@@ -313,8 +358,8 @@ impl Processor {
                 mem::store32(CONTROL.load(Ordering::Relaxed) + 8, v)
             }
             0x68 => {
-                let at = self.semaphore(r(0x60), r(0x64));
-                wait_until(|| mem::load32(at) == v, || format!("label {:#x} to become {v:#x}", r(0x64)));
+                let (at, label) = (self.semaphore(r(0x60), r(0x64)), r(0x64));
+                self.wait(|| mem::load32(at) == v, || format!("label {label:#x} to become {v:#x}"));
             }
             0x6c => {
                 let at = self.semaphore(r(0x60), r(0x64));

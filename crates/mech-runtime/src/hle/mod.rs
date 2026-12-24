@@ -1,12 +1,14 @@
 //! Imported functions, written for the host. One that is not written stops the program and says its name.
 
 mod audio;
+pub mod choose;
 mod fs;
 mod game;
 pub mod gcm;
 pub mod io;
 mod net;
 pub mod osk;
+mod picture;
 mod rtc;
 mod sail;
 mod save;
@@ -14,6 +16,8 @@ mod sysprx;
 mod system;
 mod sysutil;
 mod trophy;
+
+pub use rtc::ZONE;
 
 use crate::lv2::{self, R};
 use crate::{mem, stop, thread};
@@ -81,6 +85,8 @@ const LIBRARIES: &[(&str, Library)] = &[
     ("cellSysmodule", system::SYSMODULE),
     ("sceNpTrophy", trophy::LIBRARY),
     ("cellRtc", rtc::LIBRARY),
+    ("cellPngEnc", picture::ENCODER),
+    ("cellPngDec", picture::DECODER),
     ("cellSail", sail::LIBRARY),
     ("cellPamf", sail::PAMF),
     ("cellLibprof", system::LIBPROF),

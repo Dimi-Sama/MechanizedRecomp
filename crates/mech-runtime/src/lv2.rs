@@ -585,6 +585,9 @@ const PROCESS: u64 = 1;
 pub static SDK_VERSION: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
 
 pub fn syscall(c: &mut Cpu, pc: u32) {
+    if crate::look::locked(c, pc) {
+        return;
+    }
     let n = c.gpr[11] as u32;
     let a: [u64; 8] = std::array::from_fn(|i| c.gpr[3 + i]);
     crate::hle::note_syscall(n, &a);
@@ -791,7 +794,7 @@ fn run(c: &mut Cpu, n: u32, a: [u64; 8], pc: u32) -> R {
         141 => sleep(a[0]),
         142 => sleep(a[0] * 1_000_000),
         144 => {
-            mem::w32(w[0], 0);
+            mem::w32(w[0], *crate::hle::ZONE as u32);
             mem::w32(w[1], 0);
         }
         145 => {

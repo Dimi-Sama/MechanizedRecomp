@@ -53,7 +53,7 @@ pub struct Targets {
 pub struct Surfaces {
     pub colors: Map<u32, Surface>,
     pub depths: Map<u32, Surface>,
-    pass: Option<Targets>,
+    pub(crate) pass: Option<Targets>,
     /// Counts passes and copies.
     pub clock: u64,
     /// Something was drawn into main memory that the program cannot see there yet.
@@ -272,6 +272,17 @@ impl Renderer {
             self.write_back(&area, image, [0, 0])?;
         }
         Ok(())
+    }
+    /// Before the program looks at a place in local memory: what was drawn there goes into guest memory, if it is not there yet.
+    pub fn write_drawn(&mut self, offset: u32, pitch: u32) -> Result<()> {
+        let Some((place, ..)) = self.surface_at(offset, pitch, 4) else { return Ok(()) };
+        let s = &self.surfaces.colors[&place];
+        if s.version <= s.written {
+            return Ok(());
+        }
+        let ([width, height, _], image) = (s.image.size, s.image.image);
+        self.end_pass();
+        self.write_back(&crate::Area { main: false, offset: place, pitch, width, height }, image, [0, 0])
     }
     /// Takes note that guest memory holds what this target shows.
     pub(crate) fn is_written(&mut self, place: u32) {

@@ -1,6 +1,7 @@
 //! Drawing: from registers to pipelines, dynamic state and draw calls.
 
 use crate::gpu::{Gpu, Image};
+use crate::late::{Makers, Module, Order, Promise, Shape};
 use crate::quick::{Code, Codes, Map};
 use crate::recipe::{self, Made, Recipe};
 use crate::shader::{Stage, compile};
@@ -48,9 +49,13 @@ struct Dynamic {
 pub(crate) struct Pipelines {
     layout: vk::PipelineLayout,
     cache: vk::PipelineCache,
-    vertex: Map<vertex::Key, Option<(u32, vk::ShaderModule)>>,
-    fragment: Map<fragment::Key, Option<(u32, vk::ShaderModule)>>,
-    all: Map<Fixed, vk::Pipeline>,
+    vertex: Map<vertex::Key, Arc<Module>>,
+    fragment: Map<fragment::Key, Arc<Module>>,
+    all: Map<Fixed, Promise>,
+    /// Started when the first new pipeline is needed.
+    makers: Option<Makers>,
+    /// New ones since the last frame, and their records for the next start.
+    ordered: Vec<(Promise, Vec<u8>)>,
     dynamic: Dynamic,
     bound: Option<vk::Pipeline>,
     /// Frame that `dynamic` and `bound` belong to.
@@ -118,6 +123,8 @@ impl Pipelines {
                 vertex: Map::default(),
                 fragment: Map::default(),
                 all: Map::default(),
+                makers: None,
+                ordered: Vec::new(),
                 dynamic: Dynamic::default(),
                 bound: None,
                 frame: u64::MAX,
@@ -134,16 +141,17 @@ impl Pipelines {
         }
     }
 
-    fn module(&mut self, gpu: &Gpu, wgsl: &str, stage: Stage) -> Result<(u32, vk::ShaderModule), String> {
-        let start = std::time::Instant::now();
-        self.modules += 1;
-        if let Some(folder) = std::env::var_os("MECH_SHADERS") {
-            let name = format!("{:04}.{}.wgsl", self.modules, if matches!(stage, Stage::Vertex) { "v" } else { "f" });
-            let _ = std::fs::write(std::path::Path::new(&folder).join(name), wgsl);
+    /// The next draw sets all its states again.
+    pub(crate) fn forget_state(&mut self) {
+        self.frame = u64::MAX;
+    }
+    /// Keeps what the finished ones of the new pipelines are made from.
+    pub(crate) fn write_down(&mut self) {
+        for (made, record) in self.ordered.extract_if(.., |o| o.0.get().is_some()) {
+            if let (Some(log), Some(Ok(_))) = (&mut self.log, made.get()) {
+                log.add(&record);
+            }
         }
-        let m = module(&gpu.device, wgsl, stage)?;
-        crate::new_work(0, start, wgsl.len() as u64);
-        Ok((self.modules, m))
     }
 
     /// Takes over what was made in the background, or `most` of it.
@@ -164,15 +172,13 @@ impl Pipelines {
         let modules = &mut self.modules;
         let mut number = |module| {
             *modules += 1;
-            Some((*modules, module))
+            Module::ready(*modules, module)
         };
         // A module that is there already may be the same one, so the other stays, unused.
-        let v = *self.vertex.entry(vertex).or_insert_with(|| number(m.vertex));
-        let f = *self.fragment.entry(fragment).or_insert_with(|| number(m.fragment));
-        if let (Some(v), Some(f)) = (v, f) {
-            (fixed.vertex, fixed.fragment) = (v.0, f.0);
-            self.all.entry(fixed).or_insert(m.pipeline);
-        }
+        let v = self.vertex.entry(vertex).or_insert_with(|| number(m.vertex));
+        let f = self.fragment.entry(fragment).or_insert_with(|| number(m.fragment));
+        (fixed.vertex, fixed.fragment) = (v.number, f.number);
+        self.all.entry(fixed).or_insert_with(|| Arc::new(Ok(m.pipeline).into()));
     }
 }
 
@@ -493,12 +499,12 @@ impl Renderer {
         let pipeline = match self.pipelines.deepen {
             Some(p) => p,
             None => {
-                let p = &mut self.pipelines;
-                let v = p.module(&self.gpu, DEEPEN_VERTEX, Stage::Vertex).map_err(|e| anyhow!(e))?;
-                let f = p.module(&self.gpu, DEEPEN_FRAGMENT, Stage::Fragment).map_err(|e| anyhow!(e))?;
+                let device = &self.gpu.device;
+                let v = module(device, DEEPEN_VERTEX, Stage::Vertex).map_err(|e| anyhow!(e))?;
+                let f = module(device, DEEPEN_FRAGMENT, Stage::Fragment).map_err(|e| anyhow!(e))?;
                 let fixed = Fixed {
-                    vertex: v.0,
-                    fragment: f.0,
+                    vertex: 0,
+                    fragment: 0,
                     topology: vk::PrimitiveTopology::TRIANGLE_LIST.as_raw(),
                     clamp: false,
                     formats: [vk::Format::UNDEFINED; 4],
@@ -506,7 +512,7 @@ impl Renderer {
                     depth: true,
                     blend: Default::default(),
                 };
-                let made = make(&self.gpu.device, self.pipelines.cache, self.pipelines.layout, &fixed, v.1, f.1)?;
+                let made = make(&self.gpu.device, self.pipelines.cache, self.pipelines.layout, &fixed, v, f)?;
                 *self.pipelines.deepen.insert(made)
             }
         };
@@ -561,8 +567,7 @@ impl Renderer {
             d.cmd_draw(main, 3, 1, 0, 0);
             d.cmd_end_rendering(main);
         }
-        // The next draw sets all its states again.
-        self.pipelines.frame = u64::MAX;
+        self.pipelines.forget_state();
         self.deepened(place);
         Ok(())
     }
@@ -1037,8 +1042,23 @@ impl Renderer {
             _ if strip => vk::PrimitiveTopology::TRIANGLE_STRIP,
             _ => vk::PrimitiveTopology::TRIANGLE_LIST,
         };
-        let Some(pipeline) = self.pipeline(s, &targets, vkey, key, start & 511, topology)? else { return Ok(()) };
+        let promise = self.pipeline(s, &targets, vkey, key, start & 511, topology)?;
+        if self.recorded.is_some() {
+            // The pictures of each pass would come too early otherwise.
+            promise.wait();
+        }
+        let pipeline = match promise.get() {
+            Some(Ok(p)) => Some(*p),
+            Some(Err(e)) => {
+                self.note(e.clone());
+                return Ok(());
+            }
+            None => None,
+        };
         clock.lap(5);
+        if pipeline.is_none() {
+            self.begin_late()?;
+        }
         let c = self.begin_pass(&targets, s)?;
         clock.lap(6);
         if self.recorded.is_some() {
@@ -1064,6 +1084,13 @@ impl Renderer {
             part(k_at, k.len() as u64 * 16),
             part(px_at, 19 * 16),
         ];
+        let shape = if let Some((first, count)) = direct {
+            Shape::Direct(first, count / 3 * 3)
+        } else if !short.is_empty() {
+            Shape::Short(index_at, short.len() as u32, short_base as i32)
+        } else {
+            Shape::Long(index_at, indices.len() as u32)
+        };
         let images: Vec<(u32, [vk::DescriptorImageInfo; 1])> = textures
             .iter()
             .enumerate()
@@ -1085,20 +1112,17 @@ impl Renderer {
         // SAFETY: a pass is open, the pipeline fits its formats, and all buffers and views live until the frame ends.
         unsafe {
             let point = vk::PipelineBindPoint::GRAPHICS;
-            if self.pipelines.bound != Some(pipeline) {
-                self.gpu.device.cmd_bind_pipeline(c, point, pipeline);
-                self.pipelines.bound = Some(pipeline);
-            }
             self.gpu.push.cmd_push_descriptor_set(c, point, self.pipelines.layout, 0, &writes);
-            if let Some((first, count)) = direct {
-                self.gpu.device.cmd_draw(c, count / 3 * 3, 1, first, 0);
-            } else if !short.is_empty() {
-                self.gpu.device.cmd_bind_index_buffer(c, ring, index_at, vk::IndexType::UINT16);
-                self.gpu.device.cmd_draw_indexed(c, short.len() as u32, 1, 0, short_base as i32, 0);
-            } else {
-                self.gpu.device.cmd_bind_index_buffer(c, ring, index_at, vk::IndexType::UINT32);
-                self.gpu.device.cmd_draw_indexed(c, indices.len() as u32, 1, 0, 0, 0);
+            if let Some(pipeline) = pipeline {
+                if self.pipelines.bound != Some(pipeline) {
+                    self.gpu.device.cmd_bind_pipeline(c, point, pipeline);
+                    self.pipelines.bound = Some(pipeline);
+                }
+                shape.draw(&self.gpu.device, c, ring);
             }
+        }
+        if pipeline.is_none() {
+            self.end_late(promise, shape)?;
         }
         (self.indices, self.short_indices) = (indices, short);
         clock.lap(7);
@@ -1124,34 +1148,26 @@ impl Renderer {
         fkey: fragment::Key,
         start: u32,
         topology: vk::PrimitiveTopology,
-    ) -> Result<Option<vk::Pipeline>> {
+    ) -> Result<Promise> {
         let p = &mut self.pipelines;
-        let known = |p: &Pipelines| Some((*p.vertex.get(&vkey)?, *p.fragment.get(&fkey)?));
-        let mut both = known(p);
-        if both.is_none() {
+        if !p.vertex.contains_key(&vkey) || !p.fragment.contains_key(&fkey) {
             p.take_prepared(usize::MAX);
-            both = known(p);
+            let modules = &mut p.modules;
+            let mut new = || {
+                *modules += 1;
+                Module::new(*modules)
+            };
+            if !p.vertex.contains_key(&vkey) {
+                p.vertex.insert(vkey.clone(), new());
+            }
+            if !p.fragment.contains_key(&fkey) {
+                p.fragment.insert(fkey.clone(), new());
+            }
         }
-        let mut trouble = None;
-        if both.is_none() && !p.vertex.contains_key(&vkey) {
-            let m = vertex::translate(&vkey, start).and_then(|v| p.module(&self.gpu, &v.wgsl, Stage::Vertex));
-            let m = m.map_err(|e| trouble = Some(format!("a vertex program is not drawn: {e}"))).ok();
-            p.vertex.insert(vkey.clone(), m);
-        }
-        if both.is_none() && !p.fragment.contains_key(&fkey) {
-            let m = fragment::translate(&fkey).and_then(|v| p.module(&self.gpu, &v.wgsl, Stage::Fragment));
-            let m = m.map_err(|e| trouble = Some(format!("a fragment program is not drawn: {e}"))).ok();
-            p.fragment.insert(fkey.clone(), m);
-        }
-        let (v, f) = both.unwrap_or_else(|| (p.vertex[&vkey], p.fragment[&fkey]));
-        if let Some(t) = trouble {
-            self.note(t);
-        }
-        let (Some(v), Some(f)) = (v, f) else { return Ok(None) };
-
+        let (v, f) = (&p.vertex[&vkey], &p.fragment[&fkey]);
         let mut fixed = Fixed {
-            vertex: v.0,
-            fragment: f.0,
+            vertex: v.number,
+            fragment: f.number,
             topology: topology.as_raw(),
             clamp: s.get(0x1d78) >> 4 & 1 != 0,
             formats: [vk::Format::UNDEFINED; 4],
@@ -1176,20 +1192,21 @@ impl Renderer {
                 Blend { mask: write, ..Default::default() }
             };
         }
-        if let Some(p) = self.pipelines.all.get(&fixed) {
-            return Ok(Some(*p));
+        if let Some(p) = p.all.get(&fixed) {
+            return Ok(p.clone());
         }
-        let start_time = std::time::Instant::now();
-        let p = &mut self.pipelines;
-        let made = make(&self.gpu.device, p.cache, p.layout, &fixed, v.1, f.1)?;
-        crate::new_work(1, start_time, 0);
-        if let Some(log) = &mut p.log {
-            let mut fixed = fixed.clone();
-            (fixed.vertex, fixed.fragment) = (0, 0);
-            log.add(&Recipe { vertex: vkey, start, fragment: fkey, fixed }.record());
-        }
-        p.all.insert(fixed, made);
-        Ok(Some(made))
+        let to = Promise::default();
+        p.all.insert(fixed.clone(), to.clone());
+        let (vertex, fragment) = ((vkey.clone(), start, v.clone()), (fkey.clone(), f.clone()));
+        let order = Order { vertex, fragment, fixed: fixed.clone(), to: to.clone() };
+        (fixed.vertex, fixed.fragment) = (0, 0);
+        p.ordered.push((to.clone(), Recipe { vertex: vkey, start, fragment: fkey, fixed }.record()));
+        let makers = match p.makers.take() {
+            Some(m) => m,
+            None => Makers::new(&self.gpu.device, p.cache, p.layout)?,
+        };
+        p.makers.insert(makers).order(order);
+        Ok(to)
     }
 
     fn dynamic(&mut self, c: vk::CommandBuffer, s: &State, t: &Targets, points: bool) -> Result<()> {

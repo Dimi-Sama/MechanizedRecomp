@@ -2,7 +2,7 @@
 //! Here Select and Start together, held for a moment, ask whether to leave.
 
 use crate::canvas::{Canvas, DIM, LIGHT};
-use crate::hle::osk;
+use crate::hle::{choose, osk};
 use crate::input;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
@@ -32,8 +32,8 @@ pub fn watch() {
     loop {
         std::thread::sleep(Duration::from_millis(100));
         held = if input::down() & SELECT_START == SELECT_START { held + 1 } else { 0 };
-        // Text entry has the panel.
-        if held == 15 && !osk::open() && !ASKING.swap(true, Relaxed) {
+        // Text entry and lists have the panel.
+        if held == 15 && !osk::open() && !choose::open() && !ASKING.swap(true, Relaxed) {
             let mut c = Canvas::new([560, 110]);
             c.write([20, 18], 3, "Leave the game?".chars(), LIGHT);
             c.write([20, 52], 2, "What is not saved is lost.".chars(), DIM);

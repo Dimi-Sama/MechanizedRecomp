@@ -37,21 +37,21 @@ fn check_callback(c: &mut Call) -> u64 {
 /// The settings a console owner would have made.
 fn setting(id: u32) -> Option<u32> {
     Some(match id {
-        0x0111 => 1, // language: English
-        0x0112 => 1, // enter button: cross
-        0x0114 => 1, // date: day, month, year
-        0x0115 => 1, // time: 24 hours
-        0x0116 => 0, // minutes from UTC
-        0x0117 => 0, // summer time
-        0x0121 => 0, // parental level: off
-        0x0123 => 0, // internet browser restriction: off
-        0x0141 => 0, // no network account
-        0x0151 => 0, // camera power line frequency
-        0x0152 => 1, // rumble: on
-        0x0153 => 0, // keyboard type
-        0x0154 => 0, // Japanese keyboard entry
-        0x0155 => 0, // Japanese keyboard entry
-        0x0156 => 0, // pad auto off
+        0x0111 => 1,                        // language: English
+        0x0112 => 1,                        // enter button: cross
+        0x0114 => 1,                        // date: day, month, year
+        0x0115 => 1,                        // time: 24 hours
+        0x0116 => *super::rtc::ZONE as u32, // minutes from UTC
+        0x0117 => 0,                        // summer time
+        0x0121 => 0,                        // parental level: off
+        0x0123 => 0,                        // internet browser restriction: off
+        0x0141 => 0,                        // no network account
+        0x0151 => 0,                        // camera power line frequency
+        0x0152 => 1,                        // rumble: on
+        0x0153 => 0,                        // keyboard type
+        0x0154 => 0,                        // Japanese keyboard entry
+        0x0155 => 0,                        // Japanese keyboard entry
+        0x0156 => 0,                        // pad auto off
         _ => return None,
     })
 }
@@ -94,9 +94,10 @@ pub const LIBRARY: Library = &[
         0
     }),
     ("cellSysutilGetBgmPlaybackStatus", |c| {
-        // No music from the system menu is playing.
+        // The first byte says whether music from the system menu is playing: 0 if so, 1 if not. While it is, the program
+        // leaves out its own. The second is 0 if it may be played.
         mem::bytes(c.arg(0), 32).fill(0);
-        mem::w32(c.arg(0), 2);
+        mem::w8(c.arg(0), 1);
         0
     }),
     ("cellSysCacheMount", |c| {
@@ -119,6 +120,10 @@ pub const LIBRARY: Library = &[
     ("cellSaveDataAutoSave2", super::save::auto_save),
     ("cellSaveDataFixedLoad2", super::save::fixed_load),
     ("cellSaveDataFixedSave2", super::save::fixed_save),
+    ("cellSaveDataListLoad2", super::save::list_load),
+    ("cellSaveDataListSave2", super::save::list_save),
+    ("cellSaveDataFixedDelete", super::save::fixed_delete),
+    ("cellSaveDataDelete2", super::save::delete_any),
     ("cellVideoOutGetNumberOfDevice", |c| (c.arg(0) == 0) as u64),
     ("cellVideoOutGetState", |c| {
         let s = c.arg(2);

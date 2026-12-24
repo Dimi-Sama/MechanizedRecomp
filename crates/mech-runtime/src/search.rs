@@ -1,7 +1,7 @@
 //! Finds a number of the running program in its memory and holds it, for tests of what comes after a fight that a script
 //! would lose. Only [`crate::input`]'s control file reaches this. A run that used it says so when it does.
 
-use crate::mem;
+use crate::{launcher, mem};
 use std::sync::Mutex;
 use std::time::Duration;
 
@@ -68,6 +68,7 @@ pub fn forget() {
 pub fn hold(n: u32) {
     let found = FOUND.lock().unwrap().clone().unwrap_or_default();
     eprintln!("note: the program's memory is changed from outside: {n} stays in {} places", found.len());
+    launcher::casual("cheats");
     let mut held = HELD.lock().unwrap();
     if held.is_empty() && !found.is_empty() {
         std::thread::spawn(|| {

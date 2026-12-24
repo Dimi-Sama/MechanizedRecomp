@@ -1722,6 +1722,7 @@ dependencies = [
  "anyhow",
  "cpal",
  "gilrs",
+ "libc",
  "mech-analysis",
  "mech-codegen",
  "mech-disc",
@@ -1731,6 +1732,8 @@ dependencies = [
  "mech-ppu",
  "mech-spu",
  "mech-video",
+ "png",
+ "serde_json",
  "windows-sys 0.61.2",
  "winit",
 ]
