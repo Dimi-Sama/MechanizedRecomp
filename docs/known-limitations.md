@@ -3,8 +3,8 @@
 ## The game
 
 - Only the USA version has been started. The way through the first mission, team creation, the world menu, the workshop with
-  its shop, the first story mission and the AC test has been seen. No mission has been won yet, so what comes after a victory is
-  not known.
+  its shop, the first story mission to its end, the start of the second and the AC test has been seen. The first mission was won
+  by a script whose armour was held in memory, not by playing.
 - Movies: only what the 25 on the disc use is written (progressive MPEG-2, sound without compression). Only the ones of the
   tutorial and the prologue have been seen where they belong.
 - No online play, voice, microphone or camera.
@@ -26,10 +26,13 @@
 ## Speed
 
 - Picture rate in the mission: see the journal. SPU code, shaders and pipelines are made when they are first needed, which can
-  stutter. What a run needed is written down and prepared at the next start; PPU code is compiled at every start.
+  stutter, mostly in the first run. Later runs start with what earlier ones made. That takes about 90 MB in the cache folder after
+  two missions, 59 of them for PPU code; the file for SPU code never gets longer than 96 MB.
 - `MECH_RATE` changes a few instructions of the game before it is compiled (`crates/mech-runtime/src/rate.rs`). It has been tried
   in the first mission only. Anything in missions that counts pictures instead of time would run too fast; nothing like that
   has been seen yet. The heaviest view reached 64 to 83 pictures a second on the development computer.
+- The disk is made as slow as a console's, because the game counts on it when it changes its sounds. If a picture takes more than
+  some 60 ms just after a lost mission, it could still stop with a message about sound memory. `MECH_DISK` changes the speed.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
 - Before Linux 6.7 every texture is read again for each picture and all vertices are copied for each draw, because there the

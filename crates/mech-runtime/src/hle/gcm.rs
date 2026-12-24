@@ -127,13 +127,14 @@ fn vertical_blank() {
             let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
             let spu = &crate::spu::LIBRARY;
             eprintln!(
-                "{:.1?}: {} flips, {} draws, {} commands, {} SPU regions in {} ms, {} pixel counts, {} not zero",
+                "{:.1?}: {} flips, {} draws, {} commands, {} SPU regions in {} ms and {} from the file, {} pixel counts, {} not zero",
                 thread::since_boot(),
                 get(&FLIPS),
                 get(&rsx::DRAWS),
                 get(&rsx::COMMANDS),
                 get(&spu.compiled),
                 get(&spu.nanoseconds) / 1_000_000,
+                get(&spu.taken),
                 get(&rsx::COUNTS[0]),
                 get(&rsx::COUNTS[1])
             );

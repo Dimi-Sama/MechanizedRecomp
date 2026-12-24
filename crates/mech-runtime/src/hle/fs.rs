@@ -322,12 +322,15 @@ fn answer(cpu: &mut mech_ppu::interp::Cpu, r: Request) {
     slow_down(n);
     thread::call(cpu, r.callback, &[r.block as u64, error as i32 as i64 as u64, r.id as u64, n as u64]);
 }
-/// Reads take as long as from a disk with 50 MB per second, which is about the best the console's own could do.
-/// Programs depend on that without knowing: this one frees the sounds of its menus while it loads those of a mission,
-/// and runs out of sound memory if the disk is faster than that. `MECH_DISK=n` sets another speed, 0 no limit.
+/// Reads take as long as from a disk with 50 MB per second, which is about the best the console's own could do, and the
+/// first one after a rest [`START`] longer.
+/// Programs depend on that without knowing: this one asks for the sounds of its menus, frees those of the mission one
+/// picture later, and runs out of sound memory if the first of them are there before. `MECH_DISK=n` sets another speed,
+/// 0 no limit.
 fn slow_down(bytes: usize) {
     static RATE: LazyLock<f64> =
         LazyLock::new(|| std::env::var("MECH_DISK").ok().and_then(|v| v.parse().ok()).unwrap_or(50.0));
+    /// When the disk has done all it was asked for.
     static BUSY: Mutex<Option<Instant>> = Mutex::new(None);
     if *RATE <= 0.0 {
         return;
@@ -335,7 +338,11 @@ fn slow_down(bytes: usize) {
     let now = Instant::now();
     let until = {
         let mut b = BUSY.lock().unwrap();
-        let until = b.map_or(now, |b| b.max(now)) + Duration::from_secs_f64(bytes as f64 / (*RATE * 1e6));
+        let start = match *b {
+            Some(b) if now < b + REST => b.max(now),
+            _ => now + START,
+        };
+        let until = start + Duration::from_secs_f64(bytes as f64 / (*RATE * 1e6));
         *b = Some(until);
         until
     };
@@ -345,3 +352,7 @@ fn slow_down(bytes: usize) {
         std::thread::sleep(left);
     }
 }
+/// More than a picture of a program that makes 30 per second. A disk needs some 20 for each place it goes to; those within
+/// a longer load are left out, because there are over a hundred when a mission starts and nothing is known to depend on them.
+const START: Duration = Duration::from_millis(40);
+const REST: Duration = Duration::from_millis(100);

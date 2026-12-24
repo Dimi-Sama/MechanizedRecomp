@@ -56,7 +56,7 @@ pub fn stop(why: &str) -> ! {
 pub fn guest_function(host: usize) -> Option<u32> {
     let p = thread::program();
     let offset = host.checked_sub(p.loaded.start())?;
-    if offset >= p.image.code.len() {
+    if offset >= p.loaded.size() {
         return None;
     }
     let n = p.offsets.partition_point(|o| o.0 as usize <= offset);
@@ -67,7 +67,7 @@ pub fn guest_function(host: usize) -> Option<u32> {
 #[cfg(not(windows))]
 pub fn guest_functions() -> Vec<(usize, usize, u32)> {
     let p = thread::program();
-    let ends = p.offsets.iter().skip(1).map(|o| o.0 as usize).chain([p.image.code.len()]);
+    let ends = p.offsets.iter().skip(1).map(|o| o.0 as usize).chain([p.loaded.size()]);
     p.offsets.iter().zip(ends).map(|(o, end)| (p.loaded.start() + o.0 as usize, end - o.0 as usize, o.1)).collect()
 }
 

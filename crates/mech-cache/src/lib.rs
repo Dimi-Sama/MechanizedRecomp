@@ -10,7 +10,7 @@ use std::path::Path;
 const MAGIC: [u8; 4] = *b"MCHR";
 const HEADER: usize = 8;
 /// Far more than one game needs; a file never gets longer than this.
-const MOST: u64 = 32 << 20;
+const MOST: u64 = 96 << 20;
 
 pub struct Log {
     /// `None` if another process has the file, or writing failed.
@@ -58,6 +58,19 @@ impl Log {
         Ok((Log { file: Some(file), size: at as u64 }, records))
     }
 
+    /// Takes all records away.
+    pub fn restart(&mut self) {
+        let Some(file) = &mut self.file else { return };
+        let done = file.set_len(HEADER as u64).and_then(|()| file.seek(SeekFrom::Start(HEADER as u64)));
+        match done {
+            Ok(at) => self.size = at,
+            Err(e) => {
+                eprintln!("note: nothing more is remembered for the next start: {e}");
+                self.file = None;
+            }
+        }
+    }
+
     pub fn add(&mut self, record: &[u8]) {
         let Some(file) = &mut self.file else { return };
         let size = self.size + 8 + record.len() as u64;
@@ -90,6 +103,10 @@ impl<'a> Words<'a> {
         self.0 = b;
         Some(a)
     }
+    /// All that has not been read yet.
+    pub fn rest(&mut self) -> &'a [u8] {
+        std::mem::take(&mut self.0)
+    }
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -118,6 +135,12 @@ mod tests {
         std::fs::write(&path, &d).unwrap();
         let (mut l, r) = open(1);
         assert_eq!(r, all[..2]);
+        l.add(b"four");
+        drop(l);
+        let (mut l, _) = open(1);
+        l.restart();
+        l.add(b"one");
+        l.add(b"");
         l.add(b"four");
         drop(l);
         assert_eq!(open(1).1, [b"one".to_vec(), Vec::new(), b"four".to_vec()]);

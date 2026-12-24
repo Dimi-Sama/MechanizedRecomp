@@ -89,6 +89,14 @@ pub fn position(t: &Spu) -> String {
 pub static LIBRARY: LazyLock<mech_codegen::spu::Library> =
     LazyLock::new(|| mech_codegen::spu::Library::new(std::env::var_os("MECH_SPU_CHECK").is_some()));
 /// Prepares the programs of earlier runs in the background.
+/// `MECH_SPU_WAIT=1` lets programs wait for their code, to compare.
+pub fn hurry() {
+    if std::env::var_os("MECH_SPU_WAIT").is_none()
+        && let Err(e) = LIBRARY.in_background((crate::processor::spare() * 2).clamp(2, 6))
+    {
+        eprintln!("note: SPU programs wait for their code: {e:#}");
+    }
+}
 pub fn remember(file: &std::path::Path) {
     if let Err(e) = LIBRARY.remember::<Unit>(file, crate::processor::spare()) {
         eprintln!("note: nothing is remembered of the SPU programs: {e:#}");

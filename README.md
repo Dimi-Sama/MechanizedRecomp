@@ -4,7 +4,7 @@ A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Ve
 x86-64, with the Steam Deck as the performance yardstick.
 
 **State: the USA version boots and can be played.** Menus, pilot and team creation, saves, movies, the workshop, 3D graphics and
-sound work on Windows. The tutorial, the first story mission and the AC test have been tried; no mission has been won yet.
+sound work on Windows. The tutorial, the first story mission and the AC test have been tried; the second mission starts.
 There is no online play. The first mission also starts on a Steam Deck, with 37 pictures per second in its first and heaviest view (the console
 aims at 30). See [known limitations](docs/known-limitations.md).
 

@@ -2,7 +2,7 @@
 
 use crate::hle::io::{PAD, Pad};
 use crate::hle::osk;
-use crate::{leave, thread};
+use crate::{leave, search, thread};
 use std::sync::Mutex;
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -155,6 +155,8 @@ fn script(text: &str) {
 /// `frame folder` (records a frame), `state` (says where all threads are),
 /// `samples folder 2` (for two seconds, keeps states of SPU programs for `spu_replay`), `refresh 120` (vertical blanks per second),
 /// `rate 60` (flips at once, but at most so many per second; 0 for flips at vertical blanks), `quit`.
+/// For tests, `find 123` lists where the number is in memory, and once more with another number which of these places changed to
+/// it (`find less`: which went down; `find new` starts over); `hold 500` keeps them at a number until `hold nothing`.
 fn follow(path: &str) {
     let mut done = 0;
     loop {
@@ -204,6 +206,11 @@ fn follow(path: &str) {
                 }
                 // Where every thread is, without stopping.
                 ["state"] => crate::hle::describe(),
+                ["find", "new"] => search::forget(),
+                ["find", "less"] => search::less(),
+                ["find", n] => search::find(n.parse().unwrap_or(0)),
+                ["hold", "nothing"] => search::let_go(),
+                ["hold", n] => search::hold(n.parse().unwrap_or(0)),
                 ["quit"] => crate::exit_process(0),
                 _ => eprintln!("MECH_CONTROL: {line}"),
             }

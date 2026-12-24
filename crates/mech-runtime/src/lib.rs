@@ -13,6 +13,7 @@ mod processor;
 mod profile;
 mod rate;
 mod rsx;
+mod search;
 mod sound;
 mod spu;
 mod thread;
@@ -22,6 +23,7 @@ mod window;
 pub use fault::stop;
 
 use anyhow::{Context, Result};
+use mech_codegen::{Image, stored};
 use mech_elf::{Elf, PT_LOAD, PT_TLS, prx};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -81,10 +83,23 @@ pub fn run(config: Config) -> Result<Infallible> {
     rate::adjust(&mut executable);
     let linked = prx::link(Elf::parse(executable)?, &modules)?;
     let elf = &linked.elf;
-    let analysis = mech_analysis::analyze(elf, &linked.imports);
-    let image = mech_codegen::compile(elf, &analysis, true, |_| true)?;
+    // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
+    let forget = std::env::var_os("MECH_FORGET").is_some();
+    let kept = config.data.join("cache/program.bin");
+    let sources: Vec<&[u8]> = modules.iter().map(|m| &m[..]).chain([&elf.data[..]]).collect();
+    let key = stored::key(&sources)?;
+    let known = if forget { None } else { stored::load(&kept, &key) };
+    let new = known.is_none();
+    let image = known.map_or_else(
+        || {
+            let analysis = mech_analysis::analyze(elf, &linked.imports);
+            mech_codegen::compile(elf, &analysis, true, |_| true)
+        },
+        Ok,
+    )?;
     anyhow::ensure!(image.stats.failed.is_empty(), "not compiled: {:?}", image.stats.failed);
-    eprintln!("{} functions compiled, {:.2?}", image.stats.compiled, begin.elapsed());
+    let how = if new { "compiled" } else { "taken from the last start" };
+    eprintln!("{} functions {how}, {:.2?}", image.stats.compiled, begin.elapsed());
 
     mem::init()?;
     fault::install();
@@ -95,8 +110,8 @@ pub fn run(config: Config) -> Result<Infallible> {
     unsafe {
         windows_sys::Win32::Media::timeBeginPeriod(1);
     }
-    // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
-    if std::env::var_os("MECH_FORGET").is_none() {
+    spu::hurry();
+    if !forget {
         let folder = config.data.join("cache");
         spu::remember(&folder.join("spu.bin"));
         let _ = rsx::REMEMBER.set(folder.join("graphics.bin"));
@@ -109,7 +124,15 @@ pub fn run(config: Config) -> Result<Infallible> {
     }
     let tls = elf.segments.iter().find(|s| s.kind == PT_TLS);
     let tls = tls.map_or((0, 0, 0), |s| (s.vaddr as u32, s.file_size as u32, s.mem_size as u32));
-    thread::set_program(image, tls)?;
+    let code = thread::set_program(image, tls)?;
+    if new && !forget {
+        std::thread::Builder::new().name("keep the program".into()).spawn(move || {
+            let image = Image { code, ..thread::program().image.clone() };
+            if let Err(e) = stored::save(&kept, &key, &image) {
+                eprintln!("note: the next start has to compile again: {e:#}");
+            }
+        })?;
+    }
     let total = linked.imports.len();
     let written = hle::install(linked.imports);
     eprintln!("{written} of {total} imported functions are written");

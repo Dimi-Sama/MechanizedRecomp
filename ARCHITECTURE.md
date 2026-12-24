@@ -36,9 +36,13 @@
 
 ## Running the game
 
-- The PPU program and two firmware modules (SPURS and its job queue) are linked and compiled at every start, in seconds.
+- The PPU program and two firmware modules (SPURS and its job queue) are linked and compiled at the first start, in seconds.
+  The code is kept in the cache folder and used again as long as the program, the modules, the settings that change them and
+  this program itself are the same (`stored.rs`).
   SPURS schedules most of the game's work, so its own code runs. All other libraries are written anew in Rust.
-- Each guest thread and each SPU is a host thread. SPU programs are compiled region by region when they are first met;
+- Each guest thread and each SPU is a host thread. SPU programs are compiled region by region when they are first met,
+  in the background, while the interpreter goes on (`spu/queue.rs`). Their code is kept as well (`spu/made.rs`): host addresses
+  in it have names, which are filled in when it is loaded.
   `MECH_SPU_CHECK=1` runs the interpreter beside them and stops at the first difference.
 - One host thread reads the RSX command stream and records Vulkan commands. Programs are translated to WGSL, then to SPIR-V.
 - Drawn surfaces stay on the GPU, by address. A texture whose memory was drawn into is made from the surfaces there, also when
@@ -49,7 +53,9 @@
 
 Settings for looking inside are environment variables: `MECH_STATS` (times per picture), `MECH_PROFILE=file` (where threads
 spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`,
-`MECH_FORGET` (neither read nor write the cache).
+`MECH_FORGET` (neither read nor write the cache; with `MECH_PROFILE`, SPU instructions are only named for regions made in the
+same run), `MECH_SPU_WAIT` (SPU programs wait for their code). The control file can also find numbers in memory and hold them, for
+tests of what comes after a fight. A run that does so says it in its log.
 
 ## How correctness is checked
 

@@ -67,18 +67,26 @@ const KNOWN: [Known; 12] = [
     Known { len: 38, hash: 0x8ae3_6477_a142_b8dd, head: 0, native: native::<11> },
 ];
 
-/// The function for the loop that a program comes into at `head`, with the addresses of the loop.
-/// `word` gives the instructions of the region.
-pub fn find(head: u32, word: impl Fn(u32) -> Option<u32>) -> Option<(std::ops::Range<u32>, Native)> {
+/// Whether the host has what the functions here need, and nobody wants to do without them.
+pub fn able() -> bool {
     static ABLE: LazyLock<bool> = LazyLock::new(|| {
         is_x86_feature_detected!("avx2")
             && is_x86_feature_detected!("fma")
             && std::env::var_os("MECH_SPU_TRANSLATE").is_none()
     });
-    if !*ABLE {
+    *ABLE
+}
+pub fn function(n: usize) -> Option<Native> {
+    KNOWN.get(n).map(|k| k.native)
+}
+
+/// The number of the function for the loop that a program comes into at `head`, with the addresses of the loop.
+/// `word` gives the instructions of the region.
+pub fn find(head: u32, word: impl Fn(u32) -> Option<u32>) -> Option<(std::ops::Range<u32>, usize)> {
+    if !able() {
         return None;
     }
-    KNOWN.iter().find_map(|k| {
+    KNOWN.iter().enumerate().find_map(|(n, k)| {
         let start = head.checked_sub(k.head * 4)?;
         let mut hash = 0xcbf2_9ce4_8422_2325u64;
         for n in 0..k.len {
@@ -86,7 +94,7 @@ pub fn find(head: u32, word: impl Fn(u32) -> Option<u32>) -> Option<(std::ops::R
                 hash = (hash ^ b as u64).wrapping_mul(0x100_0000_01b3);
             }
         }
-        (hash == k.hash).then_some((start..start + k.len * 4, k.native))
+        (hash == k.hash).then_some((start..start + k.len * 4, n))
     })
 }
 

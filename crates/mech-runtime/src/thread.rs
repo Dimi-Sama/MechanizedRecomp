@@ -12,6 +12,7 @@ use std::sync::{Arc, Condvar, Mutex, OnceLock, RwLock};
 use std::time::Instant;
 
 pub struct Program {
+    /// Without its code, which is in `loaded`.
     pub image: Image,
     pub loaded: Loaded,
     /// (offset in the generated code, guest address), sorted.
@@ -20,14 +21,16 @@ pub struct Program {
 }
 static PROGRAM: OnceLock<Program> = OnceLock::new();
 
-pub fn set_program(image: Image, tls: (u32, u32, u32)) -> anyhow::Result<()> {
+/// Returns the image with its code, for whoever wants to keep it.
+pub fn set_program(mut image: Image, tls: (u32, u32, u32)) -> anyhow::Result<Vec<u8>> {
     let loaded = Loaded::new(&image)?;
+    let code = std::mem::take(&mut image.code);
     let base = image.dispatch_base;
     let mut offsets: Vec<_> =
         image.dispatch.iter().enumerate().filter(|d| *d.1 != 0).map(|(n, o)| (*o, base + n as u32 * 4)).collect();
     offsets.sort();
     assert!(PROGRAM.set(Program { image, loaded, offsets, tls }).is_ok());
-    Ok(())
+    Ok(code)
 }
 pub fn program() -> &'static Program {
     PROGRAM.get().expect("the program is loaded before threads start")

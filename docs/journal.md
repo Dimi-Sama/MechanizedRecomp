@@ -366,3 +366,46 @@ sight are gauges for the frame rate and the volume. Select and Start, held for a
 **Tried on Windows.** First opening without files, wrong files, keys, starting the game, leaving it, the game's process killed,
 and a window of 1280x800. Mouse clicks only in a test. **Not tried.** A real controller in the launcher, the file dialogs, the
 launcher on Linux (its code passes clippy for it), and RecompLauncher itself; `recomplauncher.json` passes its schema.
+
+## 2026-12-24: compiled code is kept, and nobody waits for new code
+
+**Did.**
+- The compiled PPU program and all SPU regions go to the cache folder and are used at the next start (`stored.rs`, `spu/made.rs`).
+  The key is a digest of this program and of what the code was made from. Host addresses in SPU code are names that are filled in
+  when it is loaded, because the host's libraries lie elsewhere in each run.
+- SPU regions that are new are made by threads of their own, and the interpreter runs the program until they are there
+  (`spu/queue.rs`). Before, the SPU stood still, and mostly the picture with it. `MECH_SPU_WAIT=1` does that again.
+- Test tools: the control file can find numbers in memory (`find`) and hold them (`hold`).
+
+**Measured** (i7-14650HX, other work on the same computer, one run each). A script went the same way from the start to the first enemies of
+the first mission, 240 seconds, at 30 pictures per second. A picture is slow if it took much longer than its neighbours.
+
+| | slow pictures | over 100 ms | longest | all together |
+|---|---|---|---|---|
+| no SPU code kept, SPUs wait | 29 | 12 | 2,415 ms | 8.7 s |
+| kept, SPUs wait for what is new | 18 | 2 | 290 ms | 1.4 s |
+| no SPU code kept, made in the background | 9 | 0 | 100 ms | 0.59 s |
+| kept, and the rest made in the background | 6 | 0 | 65 ms | 0.33 s |
+
+The script saves pictures on the way, and each costs one slow picture of 50 to 60 ms. In the last two runs no other was slow inside the
+mission. Start of the second mission, whose SPU code was not known: about a hundred regions made on the way, 184 ms at the longest while it loads.
+What is slow there now are new graphics pipelines, which the drawing thread makes itself (50 to 60 ms each time).
+
+Graphics pipelines were known in all four runs of the table. Without a limit the pictures came 169 times a second after the pause at the
+start of the first mission, and 152 times after turning. The PPU program is ready after 0.22 to 0.27 s instead of 10 to 14 s. 9,618 kept SPU
+states gave the same results as the interpreter with the code that can be moved, and it is as fast as before.
+
+**A bug of the first version.** After 91 seconds an SPU ran into data, twice at the same place. A region that no longer fits memory
+was marked as looked at, which did no harm as long as another one took its place at once. While the interpreter filled in, it stayed, and passed
+for good at the next visit. The new test `replaced_code_is_forgotten_during_the_wait` failed before the correction.
+
+**The first mission is won**, but not by playing: the script held the armour in memory. What follows works: the closing scene, the
+report, saving, the news and three new areas. The second mission starts. **Open.** The picture was black for some 16 seconds between the closing
+scene and the report. The trophy for all trophies is not given.
+
+**The game stopped by itself after a lost mission**, in two of nine runs, with a message of its sound library: no room for 29,432 bytes. After
+a defeat it asks for the sounds of the menus (1.3 MB) and frees those of the mission one picture later. Sound memory is 10 MB of the
+graphics chip's, of which 1.1 MB are free in the second mission, so it only works if the disk takes longer than a picture. Reads already
+took as long as from a disk with 50 MB per second, which is 26 ms here. The first read after a rest of 100 ms now takes 40 ms more. With a
+disk made ten times faster (`MECH_DISK=500`) the same way stopped without the 40 ms and
+reached the report with them, one run each. The same stop was seen on 2026-12-23 without any limit for the disk.

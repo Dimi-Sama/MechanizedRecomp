@@ -65,6 +65,11 @@ impl Loaded {
         self.memory.as_ptr::<u8>() as usize
     }
 
+    /// How long the code block is.
+    pub fn size(&self) -> usize {
+        self.memory.len()
+    }
+
     /// The entry stub and the function at `offset`, for callers that have their own way of calling.
     pub fn entry(&self, offset: u32) -> (*const u8, *const u8) {
         let base = self.memory.as_ptr::<u8>();

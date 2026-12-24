@@ -1652,8 +1652,10 @@ dependencies = [
  "mech-memory",
  "mech-ppu",
  "mech-spu",
+ "miniz_oxide 0.9.1",
  "rayon",
  "region",
+ "sha2",
  "target-lexicon",
 ]
 

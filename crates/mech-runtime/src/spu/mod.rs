@@ -386,7 +386,7 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
     Ok(())
 }
 
-pub use unit::{LIBRARY, last_command, log, remember};
+pub use unit::{LIBRARY, hurry, last_command, log, remember};
 
 /// Says where every SPU thread is, for the report when the program stops.
 pub fn describe() {
@@ -405,8 +405,12 @@ pub fn describe() {
             false => vec![0; 1 << 16],
         };
         unit::write_log();
-        for (name, range) in [("user.bin", 0x3000..0x3c00), ("data.bin", 0x1b0..0x240), ("system.bin", 0x2800..0x2801)]
-        {
+        for (name, range) in [
+            ("user.bin", 0x3000..0x3c00),
+            ("data.bin", 0x1b0..0x240),
+            ("system.bin", 0x2800..0x2801),
+            ("sounds.bin", 0xced0..0xcf70),
+        ] {
             let all: Vec<u8> = range.flat_map(part).collect();
             let _ = std::fs::write(std::path::Path::new(&folder).join(name), all);
         }

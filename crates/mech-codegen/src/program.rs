@@ -23,6 +23,7 @@ pub struct Stats {
     pub code_bytes: usize,
 }
 
+#[derive(Clone)]
 pub struct Image {
     pub code: Vec<u8>,
     pub enter: u32,

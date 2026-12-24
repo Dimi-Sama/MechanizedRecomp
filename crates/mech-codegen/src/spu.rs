@@ -8,12 +8,15 @@
 //! A register is held as the little-endian number that the big-endian register spells: its first word is lane 3.
 
 mod code;
+mod made;
 mod native;
 mod order;
+mod queue;
 pub mod sample;
 
 use crate::program::target;
-use anyhow::{Context as _, Result, anyhow, bail};
+use anyhow::{Context as _, Result, anyhow, bail, ensure};
+use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::control::ControlPlane;
 use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -23,13 +26,15 @@ use cranelift_codegen::ir::{
     Value,
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
-use cranelift_codegen::{Context, ir};
+use cranelift_codegen::{Context, RelocTarget, ir};
 use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
-use mech_cache::{Log, Words};
+use made::{CONSTANTS, COUNT, Description, INSERTION, Made, NATIVE, READ, WRITE, constant_place};
+use mech_cache::Log;
 use mech_spu::field::*;
 use mech_spu::interp::{self, Counting, Environment, LS_ROOM, LS_SIZE, LocalStore, MARKS, NOTED, Registers, SLOTS};
 use mech_spu::interp::{ASKED, ATOMIC, OPEN, TAGS};
 use mech_spu::{Op, operation};
+use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
 use std::path::Path;
@@ -61,6 +66,11 @@ pub fn store() -> Result<mech_memory::Mirror> {
     mech_memory::Mirror::new(LS_SIZE as usize, 1 << 16)
 }
 
+/// Whether loops are used that are written for the host.
+pub fn native_loops() -> bool {
+    native::able()
+}
+
 /// Marked parts of a local store.
 const PARTS: usize = (LS_SIZE / NOTED) as usize;
 
@@ -68,6 +78,7 @@ const PARTS: usize = (LS_SIZE / NOTED) as usize;
 type Entry = unsafe extern "sysv64" fn(*mut Registers, *mut u8, *mut c_void, *const AtomicBool) -> u32;
 
 /// Host functions for channel instructions.
+#[derive(Clone, Copy)]
 struct Calls {
     read: usize,
     write: usize,
@@ -99,13 +110,11 @@ pub struct Region {
     marks: Vec<(u32, u64)>,
     /// Registers that must hold these values at the start: how bytes are shuffled, which hardly ever changes.
     assumed: Vec<(usize, u128)>,
-    /// What constants in memory held. The code itself looks whether they still do.
-    constants: Vec<(u32, u128)>,
     /// How often they did not.
     surprises: AtomicU32,
     /// Whether singles were too often not what they took them for.
     no_numbers: AtomicBool,
-    /// Where the host's instructions for each guest instruction start.
+    /// Where the host's instructions for each guest instruction start. Nothing if the region came from a file.
     lines: Vec<(u32, u32)>,
 }
 
@@ -118,23 +127,6 @@ impl Region {
     }
     fn assumes(&self, s: &Registers) -> bool {
         self.assumed.iter().all(|(n, v)| s.r[*n] == *v)
-    }
-    /// Address; numbers of assumed registers and of constants, and each of them; address, length and instructions of
-    /// each run.
-    fn record(&self, pc: u32) -> Vec<u8> {
-        let mut out = pc.to_le_bytes().to_vec();
-        out.extend([self.assumed.len() as u32, self.constants.len() as u32].iter().flat_map(|n| n.to_le_bytes()));
-        for (n, v) in
-            self.assumed.iter().map(|(n, v)| (*n as u32, v)).chain(self.constants.iter().map(|(a, v)| (*a, v)))
-        {
-            out.extend(n.to_le_bytes());
-            out.extend(v.to_le_bytes());
-        }
-        for (at, b) in &self.source {
-            out.extend([*at, b.len() as u32].iter().flat_map(|n| n.to_le_bytes()));
-            out.extend(b);
-        }
-        out
     }
     fn parts(&self) -> impl Iterator<Item = u32> {
         self.parts.iter().flat_map(|(a, b)| *a..=*b)
@@ -318,40 +310,14 @@ pub struct Library {
     /// Tables of programs that have ended.
     tables: Mutex<Vec<Tables>>,
     /// Where new regions are written down for the next start.
-    log: OnceLock<Mutex<Log>>,
+    log: OnceLock<(Mutex<Log>, [u8; 32])>,
+    /// Regions that came from the file, and those that the program had to wait for.
+    pub taken: AtomicU64,
+    /// Set if regions are made in the background while the interpreter runs their code.
+    queue: OnceLock<queue::Queue>,
     pub compiled: AtomicU64,
     pub nanoseconds: AtomicU64,
 }
-/// Constants of all regions.
-struct Constants {
-    memory: &'static [std::cell::UnsafeCell<u128>],
-    places: HashMap<u128, usize>,
-}
-// SAFETY: the memory is only written by whoever holds the lock around this, in places that nobody was told about yet.
-unsafe impl Send for Constants {}
-/// Where a constant lies, as a base that is the same for all and an offset. `None` if there is no more room.
-fn constant_place(v: u128) -> Option<(usize, i32)> {
-    const ROOM: usize = 1 << 16;
-    static ALL: OnceLock<Mutex<Constants>> = OnceLock::new();
-    let new = || {
-        let memory = Box::leak((0..ROOM).map(|_| std::cell::UnsafeCell::new(0)).collect());
-        Mutex::new(Constants { memory, places: HashMap::new() })
-    };
-    let mut all = ALL.get_or_init(new).lock().unwrap();
-    let next = all.places.len();
-    let n = match all.places.get(&v) {
-        Some(n) => *n,
-        None => {
-            let cell = all.memory.get(next)?;
-            // SAFETY: `next` was not given out before, and the lock is held.
-            unsafe { *cell.get() = v };
-            all.places.insert(v, next);
-            next
-        }
-    };
-    Some((all.memory.as_ptr() as usize, n as i32 * 16))
-}
-
 struct Compiler {
     isa: OwnedTargetIsa,
     ctx: Context,
@@ -380,7 +346,7 @@ impl Library {
         let mut each = all.iter().flat_map(|(pc, list)| list.iter().map(move |r| (*pc, r)));
         let (start, r) = each.find(|(_, r)| r.code.range().contains(&host))?;
         let at = (host - r.code.range().start) as u32;
-        r.lines[..r.lines.partition_point(|l| l.0 <= at)].last().map(|l| (start, l.1))
+        Some((start, r.lines[..r.lines.partition_point(|l| l.0 <= at)].last().map_or(start, |l| l.1)))
     }
     /// Remembers that a calculation starting here met a single that is no number to the host. True if regions should not
     /// count on numbers there any more.
@@ -415,34 +381,41 @@ impl Library {
     }
 
     fn get(&self, pc: u32, s: &Registers, ls: &LocalStore, calls: &Calls) -> Result<Arc<Region>> {
-        if let Some(r) = self.find(pc, s, ls) {
-            return Ok(r);
+        match self.find(pc, s, ls) {
+            Some(r) => Ok(r),
+            None => self.make(pc, s, ls, calls, &self.trust_now(pc, ls)),
         }
-        let start = std::time::Instant::now();
-        let trust = if self.plain {
+    }
+    fn trust_now(&self, pc: u32, ls: &LocalStore) -> Trust {
+        if self.plain {
             Trust { memory: false, numbers: false, not_here: BTreeSet::new(), versions: vec![Vec::new(); VERSIONS] }
         } else {
             self.trust(pc, ls)
-        };
-        let r = self.compile(pc, s, ls, calls, &trust)?;
-        let (r, new) = self.keep(pc, r);
+        }
+    }
+    fn make(&self, pc: u32, s: &Registers, ls: &LocalStore, calls: &Calls, trust: &Trust) -> Result<Arc<Region>> {
+        let start = std::time::Instant::now();
+        let made = self.compile(pc, s, ls, calls, trust)?;
+        let (r, new) = self.keep(pc, made.place(&self.arena, calls)?);
         if new {
             self.compiled.fetch_add(1, Ordering::Relaxed);
             self.nanoseconds.fetch_add(start.elapsed().as_nanos() as u64, Ordering::Relaxed);
             if let Some(log) = self.log.get() {
-                log.lock().unwrap().add(&r.record(pc));
+                let record = made.write(&log.1);
+                log.0.lock().unwrap().add(&record);
             }
         }
         Ok(r)
     }
 
-    fn compile(&self, pc: u32, s: &Registers, ls: &LocalStore, calls: &Calls, trust: &Trust) -> Result<Region> {
+    fn compile(&self, pc: u32, s: &Registers, ls: &LocalStore, calls: &Calls, trust: &Trust) -> Result<Made> {
         let free = self.compilers.lock().unwrap().pop();
         let mut c = match free {
             Some(c) => c,
             None => Compiler { isa: target(true)?, ctx: Context::new(), builder: FunctionBuilderContext::new() },
         };
-        let r = c.compile(self, pc, s, ls, calls, trust);
+        // Whoever compares regions with the interpreter wants them without anything it does not do.
+        let r = c.compile(self.check, pc, s, ls, calls, trust);
         self.compilers.lock().unwrap().push(c);
         r
     }
@@ -459,18 +432,26 @@ impl Library {
         (r, true)
     }
 
-    /// Compiles what earlier runs needed, in the background, and writes down what this one needs in addition.
+    /// Takes the regions that earlier runs made from the file, and writes down there what this one makes in addition.
+    /// Those that another version of this program made are made again in the background.
     /// Regions are made for one kind of environment, so all runs with this library must use the same.
     pub fn remember<E: Environment>(&'static self, file: &Path, threads: usize) -> Result<()> {
         if self.check {
             // Regions to compare end at other places.
             return Ok(());
         }
-        let (log, records) = Log::open(file, RECORDS)?;
-        if self.log.set(Mutex::new(log)).is_err() {
-            bail!("the library already has a file");
+        let start = std::time::Instant::now();
+        let old = self.open(file, &Calls::new::<E>())?;
+        let taken = self.taken.load(Ordering::Relaxed);
+        eprintln!(
+            "{taken} SPU regions taken from earlier starts, {} to compile again, {:.2?}",
+            old.len(),
+            start.elapsed()
+        );
+        if old.is_empty() {
+            return Ok(());
         }
-        let work = Arc::new((records, AtomicUsize::new(0)));
+        let work = Arc::new((old, AtomicUsize::new(0)));
         for _ in 0..threads {
             let work = work.clone();
             std::thread::Builder::new().name("prepare spu".into()).spawn(move || {
@@ -480,59 +461,81 @@ impl Library {
                 // SAFETY: there is room for a local store after moving to the next multiple of 128, and the memory
                 // outlives it.
                 let ls = unsafe { LocalStore::new(at.add(at.align_offset(128))) };
-                while let Some(r) = work.0.get(work.1.fetch_add(1, Ordering::Relaxed)) {
+                while let Some(what) = work.0.get(work.1.fetch_add(1, Ordering::Relaxed)) {
                     // What does not work out here is made when it is needed.
-                    let _ = self.prepare(r, &ls, &Calls::new::<E>());
+                    let _ = self.prepare(what, &ls, &Calls::new::<E>());
                 }
             })?;
         }
         Ok(())
     }
 
-    fn prepare(&self, record: &[u8], ls: &LocalStore, calls: &Calls) -> Option<()> {
-        let mut w = Words::new(record);
-        let pc = w.word().filter(|pc| *pc < LS_SIZE && pc % 4 == 0)?;
-        let (assumed, constants) = (w.word()?, w.word()?);
-        let mut number = |limit: u32| {
-            let n = w.word().filter(|n| *n < limit)?;
-            Some((n, u128::from_le_bytes(w.bytes(16)?.try_into().ok()?)))
-        };
-        let assumed: Vec<_> = (0..assumed.min(128)).map(|_| number(128)).collect::<Option<_>>()?;
-        let constants: Vec<_> = (0..constants.min(1200)).map(|_| number(LS_SIZE)).collect::<Option<_>>()?;
-        let mut source: Vec<(u32, Box<[u8]>)> = Vec::new();
-        while !w.is_empty() {
-            let (at, len) = (w.word()?, w.word()?);
-            let fits = at % 4 == 0 && len % 4 == 0 && len > 0 && at < LS_SIZE && len <= LS_SIZE - at;
-            source.push((at, w.bytes(len as usize).filter(|_| fits)?.into()));
+    /// Gives back what is known of regions whose code is not usable.
+    fn open(&self, file: &Path, calls: &Calls) -> Result<Vec<Description>> {
+        let build = crate::stored::build()?;
+        let (mut log, records) = Log::open(file, RECORDS)?;
+        let read: Vec<_> = records.par_iter().map(|r| Made::read(r, &build)).collect();
+        // Where a region was made twice, the first one was surprised too often.
+        let mut last = HashMap::new();
+        for (n, (what, _)) in read.iter().enumerate().filter_map(|(n, r)| Some((n, r.as_ref()?))) {
+            last.insert((what.pc, &what.assumed, &what.source), n);
         }
-        for (at, v) in &constants {
+        let mut good = Vec::new();
+        let mut old = Vec::new();
+        for (n, (what, made)) in read.iter().enumerate().filter_map(|(n, r)| Some((n, r.as_ref()?))) {
+            if last[&(what.pc, &what.assumed, &what.source)] != n {
+                continue;
+            }
+            match made.as_ref().and_then(|m| m.place(&self.arena, calls).ok()) {
+                Some(r) => {
+                    self.keep(what.pc, r);
+                    good.push(n);
+                }
+                None => old.push(what.clone()),
+            }
+        }
+        self.taken.store(good.len() as u64, Ordering::Relaxed);
+        if good.len() < records.len() {
+            log.restart();
+            good.iter().for_each(|n| log.add(&records[*n]));
+        }
+        if self.log.set((Mutex::new(log), build)).is_err() {
+            bail!("the library already has a file");
+        }
+        Ok(old)
+    }
+
+    fn prepare(&self, what: &Description, ls: &LocalStore, calls: &Calls) -> Option<()> {
+        for (at, v) in &what.constants {
             ls.bytes(at & !15, 16).copy_from_slice(&v.to_be_bytes());
         }
-        for (at, b) in &source {
+        for (at, b) in &what.source {
             ls.bytes(*at, b.len() as u32).copy_from_slice(b);
         }
         let mut s = Registers::default();
-        for (n, v) in &assumed {
-            s.r[*n as usize] = *v;
+        for (n, v) in &what.assumed {
+            s.r[*n] = *v;
         }
         // Exactly the version that was used, so what this one assumes is what it may assume.
-        let versions = vec![assumed.iter().map(|(n, v)| (*n as usize, *v)).collect(); VERSIONS];
-        let r = self
-            .compile(pc, &s, ls, calls, &Trust { memory: true, numbers: true, not_here: self.not_here(), versions })
-            .ok();
-        for (at, len) in
-            source.iter().map(|(a, b)| (*a, b.len() as u32)).chain(constants.iter().map(|c| (c.0 & !15, 16)))
-        {
+        let versions = vec![what.assumed.clone(); VERSIONS];
+        let trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions };
+        let made = self.compile(what.pc, &s, ls, calls, &trust).ok();
+        let source = what.source.iter().map(|(a, b)| (*a, b.len() as u32));
+        for (at, len) in source.chain(what.constants.iter().map(|c| (c.0 & !15, 16))) {
             ls.bytes(at, len).fill(0);
         }
         // Compared with memory before each use like all others; this only keeps out what can never be used.
-        let r = r.filter(|r| r.source == source && r.assumed.len() == assumed.len())?;
-        self.keep(pc, r);
+        let made = made.filter(|m| m.what.source == what.source && m.what.assumed.len() == what.assumed.len())?;
+        let (_, new) = self.keep(what.pc, made.place(&self.arena, calls).ok()?);
+        if let Some(log) = self.log.get().filter(|_| new) {
+            let record = made.write(&log.1);
+            log.0.lock().unwrap().add(&record);
+        }
         Some(())
     }
 }
 /// Layout of the records of [`Library::remember`].
-const RECORDS: u32 = 0x5350_0003;
+const RECORDS: u32 = 0x5350_0005;
 
 /// What the host functions get.
 #[repr(C)]
@@ -634,6 +637,7 @@ fn run_regions<E: Environment>(
     // An environment without slots knows no copy commands either: these stay empty and mean "the whole local store".
     let mut unused = [0, 0, 0, LS_MASK, 0, 0, 0, 0, 0, 0, 0];
     let slots = env.slots().unwrap_or(&mut unused).as_mut_ptr();
+    let mut asked = None;
     while !ending.load(Ordering::Relaxed) {
         let pc = s.pc & LS_MASK & !3;
         at.store(pc, Ordering::Relaxed);
@@ -648,7 +652,23 @@ fn run_regions<E: Environment>(
             _ => {
                 let slot = &mut recent[pc as usize / 4];
                 if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
-                    let r = l.get(pc, s, ls, &calls)?;
+                    // The look at it counts as done, whatever came out: it must not be there at the next one.
+                    *slot = None;
+                    let r = match l.queue.get().map(|q| (q, l.find(pc, s, ls))) {
+                        None => l.get(pc, s, ls, &calls)?,
+                        Some((_, Some(r))) => r,
+                        Some((q, None)) => {
+                            if asked.as_ref().is_none_or(queue::is_done) {
+                                asked = q.ask(l, pc, s, ls, &calls)?;
+                            }
+                            let known = |pc: u32| recent[(pc & LS_MASK) as usize / 4].is_some();
+                            let ready = || asked.as_ref().is_none_or(queue::is_done);
+                            if queue::bridge(s, ls, env, ending, known, ready) {
+                                continue;
+                            }
+                            break;
+                        }
+                    };
                     // Seen before all changes so far, so that the next time compares once more.
                     // SAFETY: the tables belong to the library that the region is from.
                     *slot = Some((unsafe { Kept::new(&r) }, 0));
@@ -1394,19 +1414,18 @@ static INSERTIONS: [[u128; 16]; 4] = {
 impl Compiler {
     fn compile(
         &mut self,
-        library: &Library,
+        pure: bool,
         entry: u32,
         s: &Registers,
         ls: &LocalStore,
         calls: &Calls,
         trust: &Trust,
-    ) -> Result<Region> {
-        // Whoever compares regions with the interpreter wants them without anything it does not do.
-        let pure = library.check;
+    ) -> Result<Made> {
         let shape = Shape::new(entry, ls, pure);
         let known = shape.known(entry, s, ls, trust);
         let assumed = known.assumed.iter().map(|(n, v)| (*n, *v)).collect();
-        let constants: BTreeSet<_> = known.constants.values().copied().collect();
+        let constants = known.constants.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
+        let what = Description { pc: entry, assumed, constants, source: shape.source() };
         let pointer = self.isa.pointer_type();
         self.ctx.clear();
         let mut sig = Signature::new(cranelift_codegen::isa::CallConv::SystemV);
@@ -1460,6 +1479,8 @@ impl Compiler {
             open: BTreeSet::new(),
             returns: shape.returns.clone(),
             shape: &shape,
+            names: BTreeMap::new(),
+            uses: BTreeMap::new(),
         };
         t.enter(entry, None);
         while let Some((start, state)) = t.starts.pop_first() {
@@ -1471,41 +1492,24 @@ impl Compiler {
         }
         t.b.seal_all_blocks();
         let registers = t.p[0];
+        let uses = std::mem::take(&mut t.uses).into_iter().collect();
         t.b.finalize(self.isa.frontend_config());
         order::arrange(&mut self.ctx.func, registers);
-        let code = self
-            .ctx
+        self.ctx
             .compile(&*self.isa, &mut ControlPlane::default())
             .map_err(|e| anyhow!("SPU code at {entry:#x}: {:?}", e.inner))?;
+        let code = self.ctx.compiled_code().unwrap();
+        let mut links = Vec::new();
+        for r in code.buffer.relocs() {
+            let RelocTarget::ExternalName(ir::ExternalName::User(n)) = &r.target else {
+                bail!("SPU code at {entry:#x} needs {:?}", r.target);
+            };
+            ensure!(r.kind == Reloc::Abs8 && r.addend == 0, "SPU code at {entry:#x}: relocation {:?}", r.kind);
+            links.push((r.offset, self.ctx.func.params.user_named_funcs()[*n].index));
+        }
         let lines = code.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.loc.as_abs().bits()));
         let lines = lines.filter(|l| l.1 < LS_SIZE).collect();
-        let code = code.code_buffer();
-        let code = library.arena.lock().unwrap().place(code)?;
-        // SAFETY: the code has the signature given above, and the region keeps it.
-        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code.start()) };
-        let source = shape.source();
-        let parts: Vec<_> = source.iter().map(|(at, b)| (at / NOTED, (at + b.len() as u32 - 1) / NOTED)).collect();
-        let mut covers = [0; PARTS / 64];
-        let mut marks = BTreeMap::new();
-        for part in parts.iter().flat_map(|(a, b)| *a..=*b) {
-            covers[part as usize / 64] |= 1 << (part % 64);
-            *marks.entry(part / 8).or_insert(0) |= 0xff << (part % 8 * 8);
-        }
-        let marks = marks.into_iter().collect();
-        let constants = constants.into_iter().collect();
-        Ok(Region {
-            entry,
-            code,
-            source,
-            parts,
-            covers,
-            marks,
-            assumed,
-            constants,
-            surprises: AtomicU32::new(0),
-            no_numbers: AtomicBool::new(false),
-            lines,
-        })
+        Ok(Made { what, lines, links, uses, code: code.code_buffer().to_vec() })
     }
 }
 
@@ -1628,6 +1632,9 @@ struct Translate<'a> {
     /// What was taken for numbers since then, and the results that show whether all of it was.
     guessed: Vec<Value>,
     open: BTreeSet<Value>,
+    /// Host addresses that the code names, and constants that it counts on. See [`made`].
+    names: BTreeMap<u32, ir::GlobalValue>,
+    uses: BTreeMap<u32, u128>,
 }
 
 const LITTLE: MemFlags = MemFlags::new().with_endianness(Endianness::Little);
@@ -1779,19 +1786,21 @@ impl Translate<'_> {
     /// A constant. It is loaded where it is used, or on the way into a loop: Cranelift would make all of them at the
     /// start of the region and spill them, which takes longer than most regions run.
     fn number(&mut self, t: Type, v: u128) -> Value {
-        if let Some((base, at)) = constant_place(v) {
+        if let Some(n) = constant_place(v) {
+            self.uses.insert(n, v);
+            let (base, at) = (self.name(CONSTANTS), n as i32 * 16);
             if let Some(l) = self.around {
                 let known = self.fixed[l].constants.get(&v).copied();
                 let v = known.unwrap_or_else(|| {
                     let mut way_in = FuncCursor::new(self.b.func).at_inst(self.ways_in[l].unwrap());
-                    let base = way_in.ins().iconst(self.pointer, base as i64);
+                    let base = way_in.ins().symbol_value(self.pointer, base);
                     let x = way_in.ins().load(I32X4, MemFlags::trusted(), base, at);
                     self.fixed[l].constants.insert(v, x);
                     x
                 });
                 return self.cast(t, v);
             }
-            let base = self.b.ins().iconst(self.pointer, base as i64);
+            let base = self.b.ins().symbol_value(self.pointer, base);
             return self.b.ins().load(t, MemFlags::trusted(), base, at);
         }
         let c = self.b.func.dfg.constants.insert(ConstantData::from(&v.to_le_bytes()[..]));
@@ -1972,7 +1981,7 @@ impl Translate<'_> {
             self.mark();
             self.save(if self.pure { !0 } else { self.live[&to] });
             let (registers, store, at) = (self.p[0], self.p[1], self.constant(all.start));
-            self.call(f as usize, &[registers, store, at], I32);
+            self.call(NATIVE + f as u32, &[registers, store, at], I32);
             let written = all.step_by(4).filter_map(|pc| writes(self.shape.word(pc)?)).fold(0, |m, r| m | 1u128 << r);
             self.now = self.now.without(written);
         }
@@ -2037,13 +2046,30 @@ impl Translate<'_> {
         self.b.switch_to_block(no);
     }
 
-    fn call(&mut self, f: usize, params: &[Value], returns: Type) -> Value {
+    fn name(&mut self, which: u32) -> ir::GlobalValue {
+        if let Some(n) = self.names.get(&which) {
+            return *n;
+        }
+        let name = self.b.func.declare_imported_user_function(ir::UserExternalName::new(0, which));
+        let name = ir::ExternalName::user(name);
+        let n = self.b.create_global_value(ir::GlobalValueData::Symbol {
+            name,
+            offset: 0.into(),
+            colocated: false,
+            tls: false,
+        });
+        self.names.insert(which, n);
+        n
+    }
+    /// Calls the host function with this name.
+    fn call(&mut self, f: u32, params: &[Value], returns: Type) -> Value {
         self.settle();
         let mut sig = Signature::new(self.conv);
         sig.params = params.iter().map(|p| AbiParam::new(self.b.func.dfg.value_type(*p))).collect();
         sig.returns = vec![AbiParam::new(returns)];
         let sig = self.b.import_signature(sig);
-        let f = self.b.ins().iconst(self.pointer, f as i64);
+        let f = self.name(f);
+        let f = self.b.ins().symbol_value(self.pointer, f);
         let c = self.b.ins().call_indirect(sig, f, params);
         self.b.inst_results(c)[0]
     }
@@ -2211,7 +2237,8 @@ impl Translate<'_> {
         let at = self.b.ins().band_imm_u(at, 15);
         let at = self.b.ins().ishl_imm_u(at, 4);
         let at = self.b.ins().uextend(self.pointer, at);
-        let table = self.b.ins().iconst(self.pointer, INSERTIONS[size].as_ptr() as i64);
+        let table = self.name(INSERTION + size as u32);
+        let table = self.b.ins().symbol_value(self.pointer, table);
         let p = self.b.ins().iadd(table, at);
         let v = self.b.ins().load(I32X4, MemFlags::trusted().with_readonly(true), p, 0);
         self.set(rt(w), v);
@@ -2968,7 +2995,7 @@ impl Translate<'_> {
             }
             Rdch => {
                 let (c, at) = (self.constant(ra(w) as u32), self.constant(pc));
-                let v = self.call(self.calls.read, &[self.p[2], c, at], I64);
+                let v = self.call(READ, &[self.p[2], c, at], I64);
                 let end = self.b.ins().ushr_imm_u(v, 32);
                 self.branch(end, |s| s.leave_to(pc, ENDED));
                 let v = self.b.ins().ireduce(I32, v);
@@ -2985,7 +3012,7 @@ impl Translate<'_> {
                     self.mark();
                 }
                 let (c, at) = (self.constant(ra(w) as u32), self.constant(pc));
-                let r = self.call(self.calls.write, &[self.p[2], c, v, at], I32);
+                let r = self.call(WRITE, &[self.p[2], c, v, at], I32);
                 if matches!(ra(w) as u32, COMMAND | LIST_GO_ON) {
                     let replaced = self.b.ins().icmp_imm_u(IntCC::Equal, r, 2);
                     self.branch(replaced, |s| s.leave_to(next, 0));
@@ -2994,7 +3021,7 @@ impl Translate<'_> {
             }
             Rchcnt => {
                 let (c, at) = (self.constant(ra(w) as u32), self.constant(pc));
-                let v = self.call(self.calls.count, &[self.p[2], c, at], I32);
+                let v = self.call(COUNT, &[self.p[2], c, at], I32);
                 self.set_first(t, v)
             }
             Stop | Stopd | Bisled | Iret | Mfspr | Mtspr | Dfceq | Dfcgt | Dfcmeq | Dfcmgt | Dftsv => {
@@ -3230,6 +3257,136 @@ mod tests {
         let mut ls = unsafe { LocalStore::new(m.middle()) };
         run(&l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
         assert_eq!(s.preferred(4), 5 + 7 + 7);
+    }
+
+    /// A second library takes from the file what the first one made, and has nothing left to compile.
+    #[test]
+    fn regions_come_back_from_a_file() {
+        let path = std::env::temp_dir().join(format!("mech-regions-{}", std::process::id()));
+        let calls = Calls::new::<Nothing>();
+        let field = |op: Op| TABLE.iter().find(|t| t.0 == op).map(|t| t.3 << (32 - t.2)).unwrap();
+        let program = [
+            // A channel, a constant, and a table: all kinds of names.
+            field(Op::Rdch) | 29 << 7 | 3,
+            field(Op::Cwd) | 4 << 14 | 1 << 7 | 5,
+            field(Op::Shufb) | 6 << 21 | 3 << 14 | 3 << 7 | 5,
+            field(Op::Fsmbi) | 0x1234 << 7 | 7,
+            field(Op::Rchcnt) | 29 << 7 | 8,
+            field(Op::Wrch) | 28 << 7 | 3,
+            0,
+        ];
+        let go = |l: &Library| {
+            let m = memory();
+            for (i, w) in program.iter().enumerate() {
+                m.0[4 * i..4 * i + 4].copy_from_slice(&w.to_be_bytes());
+            }
+            let mut s = Registers::default();
+            // SAFETY: as above.
+            let mut ls = unsafe { LocalStore::new(m.middle()) };
+            run(l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+            (s.r, l.compiled.load(Ordering::Relaxed), l.taken.load(Ordering::Relaxed))
+        };
+        let first = Library::default();
+        assert!(first.open(&path, &calls).unwrap().is_empty());
+        let (r, compiled, taken) = go(&first);
+        assert!(compiled > 0 && taken == 0);
+        assert_eq!(r[3] >> 96, 0x1234_5678);
+        drop(first);
+        let second = Library::default();
+        assert!(second.open(&path, &calls).unwrap().is_empty());
+        assert_eq!(go(&second), (r, 0, compiled));
+        drop(second);
+        // Another build only finds the descriptions, and makes the same of them.
+        let (mut log, records) = Log::open(&path, RECORDS).unwrap();
+        log.restart();
+        let other = |d: &Vec<u8>| Made::read(d, &crate::stored::build().unwrap()).unwrap().1.unwrap().write(&[9; 32]);
+        records.iter().for_each(|d| log.add(&other(d)));
+        drop(log);
+        let third = Library::default();
+        let old = third.open(&path, &calls).unwrap();
+        assert_eq!(old.len() as u64, compiled);
+        let m = memory();
+        // SAFETY: as above.
+        let ls = unsafe { LocalStore::new(m.middle()) };
+        old.iter().for_each(|what| third.prepare(what, &ls, &calls).unwrap());
+        assert_eq!(go(&third), (r, 0, 0));
+        drop(third);
+        assert!(Library::default().open(&path, &calls).unwrap().is_empty());
+        std::fs::remove_file(&path).unwrap();
+    }
+
+    /// The same results while regions are made in the background, before and after they are there.
+    #[test]
+    fn the_interpreter_bridges_the_wait() {
+        let l: &'static Library = Box::leak(Box::default());
+        l.in_background(2).unwrap();
+        let m = memory();
+        let field = |op: Op| TABLE.iter().find(|t| t.0 == op).map(|t| t.3 << (32 - t.2)).unwrap();
+        let ai = |t: u32, a: u32, v: i32| field(Op::Ai) | (v as u32 & 0x3ff) << 14 | a << 7 | t;
+        // A loop that calls a function each time.
+        let program = [
+            (0, field(Op::Il) | 1000 << 7 | 3),
+            (4, field(Op::Brasl) | (0x100 >> 2) << 7 | 6),
+            (8, ai(3, 3, -1)),
+            (12, field(Op::Brnz) | (-2i32 as u32 & 0xffff) << 7 | 3),
+            (16, 0),
+            (0x100, ai(4, 4, 5)),
+            (0x104, field(Op::Bi) | 6 << 7),
+        ];
+        for (at, w) in program {
+            m.0[at..at + 4].copy_from_slice(&u32::to_be_bytes(w));
+        }
+        let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+        let mut after = 0;
+        while after < 20 {
+            assert!(std::time::Instant::now() < end, "nothing was compiled");
+            after += (l.compiled.load(Ordering::Relaxed) > 0) as u32;
+            let mut s = Registers::default();
+            // SAFETY: as above.
+            let mut ls = unsafe { LocalStore::new(m.middle()) };
+            run(l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+            assert_eq!((s.preferred(4), s.preferred(3)), (5000, 0));
+        }
+    }
+
+    /// Code that was replaced is not run again while its successor is being made.
+    #[test]
+    fn replaced_code_is_forgotten_during_the_wait() {
+        let l: &'static Library = Box::leak(Box::default());
+        l.in_background(1).unwrap();
+        let m = memory();
+        let field = |op: Op| TABLE.iter().find(|t| t.0 == op).map(|t| t.3 << (32 - t.2)).unwrap();
+        let ten = |op: Op, t: u32, a: u32, v: i32| field(op) | (v as u32 & 0x3ff) << 14 | a << 7 | t;
+        let near = |op: Op, t: u32, v: i32| field(op) | (v as u32 & 0xffff) << 7 | t;
+        // Calls a function 1000 times through a register, and puts another one in its place half way.
+        let program = [
+            (0, near(Op::Il, 3, 1000)),
+            (4, field(Op::Bisl) | 7 << 7 | 6),
+            (8, ten(Op::Ceqi, 5, 3, 500)),
+            (12, near(Op::Brz, 5, 2)),
+            (16, ten(Op::Stqd, 8, 7, 0)),
+            (20, ten(Op::Ai, 3, 3, -1)),
+            (24, near(Op::Brnz, 3, -5)),
+            (28, 0),
+        ];
+        let function = |v: i32| [ten(Op::Ai, 4, 4, v), field(Op::Bi) | 6 << 7, 0, 0];
+        for (at, w) in program {
+            m.0[at..at + 4].copy_from_slice(&u32::to_be_bytes(w));
+        }
+        for round in 0..60 {
+            // The first function is known after some rounds, the second is always new.
+            for (n, w) in function(1).into_iter().enumerate() {
+                m.0[0x1000 + n * 4..][..4].copy_from_slice(&w.to_be_bytes());
+            }
+            let mut s = Registers::default();
+            s.set_preferred(7, 0x1000);
+            s.r[8] = function(round + 2).into_iter().fold(0, |all, w| all << 32 | w as u128);
+            // SAFETY: as above.
+            let mut ls = unsafe { LocalStore::new(m.middle()) };
+            run(l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
+            assert_eq!(s.preferred(4), 501 + 499 * (round as u32 + 2), "round {round}");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+        }
     }
 
     /// 10 passes of a loop, a register that changes in it, and a new program in the same place.
