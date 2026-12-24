@@ -7,6 +7,7 @@
 //!
 //! A register is held as the little-endian number that the big-endian register spells: its first word is lane 3.
 
+mod code;
 mod native;
 mod order;
 pub mod sample;
@@ -87,7 +88,7 @@ impl Calls {
 
 pub struct Region {
     entry: Entry,
-    memory: region::Allocation,
+    code: code::Code,
     /// The instructions this was made from, in runs of addresses.
     source: Vec<(u32, Box<[u8]>)>,
     /// First and last marked part of each run in `source`.
@@ -107,10 +108,6 @@ pub struct Region {
     /// Where the host's instructions for each guest instruction start.
     lines: Vec<(u32, u32)>,
 }
-// SAFETY: the memory is written once before the region is shared, and only read and executed after that.
-unsafe impl Send for Region {}
-// SAFETY: as above.
-unsafe impl Sync for Region {}
 
 impl Region {
     fn matches(&self, ls: &LocalStore) -> bool {
@@ -177,36 +174,81 @@ impl Changes {
     }
 }
 
-/// A region that was entered lately, with all that is needed to see that nothing changed, in one cache line.
-#[derive(Clone)]
-#[repr(align(64))]
+/// A region of a library. Counting who uses it would make all SPUs write to the same place each time one enters it.
+#[derive(Clone, Copy)]
+struct Kept(std::ptr::NonNull<Region>);
+// SAFETY: only a shared reference to a region, which may be used from everywhere.
+unsafe impl Send for Kept {}
+impl Kept {
+    /// # Safety
+    /// The region must belong to a library that lives longer than the result. Libraries never let go of a region.
+    unsafe fn new(r: &Arc<Region>) -> Kept {
+        Kept(std::ptr::NonNull::from(&**r))
+    }
+}
+impl std::ops::Deref for Kept {
+    type Target = Region;
+    #[inline]
+    fn deref(&self) -> &Region {
+        // SAFETY: promised in `new`.
+        unsafe { self.0.as_ref() }
+    }
+}
+
+/// How many eights of parts [`Recent`] has room for. Hardly any region touches more.
+const EIGHTS: usize = 8;
+const FIRST: usize = EIGHTS / 2;
+/// A region that was entered lately, with all that is needed to see that nothing changed and to run it. For most regions
+/// that is in the first of the two cache lines.
+#[derive(Clone, Copy)]
+#[repr(C, align(128))]
 struct Recent {
-    /// See `Region::marks`, padded with repetitions.
-    bits: [u64; 3],
-    eights: [u32; 3],
+    /// No address if this cannot be used.
     pc: u32,
     seen: u32,
-    region: Option<Arc<Region>>,
+    entry: Entry,
+    region: Kept,
+    /// See `Region::marks`, padded with repetitions.
+    bits: [u64; FIRST],
+    eights: [u8; FIRST],
+    /// Whether the other line has more of them.
+    more: bool,
+    assumes: bool,
+    other_eights: [u8; FIRST],
+    other_bits: [u64; FIRST],
 }
 impl Recent {
-    const NONE: Recent = Recent { bits: [0; 3], eights: [0; 3], pc: u32::MAX, seen: 0, region: None };
-    fn new(pc: u32, region: &Arc<Region>, seen: u32) -> Recent {
-        if region.marks.is_empty() || region.marks.len() > 3 {
-            return Recent::NONE;
+    fn new(pc: u32, region: Kept, seen: u32) -> Recent {
+        let n = region.marks.len();
+        let mark = |k: usize| region.marks.get(k.min(n.max(1) - 1)).copied().unwrap_or_default();
+        let bits = |from: usize| std::array::from_fn(|k| mark(from + k).1);
+        let eights = |from: usize| std::array::from_fn(|k| mark(from + k).0 as u8);
+        Recent {
+            pc: if (1..=EIGHTS).contains(&n) { pc } else { u32::MAX },
+            seen,
+            entry: region.entry,
+            region,
+            bits: bits(0),
+            eights: eights(0),
+            more: n > FIRST,
+            assumes: !region.assumed.is_empty(),
+            other_eights: eights(FIRST),
+            other_bits: bits(FIRST),
         }
-        let near: [(u32, u64); 3] = std::array::from_fn(|n| region.marks[n.min(region.marks.len() - 1)]);
-        Recent { bits: near.map(|n| n.1), eights: near.map(|n| n.0), pc, seen, region: Some(region.clone()) }
     }
+    /// Whether this is the region at an address, memory still holds it, and registers are as it assumes.
     #[inline]
-    fn get(&self, pc: u32, s: &Registers, ls: &LocalStore, changes: &Changes) -> Option<&Arc<Region>> {
-        let same = |n: usize| {
-            let at = self.eights[n];
-            (ls.marks(at) & self.bits[n] == 0) & (changes.eight[at as usize] <= self.seen)
+    fn fits(&self, pc: u32, s: &Registers, ls: &LocalStore, changes: &Changes) -> bool {
+        let same = |eights: &[u8; FIRST], bits: &[u64; FIRST]| {
+            (0..FIRST).fold(true, |all, n| {
+                let at = eights[n] as usize % (PARTS / 8);
+                all & (ls.marks(at as u32) & bits[n] == 0) & (changes.eight[at] <= self.seen)
+            })
         };
-        if self.pc != pc || !(same(0) & same(1) & same(2)) {
-            return None;
-        }
-        self.region.as_ref().filter(|r| r.assumes(s) && r.trusted())
+        self.pc == pc
+            && same(&self.eights, &self.bits)
+            && (!self.more || same(&self.other_eights, &self.other_bits))
+            && (!self.assumes || self.region.assumes(s))
     }
 }
 
@@ -214,18 +256,21 @@ impl Recent {
 /// last one leaves: most likely it is the same program.
 struct Tables {
     /// The region each address led to last, and when it was compared with memory.
-    recent: Vec<Option<(Arc<Region>, u32)>>,
-    latest: Vec<Recent>,
+    recent: Vec<Option<(Kept, u32)>>,
+    /// Only regions that were trusted when `Library::doubts` was `doubts`.
+    latest: Vec<Option<Recent>>,
+    doubts: u32,
     changes: Changes,
 }
-const LATEST: usize = 512;
+const LATEST: usize = 1024;
 /// Tables count changes. Those that counted this many are not used again.
 const WORN: u32 = 1 << 30;
 impl Tables {
     fn new() -> Tables {
         Tables {
             recent: vec![None; LS_SIZE as usize / 4],
-            latest: vec![Recent::NONE; LATEST],
+            latest: vec![None; LATEST],
+            doubts: 0,
             changes: Changes { at: [0; PARTS], eight: [0; PARTS / 8], now: 0 },
         }
     }
@@ -255,18 +300,21 @@ impl Trust {
     }
 }
 
-/// All compiled regions, shared by all SPUs.
+/// All compiled regions, shared by all SPUs. None of them is ever removed; see [`Kept`].
 #[derive(Default)]
 pub struct Library {
     /// Runs every region a second time in the interpreter and stops with an error where the results differ.
     pub check: bool,
     /// Makes regions that take nothing for granted, to compare with.
     pub plain: bool,
+    /// How many regions are not to be used any more.
+    doubts: AtomicU32,
     /// How often calculations that start at an address met singles that are no numbers to the host.
     no_numbers: Mutex<BTreeMap<u32, u32>>,
     regions: RwLock<HashMap<u32, Vec<Arc<Region>>>>,
     /// Compilers that nobody uses at the moment.
     compilers: Mutex<Vec<Compiler>>,
+    arena: Mutex<code::Arena>,
     /// Tables of programs that have ended.
     tables: Mutex<Vec<Tables>>,
     /// Where new regions are written down for the next start.
@@ -318,24 +366,20 @@ impl Library {
     pub fn at(&self, host: usize) -> Option<(u32, Vec<(u32, Box<[u8]>)>)> {
         let all = self.regions.read().unwrap();
         let mut each = all.iter().flat_map(|(pc, list)| list.iter().map(move |r| (*pc, r)));
-        let (pc, r) = each.find(|(_, r)| r.memory.as_range().contains(&host))?;
+        let (pc, r) = each.find(|(_, r)| r.code.range().contains(&host))?;
         Some((pc, r.source.clone()))
     }
     /// The host addresses of all regions, and where each starts.
     pub fn places(&self) -> Vec<(std::ops::Range<usize>, u32)> {
-        let host = |r: &Region| {
-            let p = r.memory.as_range();
-            p.start..p.end
-        };
         let all = self.regions.read().unwrap();
-        all.iter().flat_map(|(pc, list)| list.iter().map(|r| (host(r), *pc))).collect()
+        all.iter().flat_map(|(pc, list)| list.iter().map(|r| (r.code.range(), *pc))).collect()
     }
     /// The start of the region with this host address, and the guest instruction there.
     pub fn line(&self, host: usize) -> Option<(u32, u32)> {
         let all = self.regions.read().unwrap();
         let mut each = all.iter().flat_map(|(pc, list)| list.iter().map(move |r| (*pc, r)));
-        let (start, r) = each.find(|(_, r)| r.memory.as_range().contains(&host))?;
-        let at = (host - r.memory.as_ptr::<u8>() as usize) as u32;
+        let (start, r) = each.find(|(_, r)| r.code.range().contains(&host))?;
+        let at = (host - r.code.range().start) as u32;
         r.lines[..r.lines.partition_point(|l| l.0 <= at)].last().map(|l| (start, l.1))
     }
     /// Remembers that a calculation starting here met a single that is no number to the host. True if regions should not
@@ -398,7 +442,7 @@ impl Library {
             Some(c) => c,
             None => Compiler { isa: target(true)?, ctx: Context::new(), builder: FunctionBuilderContext::new() },
         };
-        let r = c.compile(pc, s, ls, calls, self.check, trust);
+        let r = c.compile(self, pc, s, ls, calls, trust);
         self.compilers.lock().unwrap().push(c);
         r
     }
@@ -584,9 +628,7 @@ fn run_regions<E: Environment>(
     at: &AtomicU32,
 ) -> Result<()> {
     let calls = Calls::new::<E>();
-    let Tables { recent, latest, changes } = tables;
-    // A region that does not fit there.
-    let mut held: Option<Arc<Region>> = None;
+    let Tables { recent, latest, doubts, changes } = tables;
     let mut copy = if l.check { vec![0u128; LS_ROOM as usize / 16 + 8] } else { Vec::new() };
     let copy = &mut copy[..];
     // An environment without slots knows no copy commands either: these stay empty and mean "the whole local store".
@@ -595,19 +637,32 @@ fn run_regions<E: Environment>(
     while !ending.load(Ordering::Relaxed) {
         let pc = s.pc & LS_MASK & !3;
         at.store(pc, Ordering::Relaxed);
-        let last = &mut latest[(pc >> 2 ^ pc >> 11) as usize % LATEST];
-        if last.get(pc, s, ls, changes).is_none() {
-            let slot = &mut recent[pc as usize / 4];
-            if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
-                // Seen before all changes so far, so that the next time compares once more.
-                *slot = Some((l.get(pc, s, ls, &calls)?, 0));
-            }
-            let (r, seen) = slot.as_ref().unwrap();
-            *last = Recent::new(pc, r, *seen);
-            held = Some(r.clone());
+        let now = l.doubts.load(Ordering::Relaxed);
+        if *doubts != now {
+            *doubts = now;
+            latest.fill(None);
         }
-        let region = last.region.as_ref().or(held.as_ref()).unwrap();
-        sample::entered(region, s, ls);
+        let last = &mut latest[(pc >> 2 ^ pc >> 11) as usize % LATEST];
+        let (entry, region) = match last {
+            Some(r) if r.fits(pc, s, ls, changes) => (r.entry, r.region),
+            _ => {
+                let slot = &mut recent[pc as usize / 4];
+                if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
+                    let r = l.get(pc, s, ls, &calls)?;
+                    // Seen before all changes so far, so that the next time compares once more.
+                    // SAFETY: the tables belong to the library that the region is from.
+                    *slot = Some((unsafe { Kept::new(&r) }, 0));
+                }
+                let (r, seen) = slot.unwrap();
+                match last {
+                    // Something near it was written, but not the region.
+                    Some(l) if l.pc == pc && l.region.0 == r.0 => l.seen = seen,
+                    _ => *last = Some(Recent::new(pc, r, seen)),
+                }
+                (r.entry, r)
+            }
+        };
+        sample::entered(&region, s, ls);
         let store = ls.pointer();
         let mut before = l.check.then(|| {
             let at = copy.as_mut_ptr().cast::<u8>();
@@ -616,10 +671,10 @@ fn run_regions<E: Environment>(
             c.all().copy_from_slice(ls.all());
             (s.clone(), c)
         });
-        let mut m = Machine { slots, s, ls, env, region: Arc::as_ptr(region) };
+        let mut m = Machine { slots, s, ls, env, region: region.0.as_ptr() };
         // SAFETY: the code was made for these arguments. It reaches the registers, the local store, and through the
         // host functions the machine, all of which outlive the call and are used by nothing else on this thread.
-        let r = unsafe { (region.entry)(m.s, store, (&raw mut m).cast(), ending) };
+        let r = unsafe { entry(m.s, store, (&raw mut m).cast(), ending) };
         let (ls, env) = (&mut *m.ls, &mut *m.env);
         // SAFETY: the pointer was made from `s` above, and the machine is not used again.
         let s = unsafe { &mut *m.s };
@@ -649,6 +704,7 @@ fn run_regions<E: Environment>(
         if r & !(LS_MASK & !3) == NO_NUMBER {
             if l.no_number(s.pc) {
                 region.no_numbers.store(true, Ordering::Relaxed);
+                l.doubts.fetch_add(1, Ordering::Relaxed);
             }
             // To the end of the block, or the next region would meet the same number.
             let mut goes_on = true;
@@ -665,7 +721,10 @@ fn run_regions<E: Environment>(
             break;
         }
         if how == SURPRISE {
-            region.surprises.fetch_add(1, Ordering::Relaxed);
+            // The last one that is needed to doubt it, and any after that.
+            if region.surprises.fetch_add(1, Ordering::Relaxed) + 1 >= SURPRISES {
+                l.doubts.fetch_add(1, Ordering::Relaxed);
+            }
         }
         if how == ENDED || (how & INTERPRET != 0 && interp::step(s, ls, env).is_none()) {
             break;
@@ -1335,13 +1394,15 @@ static INSERTIONS: [[u128; 16]; 4] = {
 impl Compiler {
     fn compile(
         &mut self,
+        library: &Library,
         entry: u32,
         s: &Registers,
         ls: &LocalStore,
         calls: &Calls,
-        pure: bool,
         trust: &Trust,
     ) -> Result<Region> {
+        // Whoever compares regions with the interpreter wants them without anything it does not do.
+        let pure = library.check;
         let shape = Shape::new(entry, ls, pure);
         let known = shape.known(entry, s, ls, trust);
         let assumed = known.assumed.iter().map(|(n, v)| (*n, *v)).collect();
@@ -1419,13 +1480,9 @@ impl Compiler {
         let lines = code.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.loc.as_abs().bits()));
         let lines = lines.filter(|l| l.1 < LS_SIZE).collect();
         let code = code.code_buffer();
-        let mut memory = region::alloc(code.len(), region::Protection::READ_WRITE).context("code memory")?;
-        // SAFETY: the allocation holds the code and is not shared yet; the result has the signature given above.
-        let entry = unsafe {
-            std::ptr::copy_nonoverlapping(code.as_ptr(), memory.as_mut_ptr::<u8>(), code.len());
-            region::protect(memory.as_ptr::<u8>(), code.len(), region::Protection::READ_EXECUTE)?;
-            std::mem::transmute::<*const u8, Entry>(memory.as_ptr::<u8>())
-        };
+        let code = library.arena.lock().unwrap().place(code)?;
+        // SAFETY: the code has the signature given above, and the region keeps it.
+        let entry = unsafe { std::mem::transmute::<*const u8, Entry>(code.start()) };
         let source = shape.source();
         let parts: Vec<_> = source.iter().map(|(at, b)| (at / NOTED, (at + b.len() as u32 - 1) / NOTED)).collect();
         let mut covers = [0; PARTS / 64];
@@ -1438,7 +1495,7 @@ impl Compiler {
         let constants = constants.into_iter().collect();
         Ok(Region {
             entry,
-            memory,
+            code,
             source,
             parts,
             covers,
@@ -1914,8 +1971,8 @@ impl Translate<'_> {
             // The way into a loop that is written for the host as well, which finds everything in memory.
             self.mark();
             self.save(if self.pure { !0 } else { self.live[&to] });
-            let (registers, store) = (self.p[0], self.p[1]);
-            self.call(f as usize, &[registers, store], I32);
+            let (registers, store, at) = (self.p[0], self.p[1], self.constant(all.start));
+            self.call(f as usize, &[registers, store, at], I32);
             let written = all.step_by(4).filter_map(|pc| writes(self.shape.word(pc)?)).fold(0, |m, r| m | 1u128 << r);
             self.now = self.now.without(written);
         }

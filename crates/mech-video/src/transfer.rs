@@ -70,6 +70,9 @@ impl Renderer {
             }
             (self.store)(t.main, t.offset + y * t.pitch, &row);
         }
+        if !t.main {
+            self.mirror_again(t.offset, length(t));
+        }
         self.forget_drawn(t.place(), length(t));
     }
 

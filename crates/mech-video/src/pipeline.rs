@@ -242,8 +242,10 @@ pub(crate) fn make(
     let stage = |s, m| vk::PipelineShaderStageCreateInfo::default().stage(s).module(m).name(c"main");
     let stages = [stage(vk::ShaderStageFlags::VERTEX, v), stage(vk::ShaderStageFlags::FRAGMENT, f)];
     let input = vk::PipelineVertexInputStateCreateInfo::default();
-    let assembly =
-        vk::PipelineInputAssemblyStateCreateInfo::default().topology(vk::PrimitiveTopology::from_raw(x.topology));
+    let topology = vk::PrimitiveTopology::from_raw(x.topology);
+    let assembly = vk::PipelineInputAssemblyStateCreateInfo::default()
+        .topology(topology)
+        .primitive_restart_enable(topology == vk::PrimitiveTopology::TRIANGLE_STRIP);
     let viewport = vk::PipelineViewportStateCreateInfo::default().viewport_count(1).scissor_count(1);
     let raster = vk::PipelineRasterizationStateCreateInfo::default().depth_clamp_enable(x.clamp).line_width(1.0);
     let samples = vk::PipelineMultisampleStateCreateInfo::default().rasterization_samples(vk::SampleCountFlags::TYPE_1);
@@ -332,6 +334,72 @@ fn expand(primitive: u32, n: u32, at: impl Fn(u32) -> u32, out: &mut Vec<u32>) {
         8 => (0..n / 4).map(|i| i * 4).for_each(|i| put(&[i, i + 1, i + 2, i, i + 2, i + 3])),
         9 => (0..(n / 2).saturating_sub(1)).map(|i| i * 2).for_each(|i| put(&[i, i + 1, i + 3, i, i + 3, i + 2])),
         _ => {}
+    }
+}
+
+/// What a list of indices reaches.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Reach {
+    /// The lowest one, and the highest but for `0xffff`.
+    low: u16,
+    high: u16,
+    /// Whether there is an index `0xffff`.
+    cut: bool,
+}
+impl Default for Reach {
+    fn default() -> Reach {
+        Reach { low: u16::MAX, high: 0, cut: false }
+    }
+}
+/// Adds short indices of the guest to a list.
+fn read_indices(from: &[u8], to: &mut Vec<u16>, reach: &mut Reach) {
+    fn plain(from: &[u8], to: &mut Vec<u16>, r: &mut Reach) {
+        to.extend(from.chunks_exact(2).map(|b| {
+            let i = u16::from_be_bytes([b[0], b[1]]);
+            r.low = r.low.min(i);
+            if i == u16::MAX {
+                r.cut = true
+            } else {
+                r.high = r.high.max(i)
+            }
+            i
+        }));
+    }
+    #[target_feature(enable = "avx2")]
+    fn wide(from: &[u8], to: &mut Vec<u16>, r: &mut Reach) {
+        use std::arch::x86_64::*;
+        let (groups, rest) = from.as_chunks::<32>();
+        to.reserve(from.len() / 2);
+        let swap = _mm256_broadcastsi128_si256(_mm_set_epi8(14, 15, 12, 13, 10, 11, 8, 9, 6, 7, 4, 5, 2, 3, 0, 1));
+        let ones = _mm256_set1_epi8(-1);
+        let (mut low, mut high, mut cuts) = (ones, _mm256_setzero_si256(), _mm256_setzero_si256());
+        for g in groups {
+            // SAFETY: the group has 32 bytes, and there is room for all indices behind the end of the list.
+            unsafe {
+                let v = _mm256_shuffle_epi8(_mm256_loadu_si256(g.as_ptr().cast()), swap);
+                let cut = _mm256_cmpeq_epi16(v, ones);
+                cuts = _mm256_or_si256(cuts, cut);
+                (low, high) = (_mm256_min_epu16(low, v), _mm256_max_epu16(high, _mm256_andnot_si256(cut, v)));
+                _mm256_storeu_si256(to.as_mut_ptr().add(to.len()).cast(), v);
+                to.set_len(to.len() + 16);
+            }
+        }
+        let (mut lows, mut highs) = ([0u16; 16], [0u16; 16]);
+        // SAFETY: both have 32 bytes.
+        unsafe {
+            _mm256_storeu_si256(lows.as_mut_ptr().cast(), low);
+            _mm256_storeu_si256(highs.as_mut_ptr().cast(), high);
+        }
+        r.low = lows.iter().fold(r.low, |a, b| a.min(*b));
+        r.high = highs.iter().fold(r.high, |a, b| a.max(*b));
+        r.cut |= _mm256_movemask_epi8(cuts) != 0;
+        plain(rest, to, r);
+    }
+    if is_x86_feature_detected!("avx2") {
+        // SAFETY: the processor has what the function needs.
+        unsafe { wide(from, to, reach) }
+    } else {
+        plain(from, to, reach)
     }
 }
 
@@ -668,6 +736,11 @@ impl Renderer {
         // Indices, and the vertices they reach.
         let mut indices = std::mem::take(&mut self.indices);
         indices.clear();
+        // Used instead where the program's own numbers will do, with what is to be added to each.
+        let mut short = std::mem::take(&mut self.short_indices);
+        short.clear();
+        let mut short_base = 0;
+        let mut strip = false;
         let mut direct = None;
         let mut inline_data: (&[u32], u32) = (&[], 0);
         let (low, high) = match vertices {
@@ -695,25 +768,40 @@ impl Renderer {
                 let (main, bytes) = (kind & 15 == 1, if kind >> 4 & 15 == 1 { 2 } else { 4 });
                 let restart = (s.get(0x1dac) != 0).then(|| s.get(0x1db0) & if bytes == 2 { 0xffff } else { !0 });
                 let base = s.get(0x173c);
-                // Most draws are plain lists of triangles with short indices.
-                let plain = primitive == 5 && bytes == 2 && restart.is_none();
+                // Nearly all draws are lists or strips of triangles with short indices, which the host knows as well.
+                strip = primitive == 6;
+                let all = ranges.iter().map(|r| r.1).sum::<u32>();
+                let mut plain = (strip || primitive == 5 && all.is_multiple_of(3))
+                    && bytes == 2
+                    && restart.is_none_or(|r| r == 0xffff)
+                    && base <= 0xf_ffff - 0xffff;
+                let mut reach = Reach::default();
+                if plain {
+                    for &(first, count) in ranges {
+                        let Some(d) = (self.fetch)(main, offset + first * 2, count * 2) else {
+                            self.note(format!("indices outside of memory at {offset:#x}"));
+                            return Ok(());
+                        };
+                        read_indices(d, &mut short, &mut reach);
+                    }
+                    // A strip starts anew at the highest number. Lists here do not, and it may be an index as well.
+                    plain = !reach.cut || strip && restart.is_some();
+                    if !plain {
+                        short.clear();
+                    }
+                }
+                strip &= plain;
                 let mut list: Vec<u32> = Vec::new();
-                for &(first, count) in ranges {
+                for &(first, count) in ranges.iter().filter(|_| !plain) {
                     let Some(d) = (self.fetch)(main, offset + first * bytes, count * bytes) else {
                         self.note(format!("indices outside of memory at {offset:#x}"));
                         return Ok(());
                     };
-                    if plain {
-                        let index = |b: &[u8]| (u16::from_be_bytes([b[0], b[1]]) as u32).wrapping_add(base) & 0xf_ffff;
-                        indices.extend(d.chunks_exact(2).map(index));
-                    } else if bytes == 2 {
+                    if bytes == 2 {
                         list.extend(d.chunks_exact(2).map(|b| u16::from_be_bytes([b[0], b[1]]) as u32));
                     } else {
                         list.extend(d.chunks_exact(4).map(|b| u32::from_be_bytes(b.try_into().unwrap())));
                     }
-                }
-                if plain {
-                    indices.truncate(indices.len() / 3 * 3);
                 }
                 for part in list.split(|i| Some(*i) == restart) {
                     expand(
@@ -723,8 +811,17 @@ impl Renderer {
                         &mut indices,
                     );
                 }
-                let reach = indices.iter().fold((u32::MAX, 0), |(a, b), i| (a.min(*i), b.max(*i + 1)));
-                (reach.0.min(reach.1), reach.1)
+                if plain {
+                    short_base = base;
+                    if reach.high < reach.low {
+                        (0, 0)
+                    } else {
+                        (base + reach.low as u32, base + reach.high as u32 + 1)
+                    }
+                } else {
+                    let reach = indices.iter().fold((u32::MAX, 0), |(a, b), i| (a.min(*i), b.max(*i + 1)));
+                    (reach.0.min(reach.1), reach.1)
+                }
             }
             Vertices::Inline(words) => {
                 let each = |a: &vertex::Attribute| attribute_bytes(a.kind, a.size).div_ceil(4);
@@ -738,7 +835,7 @@ impl Renderer {
                 (0, n)
             }
         };
-        if high <= low || (indices.is_empty() && direct.is_none()) {
+        if high <= low || (indices.is_empty() && short.is_empty() && direct.is_none()) {
             return Ok(());
         }
         if primitive == 1 {
@@ -784,13 +881,25 @@ impl Renderer {
                 }
             }
         }
-        let bytes: u64 = arrays.iter().map(|a| a.len as u64 + 16).sum();
-        let need = bytes + inline_data.0.len() as u64 * 4 + indices.len() as u64 * 4 + 0x2000 + 0x4000;
+        // Vertices in local memory are already there as a rule.
+        let mut mirror = None;
+        if arrays.iter().all(|a| !a.main) {
+            for a in &arrays {
+                mirror = self.mirrored(a.start, a.len)?;
+                if mirror.is_none() {
+                    break;
+                }
+            }
+        }
+        let copied = if mirror.is_some() { &[][..] } else { &arrays[..] };
+        let bytes: u64 = copied.iter().map(|a| a.len as u64 + 16).sum();
+        let lists = indices.len() as u64 * 4 + short.len() as u64 * 2;
+        let need = bytes + inline_data.0.len() as u64 * 4 + lists + 0x2000 + 0x4000;
         self.reserve(need)?;
 
         let mut d = DrawData::default();
         let mut starts = Vec::new();
-        for a in &arrays {
+        for a in copied {
             let Some(data) = (self.fetch)(a.main, a.start, a.len) else {
                 self.note(format!("vertices outside of memory at {:#x}, {:#x} bytes", a.start, a.len));
                 return Ok(());
@@ -814,7 +923,7 @@ impl Renderer {
             for (n, _) in vkey.attributes.iter().enumerate().filter(|(_, a)| a.kind != 0) {
                 let (k, start) = place[n];
                 let a = &arrays[k];
-                let at = starts[k] + (start - a.start);
+                let at = if mirror.is_some() { start } else { starts[k] + (start - a.start) };
                 let step = (s.get(0x1740 + n as u32 * 4) >> 16).max(1);
                 d.array[n] = [at.wrapping_sub(a.first * a.stride), a.stride, step, 0];
             }
@@ -880,7 +989,13 @@ impl Renderer {
         };
         px[3..].copy_from_slice(&sizes);
         let px_at = self.upload(as_bytes(&px), 256)?;
-        let index_at = if direct.is_some() { 0 } else { self.upload(as_bytes(&indices), 4)? };
+        let index_at = if direct.is_some() {
+            0
+        } else if short.is_empty() {
+            self.upload(as_bytes(&indices), 4)?
+        } else {
+            self.upload(as_bytes(&short), 4)?
+        };
 
         clock.lap(4);
         if let Some(r) = &mut self.recorded
@@ -897,6 +1012,7 @@ impl Renderer {
                 );
             }
             text += &format!("indices {:?}\n", &indices[..indices.len().min(12)]);
+            text += &format!("short indices {:?}, from {short_base}\n", &short[..short.len().min(12)]);
             for (n, k) in s.constants.iter().enumerate().filter(|(_, k)| **k != [0; 4]) {
                 text += &format!("c{n} {:?}\n", k.map(f32::from_bits));
             }
@@ -916,13 +1032,18 @@ impl Renderer {
             }
             std::fs::write(r.folder.join(format!("program-{start:x}-{program:x}.txt")), text)?;
         }
-        let Some(pipeline) = self.pipeline(s, &targets, vkey, key, start & 511, primitive)? else { return Ok(()) };
+        let topology = match primitive {
+            2..=4 => vk::PrimitiveTopology::LINE_LIST,
+            _ if strip => vk::PrimitiveTopology::TRIANGLE_STRIP,
+            _ => vk::PrimitiveTopology::TRIANGLE_LIST,
+        };
+        let Some(pipeline) = self.pipeline(s, &targets, vkey, key, start & 511, topology)? else { return Ok(()) };
         clock.lap(5);
         let c = self.begin_pass(&targets, s)?;
         clock.lap(6);
         if self.recorded.is_some() {
             let g = |m: u32| s.get(m);
-            let n = direct.map_or(indices.len(), |d| d.1 as usize);
+            let n = direct.map_or(indices.len() + short.len(), |d| d.1 as usize);
             self.record(|| {
                 format!(
                     "draw {n} of kind {primitive}, program {program:x}, mask {:x}, blend {:x} {:x} {:x} {:x}, depth {} {:x} write {}, alpha {} {:x} {:x}, cull {} {:x}, stencil {} {:x} {:x} {:x}, viewport {:x?} {:?} {:?}, scissor {:x} {:x}",
@@ -937,7 +1058,7 @@ impl Renderer {
         let ring = self.now().ring.buffer;
         let part = |at: u64, range: u64| [vk::DescriptorBufferInfo::default().buffer(ring).offset(at).range(range)];
         let buffers = [
-            part(0, vk::WHOLE_SIZE),
+            [vk::DescriptorBufferInfo::default().buffer(mirror.unwrap_or(ring)).range(vk::WHOLE_SIZE)],
             part(draw_at, size_of::<DrawData>() as u64),
             part(constants_at, 0x2000),
             part(k_at, k.len() as u64 * 16),
@@ -971,12 +1092,15 @@ impl Renderer {
             self.gpu.push.cmd_push_descriptor_set(c, point, self.pipelines.layout, 0, &writes);
             if let Some((first, count)) = direct {
                 self.gpu.device.cmd_draw(c, count / 3 * 3, 1, first, 0);
+            } else if !short.is_empty() {
+                self.gpu.device.cmd_bind_index_buffer(c, ring, index_at, vk::IndexType::UINT16);
+                self.gpu.device.cmd_draw_indexed(c, short.len() as u32, 1, 0, short_base as i32, 0);
             } else {
                 self.gpu.device.cmd_bind_index_buffer(c, ring, index_at, vk::IndexType::UINT32);
                 self.gpu.device.cmd_draw_indexed(c, indices.len() as u32, 1, 0, 0, 0);
             }
         }
-        self.indices = indices;
+        (self.indices, self.short_indices) = (indices, short);
         clock.lap(7);
         Ok(())
     }
@@ -999,24 +1123,27 @@ impl Renderer {
         vkey: vertex::Key,
         fkey: fragment::Key,
         start: u32,
-        primitive: u32,
+        topology: vk::PrimitiveTopology,
     ) -> Result<Option<vk::Pipeline>> {
         let p = &mut self.pipelines;
-        if !p.vertex.contains_key(&vkey) || !p.fragment.contains_key(&fkey) {
+        let known = |p: &Pipelines| Some((*p.vertex.get(&vkey)?, *p.fragment.get(&fkey)?));
+        let mut both = known(p);
+        if both.is_none() {
             p.take_prepared(usize::MAX);
+            both = known(p);
         }
         let mut trouble = None;
-        if !p.vertex.contains_key(&vkey) {
+        if both.is_none() && !p.vertex.contains_key(&vkey) {
             let m = vertex::translate(&vkey, start).and_then(|v| p.module(&self.gpu, &v.wgsl, Stage::Vertex));
             let m = m.map_err(|e| trouble = Some(format!("a vertex program is not drawn: {e}"))).ok();
             p.vertex.insert(vkey.clone(), m);
         }
-        if !p.fragment.contains_key(&fkey) {
+        if both.is_none() && !p.fragment.contains_key(&fkey) {
             let m = fragment::translate(&fkey).and_then(|v| p.module(&self.gpu, &v.wgsl, Stage::Fragment));
             let m = m.map_err(|e| trouble = Some(format!("a fragment program is not drawn: {e}"))).ok();
             p.fragment.insert(fkey.clone(), m);
         }
-        let (v, f) = (p.vertex[&vkey], p.fragment[&fkey]);
+        let (v, f) = both.unwrap_or_else(|| (p.vertex[&vkey], p.fragment[&fkey]));
         if let Some(t) = trouble {
             self.note(t);
         }
@@ -1025,11 +1152,7 @@ impl Renderer {
         let mut fixed = Fixed {
             vertex: v.0,
             fragment: f.0,
-            topology: match primitive {
-                2..=4 => vk::PrimitiveTopology::LINE_LIST,
-                _ => vk::PrimitiveTopology::TRIANGLE_LIST,
-            }
-            .as_raw(),
+            topology: topology.as_raw(),
             clamp: s.get(0x1d78) >> 4 & 1 != 0,
             formats: [vk::Format::UNDEFINED; 4],
             count: t.colors.len() as u8,
@@ -1270,7 +1393,29 @@ fn as_bytes<T: Copy>(v: &[T]) -> &[u8] {
 
 #[cfg(test)]
 mod tests {
-    use super::expand;
+    use super::{Reach, expand, read_indices};
+
+    #[test]
+    fn short_indices_are_read_with_their_reach() {
+        // Lengths around the 16 that are read at once, with the lowest, the highest and a cut at every place.
+        for n in 3..70usize {
+            for at in 0..n {
+                let mut all: Vec<u16> = (0..n).map(|k| 0x7f00 + (k as u16 * 37) % 0x200).collect();
+                (all[at], all[(at + 1) % n]) = (0x00ff, 0xff00);
+                let mut expected = Reach { low: 0x00ff, high: 0xff00, cut: false };
+                for cut in [false, true] {
+                    if cut {
+                        (all[(at + 2) % n], expected.cut) = (0xffff, true);
+                    }
+                    let bytes: Vec<u8> = all.iter().flat_map(|i| i.to_be_bytes()).collect();
+                    let (mut list, mut reach) = (vec![7], Reach::default());
+                    read_indices(&bytes, &mut list, &mut reach);
+                    assert_eq!(reach, expected);
+                    assert_eq!((list[0], &list[1..]), (7, &all[..]));
+                }
+            }
+        }
+    }
 
     fn list(p: u32, n: u32) -> Vec<u32> {
         let mut v = Vec::new();

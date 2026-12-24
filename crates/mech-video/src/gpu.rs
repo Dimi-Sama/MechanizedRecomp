@@ -22,6 +22,8 @@ pub struct Gpu {
     pub queue: vk::Queue,
     pub push: khr::push_descriptor::Device,
     pub anisotropy: f32,
+    /// The most bytes of a storage buffer that shaders reach.
+    pub longest: u32,
     memory: vk::PhysicalDeviceMemoryProperties,
     blocks: Vec<Block>,
     surface: Option<(khr::surface::Instance, vk::SurfaceKHR)>,
@@ -156,6 +158,7 @@ impl Gpu {
                 queue: device.get_device_queue(family, 0),
                 memory: instance.get_physical_device_memory_properties(physical),
                 anisotropy: limits.max_sampler_anisotropy,
+                longest: limits.max_storage_buffer_range,
                 blocks: Vec::new(),
                 _entry: entry,
                 instance,
@@ -174,6 +177,23 @@ impl Gpu {
             .find(|n| allowed >> n & 1 != 0 && self.memory.memory_types[*n as usize].property_flags.contains(flags))
     }
 
+    /// A buffer that only the chip reaches, to be read by shaders and written by copies.
+    pub fn plain_buffer(&self, size: u64) -> Result<vk::Buffer> {
+        if size > self.longest as u64 {
+            bail!("shaders reach only {:#x} bytes of a buffer", self.longest);
+        }
+        let usage = vk::BufferUsageFlags::STORAGE_BUFFER | vk::BufferUsageFlags::TRANSFER_DST;
+        // SAFETY: plain creation calls; the memory kind is one the buffer allows. Neither is ever freed.
+        unsafe {
+            let buffer = self.device.create_buffer(&vk::BufferCreateInfo::default().size(size).usage(usage), None)?;
+            let need = self.device.get_buffer_memory_requirements(buffer);
+            let kind = self.memory_kind(need.memory_type_bits, vk::MemoryPropertyFlags::DEVICE_LOCAL);
+            let kind = kind.context("no memory of its own")?;
+            let info = vk::MemoryAllocateInfo::default().allocation_size(need.size).memory_type_index(kind);
+            self.device.bind_buffer_memory(buffer, self.device.allocate_memory(&info, None)?, 0)?;
+            Ok(buffer)
+        }
+    }
     pub fn buffer(&self, size: u64, usage: vk::BufferUsageFlags, read_back: bool) -> Result<Buffer> {
         use vk::MemoryPropertyFlags as P;
         // SAFETY: plain creation calls; the memory kind is one the buffer allows.

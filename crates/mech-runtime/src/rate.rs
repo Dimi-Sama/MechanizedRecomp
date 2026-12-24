@@ -37,9 +37,10 @@ struct Change {
     new: Vec<(usize, u32)>,
 }
 
-/// Six SPUs, the sound's, the graphics chip and the game's own threads: with fewer processors they would be in each
-/// other's way.
-const ENOUGH: usize = 12;
+/// With six SPUs, the sound's, the graphics chip and the game's own threads there are more busy threads than this, but most
+/// of them wait for each other part of the time. On a Steam Deck, which has eight, six were better than five and five
+/// better than four. Nobody has tried it with fewer.
+const ENOUGH: usize = 8;
 
 fn changes(blanks: u32, processors: usize) -> Vec<Change> {
     let mut all = vec![

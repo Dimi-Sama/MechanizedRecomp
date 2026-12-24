@@ -164,8 +164,7 @@ impl Sample {
         let wrong = if check { differs(&mut self.state.clone()) } else { None };
         drop(mode);
         let instructions = region.source.iter().map(|s| s.1.len() / 4).sum();
-        // SAFETY: the region owns this memory, which nothing writes any more.
-        let code = unsafe { std::slice::from_raw_parts(region.memory.as_ptr::<u8>(), region.memory.len()) }.to_vec();
+        let code = region.code.bytes().to_vec();
         Ok(Measured { pc, instructions, ticks: best, code, wrong, back, end: s.pc })
     }
 }

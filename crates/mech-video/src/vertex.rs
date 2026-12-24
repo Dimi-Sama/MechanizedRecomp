@@ -5,9 +5,10 @@
 use crate::quick::Code;
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::hash::{Hash, Hasher};
 
 /// How one attribute is stored in memory. Part of what a translated program depends on.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Default)]
 pub struct Attribute {
     /// 1 normalized s16, 2 float, 3 half float, 4 normalized u8, 5 s16, 6 packed 11-11-10, 7 u8. 0: a constant.
     pub kind: u8,
@@ -18,7 +19,14 @@ pub struct Attribute {
     pub step: u8,
 }
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+impl Attribute {
+    /// All of it in 16 bits. The numbers are small.
+    fn packed(&self) -> u64 {
+        self.kind as u64 | (self.size as u64) << 4 | (self.aligned as u64) << 8 | (self.step as u64) << 9
+    }
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Key {
     /// Instructions that can be reached, from the first one.
     pub code: Code,
@@ -27,6 +35,16 @@ pub struct Key {
     pub wanted: u16,
     /// For points, which become squares: [`POINTS`], [`SIZED`], and a bit for each texture coordinate that runs over them.
     pub points: u16,
+}
+impl Hash for Key {
+    /// Every draw looks its key up, so this is in few pieces.
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.code.hash(h);
+        for four in self.attributes.chunks_exact(4) {
+            h.write_u64(four.iter().fold(0, |all, a| all << 16 | a.packed()));
+        }
+        h.write_u32((self.wanted as u32) << 16 | self.points as u32);
+    }
 }
 /// The draw is made of points: `vertex_index` is four times the vertex, plus the corner.
 pub const POINTS: u16 = 1 << 15;

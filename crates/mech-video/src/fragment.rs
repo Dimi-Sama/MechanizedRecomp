@@ -7,6 +7,7 @@ use crate::quick::Code;
 use crate::vertex::{XYZW, condition};
 use std::collections::BTreeSet;
 use std::fmt::Write;
+use std::hash::{Hash, Hasher};
 
 /// What a texture unit holds, as far as the program's code depends on it.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash, Default)]
@@ -24,7 +25,7 @@ pub enum Unit {
 /// All kinds, each at its number.
 pub const UNITS: [Unit; 5] = [Unit::Flat, Unit::Volume, Unit::Cube, Unit::DepthAsColor, Unit::Shadow];
 
-#[derive(Clone, Debug, PartialEq, Eq, Hash, Default)]
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
 pub struct Key {
     /// Instructions without the constants between them.
     pub code: Code,
@@ -37,6 +38,17 @@ pub struct Key {
     pub alpha: u8,
     /// Colour targets that are written.
     pub targets: u8,
+}
+
+impl Hash for Key {
+    /// Every draw looks its key up, so this is in few pieces.
+    fn hash<H: Hasher>(&self, h: &mut H) {
+        self.code.hash(h);
+        h.write_u64(self.units.iter().fold(0, |all, u| all << 4 | *u as u64));
+        h.write_u64(
+            (self.control as u64) << 32 | (self.texels as u64) << 16 | (self.alpha as u64) << 8 | self.targets as u64,
+        );
+    }
 }
 
 pub struct Fragment {

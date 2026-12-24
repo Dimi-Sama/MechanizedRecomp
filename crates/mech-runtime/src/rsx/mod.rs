@@ -197,7 +197,7 @@ pub fn waits() -> Vec<(String, u64, u64)> {
 /// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
 fn slow_picture() {
     use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
-    type Seen = (Instant, [u64; 10], [[u64; 3]; 6], [u64; 3]);
+    type Seen = (Instant, [u64; 10], [[u64; 3]; 7], [u64; 3]);
     static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let spu = &crate::spu::LIBRARY;

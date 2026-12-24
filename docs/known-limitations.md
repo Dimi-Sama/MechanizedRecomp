@@ -13,6 +13,10 @@
 - The list and delete windows of the save library, PNG and JPEG decoding and the platinum trophy are missing. A library function
   that is missing stops the program and says its name.
 - The way into the game installs 5.2 GB to the data folder, as on the console.
+- Textures, and vertices in local memory, are looked at once in each frame, when they are first used. A program that changes them
+  and draws with them again in the same frame would see the old ones the second time. Nothing like that has been seen yet.
+- An SPU program that writes over instructions it is just running notices it only when it comes to a new region. Programs that
+  load code and then jump to it are not affected.
 - The Vulkan device was lost once, for a reason that is not known.
 - The Vulkan validation layers have not been run on the current renderer.
 
@@ -25,7 +29,8 @@
   has been seen yet. The heaviest view reached 64 to 83 pictures a second on the development computer.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
-- Before Linux 6.7 every texture is read again for each picture, because there the runtime cannot tell which pages were written.
+- Before Linux 6.7 every texture is read again for each picture and all vertices are copied for each draw, because there the
+  runtime cannot tell which pages were written.
 
 ## Tools and code
 

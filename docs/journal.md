@@ -259,3 +259,68 @@ again.
 
 **Not tried.** Playing by hand on the Deck, its controls and sound, battery, Gaming Mode, and anything after the first seconds of
 the mission.
+
+## 2026-12-24, late: the start of the mission
+
+The view at the start draws about 2,350 objects, the one after turning away 980. On the Deck the SPU threads limit both; on the
+development computer it is the drawing thread.
+
+**Did, for the SPUs.**
+- `spu/code.rs`: translated regions now lie side by side in blocks of 8 MB instead of in pages of their own. On the Deck this
+  took away 66 % of the misses in the table of instruction pages.
+- What is needed to see that a region still fits is now in one cache line for 83 % of the entries, and two for the rest. Before,
+  regions that touch many places always went the slow way; that was a quarter of all entries.
+- With `MECH_RATE`, the game gets six SPUs for its jobs from eight processors on, not only from twelve.
+- Four more loops in `spu/native.rs`, twelve now: compressed positions (`widen`), numbers of vertices from single bits (`number`),
+  triangles from two bits each (`connect`), and the mixing of eight sound channels into eight (`mix`).
+
+**Did, for drawing.**
+- `mirror.rs`: the graphics chip has its own copy of the guest's local memory for vertices, and gets blocks of 64 KB with written
+  pages again. Before, every draw copied its vertices: 23 MB for a picture, 13 MB of them more than once, and of the 10.1 MB
+  that were different 10.0 MB were the same as in the picture before.
+- Lists and strips of triangles are drawn with the program's own 16-bit numbers. The game always has a number set that starts a
+  strip anew, and the short way for lists had been meant for draws without one, so it was never taken.
+- Shaders and pipelines are looked up with one hash each instead of two, over fewer pieces. The times that `MECH_STATS` prints
+  come from the processor's clock; asking the system took 8 % of the drawing thread on the Deck.
+
+**Found.**
+- Counting the instructions of the kept states, weighted by how often each region ran: before `mix`, 90 % were in loops that have
+  a native version. Half of the rest was the sound loop alone. No other single loop is above 5 % of the rest.
+- A first random test of the index loops reported 500 differences, also without the native versions: the states let the program
+  run on behind the loop into code that never belonged to it. The states now end behind the loop.
+- One of 925 random states of the older loops differs, with and without native loops, also in earlier versions: there the program
+  writes over its own code while it runs, which a translated region only notices when it is entered again. See the limitations.
+- The development computer is not a quiet place to measure: the same program took 11.9, 12.0 and 14.2 ms, another one 13.8 and
+  11.6 ms. Differences below a fifth need several runs there. The Deck repeats to within about 1 ms.
+
+Ticks of a region on the development computer, before and after: 0ef88 3,747 and 964; 0e5f0 6,393 and 3,074; 04560 68,992 and
+6,026.
+
+**Measured**, in milliseconds for a picture with `MECH_RATE=60`, not held back by the screen. "Before" is commit `8111344`.
+
+| | start | turned away |
+|---|---|---|
+| Deck, before | 33.6 to 34.6 | 17.7 |
+| Deck, regions side by side, one cache line | 31.3 | 16.3 |
+| Deck, and the four loops (with `MECH_PROFILE`) | 30.7 | 15.4 |
+| Deck, and clock, numbers, hashes | 30.1 | 15.6 |
+| Deck, and the mirror | 29.7 | 15.2 |
+| Deck, and six SPUs for jobs (two runs) | 26.8, 26.9 | 13.3, 13.1 |
+| Deck, the same in full screen | 27.2 | 13.2 |
+| Development computer, the same (two runs) | 11.6, 10.9 | 5.4, 4.9 |
+
+The steps in between are single runs. That is 37 and 76 pictures a second on the Deck, from 29 and 56. The step to 60 at the
+start is still far: 16.7 ms.
+
+**Tried and taken back: longer regions.** A third of the entries into regions end after fewer than 20 instructions. With the
+interpreter running ahead to choose what gets into a region, and conditional returns kept inside, an entry ran 3,100
+instructions on average instead of 1,535 and only 17 % were short. In the replay of kept states that looked better. In the game
+it was worse, on the Deck with the same number of draws: 29.2 and 15.2 ms, or 28.8 and 14.5 ms with at most 600 instructions
+in a region instead of 1,200, against 27.0 and 13.4 ms without the change on the same way through the menus (one run each). On
+the development computer 11.2 to 14.4 and 6.0 to 6.1 ms, and a slower start on the Deck (47 pictures after five seconds, not
+81). So the replay cannot decide about the shape of regions; why the game gets slower was not looked into.
+
+**Compared.** 7,982 states kept from the game and 5,258 random ones give the same as the interpreter. A live comparison in the
+running game (`MECH_SPU_CHECK=1`) found nothing in 1,715 pictures of the menus; it is too slow to have reached the mission.
+
+**Not tried.** Playing by hand, missions after the first, Gaming Mode and the battery.

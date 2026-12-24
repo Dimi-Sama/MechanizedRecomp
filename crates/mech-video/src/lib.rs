@@ -7,6 +7,7 @@
 mod count;
 pub mod fragment;
 mod gpu;
+mod mirror;
 mod picture;
 mod pipeline;
 pub mod quick;
@@ -124,15 +125,16 @@ pub const TIME_NAMES: [&str; 10] =
     ["program", "textures", "vertices", "upload", "constants", "pipeline", "pass", "commands", "submit", "gpu wait"];
 static TIMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
 /// Work that most draws do not need: how often, nanoseconds, and bytes.
-pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 6] =
-    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 6];
-pub const NEW_NAMES: [&str; 6] = [
+pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 7] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 7];
+pub const NEW_NAMES: [&str; 7] = [
     "new shaders",
     "new pipelines",
     "new textures",
     "textures asked about",
     "textures compared",
     "texture units looked up",
+    "blocks of vertices copied",
 ];
 pub(crate) fn new_work(kind: usize, since: std::time::Instant, bytes: u64) {
     for (a, v) in NEW[kind].iter().zip([1, since.elapsed().as_nanos() as u64, bytes]) {
@@ -140,16 +142,28 @@ pub(crate) fn new_work(kind: usize, since: std::time::Instant, bytes: u64) {
     }
 }
 
-/// Counts the time between its calls.
-pub(crate) struct Clock(Option<std::time::Instant>);
+/// Counts the time between its calls. There are eight for each draw, so asking the system would show in what is measured.
+pub(crate) struct Clock(Option<u64>);
+/// The processor's own clock, which runs at the same speed on all cores and at all times.
+fn ticks() -> u64 {
+    // SAFETY: every x86-64 processor has this instruction, and it only reads.
+    unsafe { std::arch::x86_64::_rdtsc() }
+}
+static NANOSECONDS_PER_TICK: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+    let (start, first) = (std::time::Instant::now(), ticks());
+    std::thread::sleep(std::time::Duration::from_millis(20));
+    let last = ticks();
+    start.elapsed().as_nanos() as f64 / (last - first) as f64
+});
 impl Clock {
     pub(crate) fn new() -> Clock {
-        Clock(TIMED.then(std::time::Instant::now))
+        Clock(TIMED.then(ticks))
     }
     pub(crate) fn lap(&mut self, n: usize) {
         if let Some(last) = &mut self.0 {
-            let now = std::time::Instant::now();
-            TIMES[n].fetch_add((now - *last).as_nanos() as u64, std::sync::atomic::Ordering::Relaxed);
+            let now = ticks();
+            let time = now.saturating_sub(*last) as f64 * *NANOSECONDS_PER_TICK;
+            TIMES[n].fetch_add(time as u64, std::sync::atomic::Ordering::Relaxed);
             *last = now;
         }
     }
@@ -223,6 +237,9 @@ pub struct Renderer {
     constants: Option<(u64, u64, (u32, u32))>,
     /// Kept for its memory.
     indices: Vec<u32>,
+    short_indices: Vec<u16>,
+    /// Made when first needed. `Some(None)` if that was not possible.
+    mirror: Option<Option<mirror::Mirror>>,
     pictures: Option<PathBuf>,
     picture_every: u64,
     recorded: Option<picture::Record>,
@@ -288,6 +305,8 @@ impl Renderer {
             textures: Map::default(),
             samplers: Map::default(),
             indices: Vec::new(),
+            short_indices: Vec::new(),
+            mirror: None,
             constants: None,
             pictures: std::env::var_os("MECH_SHOT").map(PathBuf::from),
             picture_every: every,

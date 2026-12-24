@@ -16,11 +16,11 @@ use std::sync::LazyLock;
 use std::sync::atomic::Ordering;
 
 /// Does rounds of a loop and says how many. The caller passes registers and a local store as compiled code gets them:
-/// both valid, and used by nothing else on this thread during the call.
-pub type Native = unsafe extern "C" fn(*mut Registers, *mut u8) -> u32;
-/// The same for the functions here. `None` if something is not as expected; nothing has changed then.
+/// both valid, and used by nothing else on this thread during the call. The last parameter is where the loop lies.
+pub type Native = unsafe extern "C" fn(*mut Registers, *mut u8, u32) -> u32;
+/// The same for the functions here, with the address of the loop in `pc`. `None` if something is not as expected; nothing has changed then.
 type Rounds = fn(&mut Registers, &LocalStore) -> Option<u32>;
-const ROUNDS: [Rounds; 8] = [
+const ROUNDS: [Rounds; 12] = [
     gather,
     unit,
     |s, ls| turn::<1>(s, ls, 8),
@@ -29,11 +29,18 @@ const ROUNDS: [Rounds; 8] = [
     project,
     cull,
     unpack,
+    widen,
+    number,
+    connect,
+    mix,
 ];
-unsafe extern "C" fn native<const N: usize>(s: *mut Registers, ls: *mut u8) -> u32 {
+unsafe extern "C" fn native<const N: usize>(s: *mut Registers, ls: *mut u8, at: u32) -> u32 {
     // SAFETY: promised by the caller.
     let (s, ls) = unsafe { (&mut *s, LocalStore::new(ls)) };
-    ROUNDS[N](s, &ls).unwrap_or(0)
+    let pc = std::mem::replace(&mut s.pc, at);
+    let done = ROUNDS[N](s, &ls);
+    s.pc = pc;
+    done.unwrap_or(0)
 }
 
 struct Known {
@@ -45,7 +52,7 @@ struct Known {
     native: Native,
 }
 
-const KNOWN: [Known; 8] = [
+const KNOWN: [Known; 12] = [
     Known { len: 55, hash: 0xf2c8_d7a8_33b0_92e6, head: 1, native: native::<0> },
     Known { len: 88, hash: 0x93c8_5bd0_8ad5_cdc9, head: 0, native: native::<1> },
     Known { len: 52, hash: 0x27d3_7364_4d8f_c7dc, head: 0, native: native::<2> },
@@ -54,6 +61,10 @@ const KNOWN: [Known; 8] = [
     Known { len: 79, hash: 0x9495_1643_4c16_932f, head: 0, native: native::<5> },
     Known { len: 146, hash: 0x9a21_66b6_f1c2_b5a6, head: 2, native: native::<6> },
     Known { len: 65, hash: 0x9f84_6750_b982_c333, head: 0, native: native::<7> },
+    Known { len: 43, hash: 0xb855_e771_9788_937d, head: 0, native: native::<8> },
+    Known { len: 54, hash: 0xffd5_6a39_65a4_b1a4, head: 0, native: native::<9> },
+    Known { len: 70, hash: 0xcdb7_0a2e_485e_8837, head: 0, native: native::<10> },
+    Known { len: 38, hash: 0x8ae3_6477_a142_b8dd, head: 0, native: native::<11> },
 ];
 
 /// The function for the loop that a program comes into at `head`, with the addresses of the loop.
@@ -265,8 +276,13 @@ fn gather(s: &mut Registers, ls: &LocalStore) -> Option<u32> {
     let from = Area::new(s.preferred(21).wrapping_sub(0x20), rounds * 0x20)?;
     let to = Area::new(s.preferred(35), rounds * 0x20)?;
     let matrices = Area::new(s.preferred(19), rounds * 0x60)?;
-    let highest = (0..rounds * 2).map(|n| ls.quad(indices.start + n * 16) >> 96 & 0xff).max()? as u32;
-    let bones = Area::new(s.preferred(53), (highest + 1) * 48)?;
+    // Room for every number a byte can hold is nearly always free, and saves looking for the highest one.
+    let table = s.preferred(53);
+    let free = |a: &Area| a.apart(to) && a.apart(matrices);
+    let bones = Area::new(table, 256 * 48).filter(free).or_else(|| {
+        let highest = ls.bytes(indices.start, indices.len).iter().skip(3).step_by(16).fold(0, |m, n| m.max(*n));
+        Area::new(table, (highest as u32 + 1) * 48)
+    })?;
     let in_order = s.preferred(52) == bones.start + 0x10
         && s.preferred(51) == bones.start + 0x20
         && s.preferred(36) == to.start + 0x20;
@@ -989,6 +1005,372 @@ unsafe fn unpack_rounds(from: *const u8, to: *mut u8, masks: u128, [width, each,
             let v = _mm256_set_m128i(word(n * 2 + 1), word(n * 2));
             let v = _mm256_slli_epi32::<24>(_mm256_srlv_epi32(v, shifts));
             _mm256_storeu_si256(to.add(n as usize * 0x20).cast(), _mm256_and_si256(v, masks));
+        }
+    }
+}
+
+/// Positions given as three halfwords each, brought to their place and size. A round does eight of them.
+fn widen(s: &mut Registers, ls: &LocalStore) -> Option<u32> {
+    /// Which bytes become the words x, y and z of each position. The halfwords lie side by side.
+    const CONTROLS: [(usize, u128); 8] = [
+        (24, 0x8080_0001_8080_0203_8080_0405_8080_8080),
+        (23, 0x8080_0607_8080_0809_8080_0a0b_8080_8080),
+        (22, 0x8080_0c0d_8080_0e0f_8080_1011_8080_8080),
+        (21, 0x8080_0203_8080_0405_8080_0607_8080_8080),
+        (20, 0x8080_0809_8080_0a0b_8080_0c0d_8080_8080),
+        (19, 0x8080_0e0f_8080_1011_8080_1213_8080_8080),
+        (18, 0x8080_0405_8080_0607_8080_0809_8080_8080),
+        (17, 0x8080_0a0b_8080_0c0d_8080_0e0f_8080_8080),
+    ];
+    let rounds = s.preferred(15);
+    if !(2..=LS_SIZE / 0x80).contains(&rounds) || !CONTROLS.iter().all(|(r, v)| s.r[*r] == *v) {
+        return None;
+    }
+    let (from, to) = (Area::new(s.preferred(14), rounds * 0x30)?, Area::new(s.preferred(16), rounds * 0x80)?);
+    if !from.apart(to) {
+        return None;
+    }
+    let done = rounds - 1;
+    // SAFETY: `find` has looked for the processor's features, and both areas are inside the local store.
+    unsafe { widen_rounds(ls.pointer(), from.start, to.start, [s.r[12], s.r[13]], done) };
+    Area { len: done * 0x80, ..to }.mark(ls);
+    add(s, 14, done * 0x30);
+    add(s, 15, done.wrapping_neg());
+    add(s, 16, done * 0x80);
+    Some(done)
+}
+#[target_feature(enable = "avx2,fma")]
+unsafe fn widen_rounds(ls: *mut u8, from: u32, to: u32, by: [u128; 2], rounds: u32) {
+    // Here x is in the lowest lane, as in memory.
+    let [size, place] = each!(v in [by[0], by[1]] => _mm256_permute_ps::<0b00_01_10_11>(numbers(register(v))));
+    let words = _mm256_broadcastsi128_si256(_mm_set_epi8(-1, -1, -1, -1, -1, -1, 4, 5, -1, -1, 2, 3, -1, -1, 0, 1));
+    let order = _mm256_broadcastsi128_si256(_mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3));
+    for n in 0..rounds as usize * 4 {
+        // SAFETY: the caller's areas have room for this many pairs of positions. The loads reach up to 10 bytes further,
+        // where there still is memory, also behind the end of the local store.
+        unsafe {
+            let p = ls.add(from as usize + n * 12);
+            let v = _mm256_shuffle_epi8(_mm256_loadu2_m128i(p.add(6).cast(), p.cast()), words);
+            let v = result(_mm256_fmadd_ps(_mm256_cvtepi32_ps(v), size, place));
+            _mm256_storeu_si256(ls.add(to as usize + n * 32).cast(), _mm256_shuffle_epi8(v, order));
+        }
+    }
+}
+
+/// The same word four times.
+const fn words(v: u32) -> u128 {
+    v as u128 * 0x0000_0001_0000_0001_0000_0001_0000_0001
+}
+/// The same calculation for each word.
+fn by_word(v: u128, f: impl Fn(u32) -> u32) -> u128 {
+    bytes_to_words(v).iter().fold(0, |all, w| all << 32 | f(*w) as u128)
+}
+fn sum_by_word(v: u128, add: [u32; 4]) -> u128 {
+    bytes_to_words(v).iter().zip(add).fold(0, |all, (w, n)| all << 32 | w.wrapping_add(n) as u128)
+}
+/// The quadword at an address, turned so that the byte `by` comes first.
+fn turned_quad(ls: &LocalStore, at: u32, by: u32) -> u128 {
+    ls.quad(at).rotate_left((by & 15) * 8)
+}
+/// Bytes of `a` where a control byte is below 16, of `b` where it is below 32. All in the order of memory.
+#[inline]
+#[target_feature(enable = "avx2,fma")]
+fn from_both(a: __m128i, b: __m128i, control: __m128i) -> __m128i {
+    // What belongs to the other one gets the top bit, which makes it zero.
+    let of_a = _mm_shuffle_epi8(a, _mm_add_epi8(control, _mm_set1_epi8(0x70)));
+    let of_b = _mm_shuffle_epi8(b, _mm_add_epi8(control, _mm_set1_epi8(0xf0u8 as i8)));
+    _mm_or_si128(of_a, of_b)
+}
+
+/// For eight bits, the first one the highest: which halfwords to take, from a list where a bit is set, else from the
+/// numbers that follow each other, which come behind the first eight of the list.
+static CHOICES: [[u8; 16]; 256] = {
+    let mut all = [[0; 16]; 256];
+    let mut bits = 0;
+    while bits < 256 {
+        let (mut n, mut listed) = (0, 0);
+        while n < 8 {
+            let set = bits >> (7 - n) & 1 != 0;
+            let from = if set { listed } else { 8 + n - listed };
+            all[bits][n * 2] = from as u8 * 2;
+            all[bits][n * 2 + 1] = from as u8 * 2 + 1;
+            listed += set as usize;
+            n += 1;
+        }
+        bits += 1;
+    }
+    all
+};
+
+/// Numbers of vertices, one for each bit: from a list, or the next one that was not used yet. A round reads sixteen bits
+/// and stores what the bits of the round before stand for.
+fn number(s: &mut Registers, ls: &LocalStore) -> Option<u32> {
+    const EVEN: u128 = 0x0000_0202_0404_0606_0808_0a0a_0c0c_0e0e;
+    const BEFORE: u128 = 0x0000_8080_c0c0_e0e0_f0f0_f8f8_fcfc_fefe;
+    const COUNTED: u128 = 0x0000_0101_0202_0303_0404_0505_0606_0707;
+    const CONTROLS: [(usize, u128); 11] = [
+        (21, words(6)),
+        (23, words(0x0203_0203)),
+        (30, EVEN | words(0x0101_0101)),
+        (32, COUNTED),
+        (34, BEFORE),
+        (35, words(0x0808_0808)),
+        (36, EVEN),
+        (37, 0x8080_8002_8080_8080_8080_8080_8080_8080),
+        (38, 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f),
+        (39, 0x0008_0109_020a_030b_040c_050d_060e_070f),
+        (44, words(0x0303_0303)),
+    ];
+    let rounds = s.preferred(18);
+    if !(3..=LS_SIZE / 0x20).contains(&rounds)
+        || !CONTROLS.iter().all(|(r, v)| s.r[*r] == *v)
+        || [5, 9, 10, 13, 20, 26, 27, 31].iter().any(|r| s.r[*r] != 0)
+        || s.r[22] != s.r[25]
+        || s.preferred(28) % 16 != 2
+    {
+        return None;
+    }
+    // The first round stores nothing that stays, and the last one is left to the program.
+    let (done, blocks) = (rounds - 1, rounds - 2);
+    let head = Area::new(s.preferred(28) - 2, (8 + rounds * 2).next_multiple_of(16))?;
+    let bits = head.start + 8;
+    let listed: u32 = ls.bytes(bits, blocks * 2).iter().map(|b| b.count_ones()).sum();
+    let first = s.preferred(25);
+    let list = Area::new(first & !15, (listed * 2 + 48).next_multiple_of(16))?;
+    let to = Area::new(s.preferred(17), blocks * 0x20)?;
+    if !to.apart(head) || !to.apart(list) {
+        return None;
+    }
+    // Other words of the registers that count what was used, for other bytes of the same quadwords.
+    let mut also = [listed * 2, 0, 0, 0];
+    let mut n = 0;
+    while n < blocks {
+        let q = ls.quad(bits + n * 2);
+        if (bits + n * 2).is_multiple_of(16) && n + 8 <= blocks {
+            let all = (q & words(0x00ff_00ff)).count_ones() * 2;
+            (1..4).for_each(|k| also[k] += all);
+            n += 8;
+        } else {
+            let q = q.rotate_left((6 + n * 2 & 15) * 8);
+            (1..4).for_each(|k| also[k] += (q >> (96 - 32 * k) & 0xff).count_ones() * 2);
+            n += 1;
+        }
+    }
+    // SAFETY: `find` has looked for the processor's features, and all areas are inside the local store.
+    s.r[19] = unsafe { number_rounds(ls.pointer(), bits, first, to.start, s.r[19], blocks) };
+    to.mark(ls);
+    let last = turned_quad(ls, s.preferred(28) + 4 + done * 2, 4 + done * 2);
+    let ones = |v: u128| v.to_be_bytes().iter().fold(0, |all, b| all << 8 | b.count_ones() as u128);
+    let counts = ones(last);
+    let used = by_word(counts, |w| w & 15);
+    s.r[5] = by_word(used, |w| 8 - w);
+    s.r[13] = (counts >> 104 & 0xff) << 96;
+    s.r[9] = by_word(s.r[13], |w| 8 - w);
+    s.r[26] = by_word(used, |w| w * 2);
+    let code = (last >> 96) as u32 & 0xffff;
+    s.r[20] = ones(words(code << 16 | code) & BEFORE);
+    s.r[10] = COUNTED - s.r[20] + words(0x0808_0808);
+    let mask = |n: u32| if code >> (15 - n) & 1 != 0 { 0xff } else { 0 };
+    s.r[27] = (0..8).fold(0, |all, n| all << 16 | mask(n) << 8 | mask(n + 8));
+    s.r[25] = sum_by_word(s.r[25], also);
+    s.r[22] = s.r[25];
+    s.r[31] = words(0x20);
+    add(s, 17, blocks * 0x20);
+    add(s, 18, done.wrapping_neg());
+    add(s, 21, done * 2);
+    Some(done)
+}
+/// Gives the numbers to go on with.
+#[target_feature(enable = "avx2,fma")]
+unsafe fn number_rounds(ls: *mut u8, bits: u32, list: u32, to: u32, next: u128, blocks: u32) -> u128 {
+    let order = _mm_set_epi8(0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15);
+    let (mut list, mut next) = (list as usize, _mm256_castsi256_si128(register(next)));
+    for n in 0..blocks as usize * 2 {
+        // SAFETY: the caller's areas have room for this many bits, as many numbers in the list as bits are set, and
+        // sixteen bytes to store for each byte of bits.
+        unsafe {
+            let b = ls.add(bits as usize + n).read();
+            let choice = _mm_loadu_si128(CHOICES[b as usize].as_ptr().cast());
+            let v = from_both(_mm_loadu_si128(ls.add(list).cast()), _mm_shuffle_epi8(next, order), choice);
+            _mm_storeu_si128(ls.add(to as usize + n * 16).cast(), v);
+            let listed = b.count_ones();
+            list += listed as usize * 2;
+            // The program adds words here, not halfwords.
+            next = _mm_add_epi32(next, _mm_set1_epi32(((8 - listed) * 0x1_0001) as i32));
+        }
+    }
+    // SAFETY: both have 16 bytes, and any bits are valid.
+    unsafe { std::mem::transmute(next) }
+}
+
+/// Triangles from two bits each: three numbers of the list, or two corners of the triangle before and one number. A round
+/// reads the bits of eight triangles and stores those of the round before.
+fn connect(s: &mut Registers, ls: &LocalStore) -> Option<u32> {
+    const CONTROLS: [(usize, u128); 6] = [
+        (26, words(-2i32 as u32)),
+        (32, words(0xf00)),
+        (34, words(0xf000)),
+        (35, words(0xaaaa)),
+        (38, 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f),
+        (44, words(0x0303_0303)),
+    ];
+    /// How four times twelve bytes become three quadwords, and which instructions load these controls.
+    const PACK: [(u32, u128); 3] = [
+        (0x21, 0x0001_0203_0405_0607_0809_0a0b_1011_1213),
+        (0x27, 0x0405_0607_0809_0a0b_1011_1213_1415_1617),
+        (0x29, 0x0809_0a0b_1011_1213_1415_1617_1819_1a1b),
+    ];
+    let rounds = s.preferred(19);
+    if !(3..=LS_SIZE / 0x30).contains(&rounds)
+        || !CONTROLS.iter().all(|(r, v)| s.r[*r] == *v)
+        || [7, 8, 10, 11, 12, 16, 17, 18, 20, 22, 23, 27, 28, 30].iter().any(|r| s.r[*r] != 0)
+        || s.r[29] != s.r[33]
+        || s.preferred(31) % 16 != 2
+    {
+        return None;
+    }
+    // Each of these instructions names its quadword by the distance from itself.
+    let loaded = |n: u32| {
+        let at = s.pc + n * 4;
+        ls.quad(at.wrapping_add(((ls.word(at) >> 7 & 0xffff) as i16 as i32 * 4) as u32))
+    };
+    if !PACK.iter().all(|(n, v)| loaded(*n) == *v) {
+        return None;
+    }
+    // For two triangles each: which bytes to take, and how far the list moves on.
+    let (corners, moves) = (Area::new(s.preferred(21), 256)?, Area::new(s.preferred(25), 256)?);
+    let step = |n: u32| 4 + 4 * ((n & 3 == 3) as u32 + (n >> 2 == 3) as u32);
+    let as_expected = (0..16).all(|n| {
+        ls.quad(moves.start + n * 16) == 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f + words(step(n) * 0x0101_0101)
+    });
+    if !as_expected || ls.bytes(corners.start, 256).iter().any(|c| *c >= 0x1c) {
+        return None;
+    }
+    // The first round stores nothing that stays, and the last one is left to the program.
+    let (done, blocks) = (rounds - 1, rounds - 2);
+    let bits = Area::new(s.preferred(31) - 2, (rounds * 2).next_multiple_of(16))?;
+    // A bit for each triangle with three numbers of its own.
+    let whole = |v: u128| v & v << 1 & words(0xaaaa_aaaa);
+    // In each word of the registers, for other halfwords of the same quadwords.
+    let mut moved = [blocks * 16; 4];
+    let mut n = 0;
+    while n < blocks {
+        let q = whole(ls.quad(bits.start + n * 2));
+        if n % 8 == 0 && n + 8 <= blocks {
+            moved.iter_mut().for_each(|m| *m += q.count_ones() * 4);
+            n += 8;
+        } else {
+            (0..4).for_each(|k| moved[k] += (q >> (112 - 16 * ((n as usize + 2 * k) % 8)) & 0xffff).count_ones() * 4);
+            n += 1;
+        }
+    }
+    let first = s.preferred(24);
+    let list = Area::new(first & !15, (moved[0] + 0x50).next_multiple_of(16))?;
+    let to = Area::new(s.preferred(33), blocks * 0x30)?;
+    if ![corners, moves, bits, list].iter().all(|a| a.apart(to)) {
+        return None;
+    }
+    // SAFETY: `find` has looked for the processor's features, and all areas are inside the local store.
+    s.r[20] = unsafe { connect_rounds(ls.pointer(), bits.start, first, corners.start, to.start, blocks) };
+    to.mark(ls);
+    let last = turned_quad(ls, bits.start + blocks * 2, (blocks * 2).wrapping_sub(2));
+    s.r[7] = by_word(last, |w| (w & 0xf00) >> 4);
+    s.r[8] = by_word(last, |w| w & 0xf0);
+    s.r[10] = by_word(last, |w| (w & w << 1 & 0xaaaa).count_ones());
+    s.r[12] = by_word(last, |w| (w & 15) << 4);
+    s.r[16] = words(0x30);
+    s.r[18] = by_word(s.r[10], |w| (8 - w) * 2);
+    let next = (last >> 96) as u32 >> 8 & 0xf0;
+    (s.r[17], s.r[27]) = (ls.quad(moves.start + next), ls.quad(corners.start + next));
+    s.r[24] = sum_by_word(s.r[24], moved);
+    let at = s.preferred(24);
+    for (n, r) in [30, 23, 22, 28].into_iter().enumerate() {
+        s.r[r] = ls.quad(at.wrapping_add(n as u32 * 16));
+    }
+    s.r[11] = s.r[38] + words((at & 15) * 0x0101_0101);
+    add(s, 19, done.wrapping_neg());
+    add(s, 26, done * 2);
+    add(s, 29, blocks * 0x30);
+    s.r[33] = s.r[29];
+    Some(done)
+}
+/// Gives the last two triangles.
+#[target_feature(enable = "avx2,fma")]
+unsafe fn connect_rounds(ls: *mut u8, bits: u32, list: u32, corners: u32, to: u32, blocks: u32) -> u128 {
+    let (mut list, mut two) = (list as usize, _mm_setzero_si128());
+    for n in 0..blocks as usize {
+        // SAFETY: the caller's areas have room for this many bits and triangles, and for all numbers that the bits ask for.
+        unsafe {
+            let code = u16::from_be_bytes(ls.add(bits as usize + n * 2).cast::<[u8; 2]>().read()) as usize;
+            let mut next = |shift: usize| {
+                let code = code >> shift & 15;
+                let control = _mm_loadu_si128(ls.add(corners as usize + code * 16).cast());
+                two = from_both(two, _mm_loadu_si128(ls.add(list).cast()), control);
+                list += 4 + 4 * (code & code << 1 & 0b1010).count_ones() as usize;
+                two
+            };
+            let to = ls.add(to as usize + n * 0x30);
+            _mm_storeu_si128(to.cast(), next(12));
+            _mm_storeu_si128(to.add(12).cast(), next(8));
+            _mm_storeu_si128(to.add(24).cast(), next(4));
+            let last = next(0);
+            _mm_storel_epi64(to.add(36).cast(), last);
+            to.add(44).cast::<i32>().write_unaligned(_mm_extract_epi32::<2>(last));
+        }
+    }
+    // SAFETY: both have 16 bytes, and any bits are valid.
+    u128::from_be(unsafe { std::mem::transmute::<__m128i, u128>(two) })
+}
+
+/// Sound: adds eight channels to eight others, each by its own share. A round does one sample of all.
+fn mix(s: &mut Registers, ls: &LocalStore) -> Option<u32> {
+    let rounds = s.preferred(86).wrapping_sub(s.preferred(14));
+    let (first, step) = (s.preferred(83), s.preferred(7));
+    if !(2..=LS_SIZE / 0x20).contains(&rounds) || !first.is_multiple_of(4) || step % 4 != 0 || step >= LS_SIZE {
+        return None;
+    }
+    let from = Area::new(first & !15, ((first & 15) + (rounds - 1) * step + 0x20).next_multiple_of(16))?;
+    let (shares, to) = (Area::new(s.preferred(80), 0x200)?, Area::new(s.preferred(84), rounds * 0x20)?);
+    if !to.apart(from) || !to.apart(shares) {
+        return None;
+    }
+    let done = rounds - 1;
+    // SAFETY: `find` has looked for the processor's features, and all areas are inside the local store.
+    unsafe { mix_rounds(ls.pointer(), [first, step, shares.start, to.start], done) };
+    Area { len: done * 0x20, ..to }.mark(ls);
+    add(s, 14, done);
+    add(s, 84, done * 0x20);
+    s.r[83] = sum_by_word(s.r[83], bytes_to_words(s.r[7]).map(|w| w.wrapping_mul(done)));
+    Some(done)
+}
+#[target_feature(enable = "avx2,fma")]
+unsafe fn mix_rounds(ls: *mut u8, [from, step, shares, to]: [u32; 4], rounds: u32) {
+    let swap = _mm256_broadcastsi128_si256(_mm_set_epi8(12, 13, 14, 15, 8, 9, 10, 11, 4, 5, 6, 7, 0, 1, 2, 3));
+    // What each channel gives to all eight. In memory it is what each one gets, 0x40 bytes apart.
+    let mut gives = [[0; 8]; 8];
+    for (n, give) in gives.iter_mut().enumerate() {
+        for (k, g) in give.iter_mut().enumerate() {
+            // SAFETY: the caller's area has room for eight times 0x40 bytes.
+            *g = u32::from_be_bytes(unsafe { ls.add(shares as usize + k * 0x40 + n * 4).cast::<[u8; 4]>().read() });
+        }
+    }
+    // SAFETY: each has 32 bytes.
+    let gives =
+        each!(n in [0, 1, 2, 3, 4, 5, 6, 7] => numbers(unsafe { _mm256_loadu_si256(gives[n].as_ptr().cast()) }));
+    for n in 0..rounds as usize {
+        // SAFETY: the caller's areas have room for this many times eight words.
+        unsafe {
+            let v = _mm256_loadu_si256(ls.add(from as usize + n * step as usize).cast());
+            let mut samples = [0f32; 8];
+            _mm256_storeu_ps(samples.as_mut_ptr(), numbers(_mm256_shuffle_epi8(v, swap)));
+            let mut sum = _mm256_setzero_ps();
+            // In the order of the program, as each step cuts off what does not fit.
+            for k in 0..8 {
+                sum = _mm256_fmadd_ps(_mm256_set1_ps(samples[k]), gives[k], sum);
+            }
+            let to = ls.add(to as usize + n * 0x20).cast();
+            let before = numbers(_mm256_shuffle_epi8(_mm256_loadu_si256(to), swap));
+            _mm256_storeu_si256(to, _mm256_shuffle_epi8(result(_mm256_add_ps(before, sum)), swap));
         }
     }
 }
