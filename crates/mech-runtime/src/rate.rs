@@ -46,8 +46,8 @@ fn changes(blanks: u32, processors: usize) -> Vec<Change> {
         Change {
             what: "a longer queue for drawing jobs",
             code: &[0x80b8_0030, 0x88d8_0034, 0x80f8_0038, 0x8118_003c, 0x8138_0040, 0x8158_0044, 0x807f_0a90],
-            // `lwz r8, 0x3c(r24)`, between the loads of the other arguments, becomes `lis r8, 4`: 256 KB for 491 jobs.
-            new: vec![(3, 0x3d00_0004)],
+            // `lwz r8, 0x3c(r24)`, between the loads of the other arguments, becomes `lis r8, 16`: 1 MB.
+            new: vec![(3, 0x3d00_0010)],
         },
         Change {
             what: "a picture for every vertical blank",

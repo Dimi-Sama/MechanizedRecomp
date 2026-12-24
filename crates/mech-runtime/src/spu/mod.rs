@@ -4,7 +4,7 @@ mod unit;
 
 use crate::lv2::{self, EBUSY, EINVAL, ESRCH, ESTAT, EventQueue, R};
 use crate::{mem, stop};
-use mech_spu::interp::{LS_ROOM, LS_SIZE, LocalStore};
+use mech_spu::interp::{LS_SIZE, LocalStore};
 use std::collections::VecDeque;
 use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -53,13 +53,13 @@ pub struct Spu {
     /// About where its program is.
     pub pc: AtomicU32,
 }
-// SAFETY: `memory` is a leaked allocation of `LS_SIZE` bytes; the races on it are the guest's.
+// SAFETY: `memory` is a leaked local store with its marks; the races on it are the guest's.
 unsafe impl Send for Spu {}
 unsafe impl Sync for Spu {}
 
 impl Spu {
     fn store(&self) -> LocalStore {
-        // SAFETY: allocated for 128-byte alignment and never freed.
+        // SAFETY: made by `mech_codegen::spu::store` and never freed.
         unsafe { LocalStore::new(self.memory) }
     }
     /// Wakes the thread if it waits for something that this caller just changed.
@@ -123,11 +123,9 @@ fn find(id: u32) -> Result<Arc<Spu>, u32> {
 }
 
 fn new_store() -> *mut u8 {
-    let layout = std::alloc::Layout::from_size_align(LS_ROOM as usize, 4096).unwrap();
-    // SAFETY: the layout has a size. The memory is never freed: threads of the guest may keep addresses into it.
-    let p = unsafe { std::alloc::alloc_zeroed(layout) };
-    assert!(!p.is_null(), "no memory for an SPU");
-    p
+    let m = mech_codegen::spu::store().unwrap_or_else(|e| stop(&format!("{e:#}")));
+    // Never freed: threads of the guest may keep addresses into it.
+    std::mem::ManuallyDrop::new(m).middle()
 }
 
 fn initialize(a: [u32; 8]) -> R {

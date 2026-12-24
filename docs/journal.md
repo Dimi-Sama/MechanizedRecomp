@@ -133,3 +133,44 @@ before, 22 to 24 ms with `MECH_RATE=60`, that is about 43 pictures a second. Tur
 other mission, fights with many machines, and playing by hand. The sound was only checked for gaps, not listened to.
 
 **Reproduce.** `set MECH_RATE=60`, then `play.cmd`.
+
+## 2026-12-24, later: better code for the SPUs
+
+**Did.**
+- Registers of a region stay at their place in memory and are loaded where they are used. Loads move down to their first use, and
+  registers that nothing reads any more are not written back.
+- Singles round towards zero, as on the console. They were rounded to the nearest until now. With that a result can no longer be an
+  infinity, so nothing has to look for one after each calculation. Doubles, which round to the nearest, go to the interpreter.
+- Operands are taken for ordinary numbers, and one look before the first store tells whether all were. If not, the interpreter
+  does that block again. After eight times the block is made the careful way.
+- Shuffle masks stay known when they are made from other masks, and across function calls. The code looks whether they still hold.
+- A local store is mapped three times in a row, so nearby addresses need to be cut to its size only once.
+- The queue for drawing jobs has 1 MB with `MECH_RATE`, not 256 KB.
+
+**Found.**
+- `f32::powi` calls a function of the Windows runtime that is not exact when the host rounds towards zero: 252 of 254 powers of
+  two were off by one place. Cranelift's conversion to unsigned words relies on rounding to the nearest as well. The replay had missed
+  the first one, because it compiled before it changed the rounding. It now does so after.
+- Two of the kept states went wrong while masks were carried across calls: a block that is also reached by a jump was treated as if
+  only functions returned to it.
+- The vertex code was already running about three SPU instructions per tick of the time stamp counter. Checking operands less often
+  gave a few percent there, not the large gain that counting instructions had suggested.
+- Some blocks really do meet singles that are no numbers to the host (0d00c, 3970c). They gain nothing from the guess.
+
+**Compared.** 3,168 kept states: no differences to the interpreter, in the registers that anything still reads and in memory.
+A run of 60 s with `MECH_SPU_CHECK=1` (1,311 pictures, start screens and menus, not the mission) met no difference either. Blocks
+that go back because of a number are not compared in that mode. The pictures of both views look the same as before.
+
+**Measured** (same computer and views as above, no compiler running, one run each of 8 and 4 seconds):
+
+| Version | Start of the mission | Turned away |
+|---|---|---|
+| before (`6da0992`), two runs | 27.5 and 26.3 ms | 12.4 and 11.9 ms |
+| new code, queue of 256 KB (with the inexact powers of two) | 24.4 ms | 11.2 ms |
+| the same, queue of 1 MB | 20.9 ms | 9.9 ms |
+| final version | 19.5 ms | 9.2 ms |
+
+The run before this entry had given 22 to 24 ms for the first line. The computer is used for other things, so only numbers from
+the same day compare. In the replay, regions of the vertex SPUs take 23 % less time and those of the command SPU 35 % less.
+
+**Not tried.** A Steam Deck, other missions, and listening to the sound.

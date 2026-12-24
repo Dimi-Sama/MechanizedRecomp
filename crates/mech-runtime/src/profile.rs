@@ -20,6 +20,8 @@ mod sampler {
         spu: Option<Arc<Spu>>,
         /// For an SPU, how often it was near each address, whoever's code it was in.
         places: HashMap<u32, u32>,
+        /// For an SPU, how often each instruction was looked at, with the region it was in.
+        lines: HashMap<(u32, u32), u32>,
         seen: HashMap<Place, u32>,
         /// The latest looks, by their number.
         latest: VecDeque<(u64, Place)>,
@@ -58,6 +60,7 @@ mod sampler {
                     guest,
                     spu,
                     places: HashMap::new(),
+                    lines: HashMap::new(),
                     seen: HashMap::new(),
                     latest: VecDeque::new(),
                 });
@@ -212,7 +215,8 @@ mod sampler {
 
     fn write(file: &str, looks: &VecDeque<(u64, u64, u64)>) {
         let mut out = format!("at {:.1?}\n", crate::thread::since_boot());
-        let mut addresses = String::new();
+        let (mut addresses, mut instructions) = (String::new(), String::new());
+        let mut guest: HashMap<usize, Option<(u32, u32)>> = HashMap::new();
         let mut known: HashMap<usize, (String, bool)> = HashMap::new();
         // New pictures, then the threads that do something.
         let mut last = looks.front().map_or(0, |l| l.2);
@@ -239,6 +243,11 @@ mod sampler {
             let (mut all, mut generated) = (0, 0);
             let mut sums: HashMap<String, u32> = HashMap::new();
             for ((at, call), n) in std::mem::take(&mut w.seen) {
+                if w.spu.is_some()
+                    && let Some(place) = *guest.entry(at).or_insert_with(|| crate::spu::LIBRARY.line(at))
+                {
+                    *w.lines.entry(place).or_default() += n;
+                }
                 let (name, made) = known.entry(at).or_insert_with(|| describe(at)).clone();
                 all += n;
                 generated += if made { n } else { 0 };
@@ -266,9 +275,16 @@ mod sampler {
             if !text.is_empty() {
                 let _ = writeln!(out, "{} is in or was called from: {}", w.name, text.join(", "));
             }
+            let mut lines: Vec<_> = std::mem::take(&mut w.lines).into_iter().collect();
+            lines.sort();
+            for ((region, pc), n) in lines {
+                let _ = writeln!(instructions, "{} {region:05x} {pc:05x} {n}", w.name);
+            }
         }
         use std::io::Write as _;
         let _ = std::fs::write(format!("{file}.places"), addresses);
+        // How often each SPU instruction was looked at: thread, start of its region, its address, looks.
+        let _ = std::fs::write(format!("{file}.instructions"), instructions);
         let to = std::fs::OpenOptions::new().append(true).create(true).open(file);
         if let Ok(mut f) = to {
             let _ = f.write_all(out.as_bytes());

@@ -18,16 +18,29 @@ const LS_MASK: u32 = LS_SIZE - 1;
 
 /// Parameters of the copy commands, and the tag mask.
 pub const SLOTS: [u32; 6] = [16, 17, 18, 19, 20, 22];
+/// Channels 16 to 22, and after them what the answers of three other channels are made of.
+pub type Slots = [u32; 11];
+/// In [`Slots`]: tags of copy commands that are not finished.
+pub const OPEN: usize = 7;
+/// In [`Slots`]: the finished ones among the tags that were asked for (channel 24).
+pub const TAGS: usize = 8;
+/// In [`Slots`]: 1 while that answer waits to be read.
+pub const ASKED: usize = 9;
+/// In [`Slots`]: one more than the answer of the last atomic command (channel 27), and 0 without one.
+pub const ATOMIC: usize = 10;
 
 /// What is outside the instruction set.
 pub trait Environment {
+    /// Whether the entries of [`Slots`] after the first seven are kept as described there. Compiled code then handles
+    /// channels 23, 24 and 27 itself.
+    const ANSWERS: bool = false;
     /// May block. `None` ends the program.
     fn read_channel(&mut self, spu: &mut Registers, ls: &mut LocalStore, channel: u32) -> Option<u32>;
     fn write_channel(&mut self, spu: &mut Registers, ls: &mut LocalStore, channel: u32, value: u32) -> Option<()>;
     fn channel_count(&mut self, spu: &mut Registers, ls: &mut LocalStore, channel: u32) -> u32;
     /// Where channels 16 to 22 are kept, if writing to one of [`SLOTS`] does no more than keep the value. Compiled code
     /// then stores there itself. 16 is the local address of a copy command, and 19 its size.
-    fn slots(&mut self) -> Option<&mut [u32; 7]> {
+    fn slots(&mut self) -> Option<&mut Slots> {
         None
     }
     /// A `stop` with its code. `None` ends the program.
@@ -63,13 +76,16 @@ impl Registers {
 pub struct LocalStore(*mut u8);
 /// Bytes that share a mark of [`LocalStore::mark`].
 pub const NOTED: u32 = 512;
+/// Where the marks start. Between them and the local store there may be a second view of the same memory.
+pub const MARKS: u32 = 2 * LS_SIZE;
 /// Size of a local store with its marks.
-pub const LS_ROOM: u32 = LS_SIZE + LS_SIZE / NOTED;
+pub const LS_ROOM: u32 = MARKS + LS_SIZE / NOTED;
 // SAFETY: a pointer to memory that lives as long as the owner promised in `new`; races on it are the guest's.
 unsafe impl Send for LocalStore {}
 impl LocalStore {
     /// # Safety
     /// `at` must be 128-byte aligned and valid for reads and writes of [`LS_ROOM`] bytes while this value exists.
+    /// Compiled code moreover needs the same memory in the [`LS_SIZE`] bytes before and after the local store.
     pub unsafe fn new(at: *mut u8) -> LocalStore {
         LocalStore(at)
     }
@@ -101,7 +117,7 @@ impl LocalStore {
     pub fn mark(&self, part: u32) -> &AtomicU8 {
         assert!(part < LS_SIZE / NOTED);
         // SAFETY: the marks lie behind the local store, inside the room promised in `new`.
-        unsafe { AtomicU8::from_ptr(self.0.add((LS_SIZE + part) as usize)) }
+        unsafe { AtomicU8::from_ptr(self.0.add((MARKS + part) as usize)) }
     }
     /// Eight marks at once, from part `8 * n` on, the first in the lowest byte.
     #[inline]
@@ -109,7 +125,7 @@ impl LocalStore {
         assert!(n < LS_SIZE / NOTED / 8);
         // SAFETY: as above; the local store is aligned to 128 bytes. The processor loads aligned doublewords at once.
         u64::from_le(
-            unsafe { AtomicU64::from_ptr(self.0.add((LS_SIZE + n * 8) as usize).cast()) }.load(Ordering::Acquire),
+            unsafe { AtomicU64::from_ptr(self.0.add((MARKS + n * 8) as usize).cast()) }.load(Ordering::Acquire),
         )
     }
     /// Has to follow every write through [`bytes`](Self::bytes).
@@ -163,9 +179,43 @@ fn b2(a: u128, b: u128, f: impl Fn(u8, u8) -> u8) -> u128 {
     let (a, b) = (a.to_be_bytes(), b.to_be_bytes());
     u128::from_be_bytes(std::array::from_fn(|i| f(a[i], b[i])))
 }
+/// How the host counts with singles and doubles, until this value goes.
+///
+/// The SPU cuts off what does not fit into a single and takes denormals for zero. Doubles round to the nearest. The host
+/// has one setting for both, so it stands for singles and changes for each instruction with doubles.
+pub struct Counting(u32);
+impl Counting {
+    /// Towards zero.
+    pub const SINGLES: u32 = 0xffc0;
+    pub const DOUBLES: u32 = 0x9fc0;
+    #[inline]
+    pub fn new(mode: u32) -> Counting {
+        let mut old = 0u32;
+        // SAFETY: reads and writes the SSE control register through valid addresses; all exceptions stay masked.
+        unsafe {
+            std::arch::asm!("stmxcsr [{o}]", "ldmxcsr [{n}]", o = in(reg) &mut old, n = in(reg) &mode, options(nostack));
+        }
+        Counting(old)
+    }
+}
+impl Drop for Counting {
+    #[inline]
+    fn drop(&mut self) {
+        // SAFETY: a value that `stmxcsr` gave.
+        unsafe { std::arch::asm!("ldmxcsr [{o}]", o = in(reg) &self.0, options(nostack)) }
+    }
+}
+/// Runs a calculation with doubles. The black boxes keep the compiler from moving it out of the changed setting.
+fn doubles<A, R>(a: A, f: impl Fn(A) -> R) -> R {
+    use std::hint::black_box;
+    let mode = Counting::new(Counting::DOUBLES);
+    let r = black_box(f(black_box(a)));
+    drop(mode);
+    r
+}
 fn d3(a: u128, b: u128, c: u128, f: impl Fn(f64, f64, f64) -> f64) -> u128 {
     let get = |v: u128, i: u32| f64::from_bits((v >> (64 - 64 * i)) as u64);
-    let r = [0, 1].map(|i| f(get(a, i), get(b, i), get(c, i)).to_bits() as u128);
+    let r = [0, 1].map(|i| doubles((get(a, i), get(b, i), get(c, i)), |(a, b, c)| f(a, b, c)).to_bits() as u128);
     r[0] << 64 | r[1]
 }
 fn mask32(c: bool) -> u32 {
@@ -227,6 +277,7 @@ pub fn shuffle(a: u128, b: u128, c: u128) -> u128 {
 
 /// Runs until the program ends or `limit` instructions have run. Returns whether it can go on.
 pub fn run(s: &mut Registers, ls: &mut LocalStore, env: &mut impl Environment, limit: u64) -> bool {
+    let _mode = Counting::new(Counting::SINGLES);
     for _ in 0..limit {
         if step(s, ls, env).is_none() {
             return false;
@@ -235,7 +286,7 @@ pub fn run(s: &mut Registers, ls: &mut LocalStore, env: &mut impl Environment, l
     true
 }
 
-/// Runs the instruction at `pc`. `None` ends the program.
+/// Runs the instruction at `pc`. `None` ends the program. The host has to count as [`Counting::SINGLES`] says.
 #[inline]
 pub fn step(s: &mut Registers, ls: &mut LocalStore, env: &mut impl Environment) -> Option<()> {
     use Op::*;
@@ -524,7 +575,7 @@ pub fn step(s: &mut Registers, ls: &mut LocalStore, env: &mut impl Environment) 
             v(0) << 64 | v(1)
         }),
         Frds => set!({
-            let v = |n: u32| bits(f64::from_bits((a >> (64 - 64 * n)) as u64) as f32) as u128;
+            let v = |n: u32| bits(doubles(f64::from_bits((a >> (64 - 64 * n)) as u64), |v| v as f32)) as u128;
             v(0) << 96 | v(1) << 32
         }),
 
@@ -604,6 +655,7 @@ mod tests {
         let four = crate::TABLE.iter().find(|t| t.0 == op).unwrap().2 == 4;
         let regs = if four { 4 << 21 | 2 << 14 | 1 << 7 | 3 } else { 1 << 7 | 4 };
         ls.bytes(0, 4).copy_from_slice(&(code(op) | regs | extra).to_be_bytes());
+        let _mode = Counting::new(Counting::SINGLES);
         step(&mut s, &mut ls, &mut Nothing).unwrap();
         assert_eq!(s.pc, 4);
         s.r[4]
@@ -676,5 +728,21 @@ mod tests {
         assert_eq!(one(Op::Fcgt, B, from_words([0x7fff_ffff; 4]), all(f32::MAX), 0), u128::MAX);
         assert_eq!(one(Op::Fceq, B, from_words([1; 4]), all(0.0), 0), u128::MAX);
         assert_eq!(one(Op::Fesd, 0, all(1.5), 0, 0), (1.5f64.to_bits() as u128) << 64 | 1.5f64.to_bits() as u128);
+    }
+
+    /// Singles are cut off, doubles go to the nearest.
+    #[test]
+    fn rounds_as_the_spu_does() {
+        let word = |v: u32| from_words([v; 4]);
+        // One, and three quarters of its last place.
+        let (whole, more) = (word(0x3f80_0000), word(0x33c0_0000));
+        assert_eq!(one(Op::Fa, B, whole, more, 0), word(0x3f80_0000));
+        assert_eq!(one(Op::Fs, B, word(0xbf80_0000), more, 0), word(0xbf80_0000));
+        // What is too large becomes the largest number, never an infinity.
+        assert_eq!(one(Op::Fm, B, word(0x7f00_0000), word(0x7f00_0000), 0), word(0x7f7f_ffff));
+        let double = |v: f64| (v.to_bits() as u128) << 64 | v.to_bits() as u128;
+        let sum = 1.0 + 1.5 * (f64::EPSILON / 2.0);
+        assert!(sum > 1.0);
+        assert_eq!(one(Op::Dfa, B, double(1.0), double(1.5 * (f64::EPSILON / 2.0)), 0), double(sum));
     }
 }

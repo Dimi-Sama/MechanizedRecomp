@@ -66,8 +66,14 @@ pub struct Measured {
     pub instructions: usize,
     /// Of the fastest round, in ticks of the time stamp counter.
     pub ticks: u64,
+    /// The host's instructions.
+    pub code: Vec<u8>,
     /// Where the results differ from the interpreter's.
     pub wrong: Option<String>,
+    /// How often the region went back because a single was no number to the host. These rounds do not count.
+    pub back: u32,
+    /// Where the region left.
+    pub end: u32,
 }
 
 impl Sample {
@@ -86,22 +92,41 @@ impl Sample {
     }
 
     /// Runs the region this state is about to enter, up to the first channel that would do something.
+    /// How often each instruction runs until the program is at `end` or meets a channel.
+    pub fn path(&self, end: u32) -> Result<std::collections::BTreeMap<u32, u64>> {
+        let room = store()?;
+        // SAFETY: made for this, and `room` outlives it.
+        let mut ls = unsafe { LocalStore::new(room.middle()) };
+        ls.all().copy_from_slice(&self.memory);
+        let (mut s, mut counts) = (self.state.clone(), std::collections::BTreeMap::new());
+        let _mode = Counting::new(Counting::SINGLES);
+        for n in 0..50_000_000 {
+            if n > 0 && s.pc == end {
+                break;
+            }
+            *counts.entry(s.pc & LS_MASK).or_default() += 1;
+            if interp::step(&mut s, &mut ls, &mut Nothing).is_none() {
+                break;
+            }
+        }
+        Ok(counts)
+    }
     pub fn measure(&self, l: &Library, rounds: u32, check: bool) -> Result<Measured> {
-        let mut room = [vec![0u128; LS_ROOM as usize / 16 + 8], vec![0u128; LS_ROOM as usize / 16 + 8]];
-        let [mut ls, mut other] = room.each_mut().map(|r| {
-            let at = r.as_mut_ptr().cast::<u8>();
-            // SAFETY: there is room for a local store after moving to the next multiple of 128, and `room` outlives it.
-            unsafe { LocalStore::new(at.add(at.align_offset(128))) }
-        });
+        let room = [store()?, store()?];
+        // SAFETY: made for this, and `room` outlives them.
+        let [mut ls, mut other] = room.each_ref().map(|r| unsafe { LocalStore::new(r.middle()) });
         ls.all().copy_from_slice(&self.memory);
         let pc = self.state.pc & LS_MASK & !3;
-        let region = l.get(pc, &self.state, &ls, &Calls::new::<Nothing>())?;
+        // Regions are made in this mode too when a program runs.
+        let mode = Counting::new(Counting::SINGLES);
+        let mut region = l.get(pc, &self.state, &ls, &Calls::new::<Nothing>())?;
         let ending = AtomicBool::new(false);
         let mut best = u64::MAX;
+        let mut back = 0;
         let mut s = self.state.clone();
-        let mut slots = [0, 0, 0, LS_MASK, 0, 0, 0];
-        let old = set_float_mode();
-        for _ in 0..rounds {
+        let mut slots = [0, 0, 0, LS_MASK, 0, 0, 0, 0, 0, 0, 0];
+        let mut round = 0;
+        while round < rounds {
             ls.all().copy_from_slice(&self.memory);
             s.clone_from(&self.state);
             let store = ls.pointer();
@@ -116,14 +141,31 @@ impl Sample {
                 std::arch::x86_64::_mm_lfence();
                 (r, std::arch::x86_64::_rdtsc() - start)
             };
-            s.pc = r & !3;
+            s.pc = r & LS_MASK & !3;
+            if r & !(LS_MASK & !3) == NO_NUMBER {
+                // As often as it takes until the library stops counting on numbers there, as it would in the game.
+                back += 1;
+                best = u64::MAX;
+                if l.no_number(s.pc) {
+                    region.no_numbers.store(true, Ordering::Relaxed);
+                }
+                ls.all().copy_from_slice(&self.memory);
+                region = l.get(pc, &self.state, &ls, &Calls::new::<Nothing>())?;
+                continue;
+            }
+            round += 1;
             best = best.min(time);
         }
         other.all().copy_from_slice(&self.memory);
-        let mut differs = |b: &mut Registers| compare(b, &mut other, &s, &mut ls).err().map(|e| e.to_string());
+        // In the middle of a region some registers are only right if something reads them.
+        let shape = Shape::new(pc, &other, false);
+        let needed = shape.live_at(s.pc, &shape.live());
+        let mut differs = |b: &mut Registers| compare(b, &mut other, &s, &mut ls, needed).err().map(|e| e.to_string());
         let wrong = if check { differs(&mut self.state.clone()) } else { None };
-        restore_float_mode(old);
+        drop(mode);
         let instructions = region.source.iter().map(|s| s.1.len() / 4).sum();
-        Ok(Measured { pc, instructions, ticks: best, wrong })
+        // SAFETY: the region owns this memory, which nothing writes any more.
+        let code = unsafe { std::slice::from_raw_parts(region.memory.as_ptr::<u8>(), region.memory.len()) }.to_vec();
+        Ok(Measured { pc, instructions, ticks: best, code, wrong, back, end: s.pc })
     }
 }

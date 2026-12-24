@@ -1106,6 +1106,7 @@ dependencies = [
  "mech-analysis",
  "mech-cache",
  "mech-elf",
+ "mech-memory",
  "mech-ppu",
  "mech-spu",
  "rayon",

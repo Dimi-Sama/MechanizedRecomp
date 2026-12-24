@@ -3,6 +3,9 @@
 //! Only committed ranges use memory. An access outside them faults on the host, so a wild guest pointer is caught
 //! where it happens, and generated code needs no bounds checks: a 32-bit guest address cannot leave the reservation.
 
+mod mirror;
+pub use mirror::Mirror;
+
 use anyhow::{Result, ensure};
 
 pub const SIZE: usize = 1 << 32;

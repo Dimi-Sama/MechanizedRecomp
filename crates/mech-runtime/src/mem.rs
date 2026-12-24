@@ -70,14 +70,37 @@ pub fn bytes<'a>(addr: u32, len: u32) -> &'a mut [u8] {
 /// The console changes a line of 128 bytes at once. Here its first word changes last, so that a reader who waits for a
 /// word also finds what follows it in the line. `addr` and the length are multiples of 8.
 pub fn write_lines(addr: u32, data: &[u8]) {
-    let mut at = 0;
-    while at < data.len() {
-        let end = data.len().min(at + 128 - (addr as usize + at) % 128);
-        for n in (at..end).step_by(8).rev() {
-            let v = u64::from_ne_bytes(data[n..n + 8].try_into().unwrap());
-            atomic64(addr + n as u32).store(v, Ordering::Release);
+    assert!((addr as usize | data.len()) & 7 == 0 && addr as u64 + data.len() as u64 <= 1 << 32);
+    let mut n = 0;
+    while n < data.len() {
+        let end = data.len().min(n + 128 - (addr as usize + n) % 128);
+        for k in (n..end).step_by(8).rev() {
+            // SAFETY: `k` is a multiple of 8 below the length of both, which was checked above; the guest's side is
+            // aligned and inside the reservation.
+            unsafe {
+                let v = data.as_ptr().add(k).cast::<u64>().read_unaligned();
+                AtomicU64::from_ptr(base().add(addr as usize + k).cast()).store(v, Ordering::Release);
+            }
         }
-        at = end;
+        n = end;
+    }
+}
+
+/// Copies quadwords, and says whether that changed anything there.
+pub fn update(to: &mut [u8], from: &[u8]) -> bool {
+    use std::arch::x86_64::{__m128i, _mm_loadu_si128, _mm_movemask_epi8, _mm_or_si128, _mm_setzero_si128};
+    use std::arch::x86_64::{_mm_cmpeq_epi8, _mm_storeu_si128, _mm_xor_si128};
+    assert!(to.len() == from.len() && to.len().is_multiple_of(16));
+    // SAFETY: all addresses are multiples of 16 below the length of both; SSE2 is part of the architecture.
+    unsafe {
+        let mut differs = _mm_setzero_si128();
+        for n in (0..to.len()).step_by(16) {
+            let at = to.as_mut_ptr().add(n).cast::<__m128i>();
+            let v = _mm_loadu_si128(from.as_ptr().add(n).cast());
+            differs = _mm_or_si128(differs, _mm_xor_si128(v, _mm_loadu_si128(at)));
+            _mm_storeu_si128(at, v);
+        }
+        _mm_movemask_epi8(_mm_cmpeq_epi8(differs, _mm_setzero_si128())) != 0xffff
     }
 }
 
@@ -165,18 +188,29 @@ pub fn lock_line(addr: u32) -> LineLock {
 #[derive(Clone, Copy, PartialEq)]
 pub struct Line(pub [u8; 128]);
 
+impl Line {
+    pub fn doublewords(&self) -> [u64; 16] {
+        std::array::from_fn(|n| u64::from_ne_bytes(self.0[n * 8..n * 8 + 8].try_into().unwrap()))
+    }
+}
+/// The doublewords of a line, in the order of their addresses.
+pub fn line(addr: u32) -> &'static [AtomicU64; 16] {
+    // SAFETY: aligned to 128 bytes and inside the reservation, which is never released while the program runs.
+    unsafe { &*at(addr & !127).cast::<[AtomicU64; 16]>() }
+}
+
 /// Gets a line of 128 bytes as it was at one moment, as far as lines change under their locks.
 pub fn read_line(addr: u32, to: &mut Line) {
     use std::arch::x86_64::{__m128i, _mm_set_epi64x, _mm_store_si128};
-    let (at, addr) = (version(addr), addr & !127);
-    let mut n = 0;
+    let (at, line) = (version(addr), line(addr));
+    let mut tries = 0;
     loop {
         let before = at.load(Ordering::Acquire);
         if before & 1 == 0 {
             // Writers store doublewords and programs load quadwords. A processor waits long when a load covers several
             // stores that are still on their way, so the halves meet in a register.
             for n in 0..8 {
-                let [low, high] = [0, 8].map(|half| atomic64(addr + n as u32 * 16 + half).load(Ordering::Acquire));
+                let (low, high) = (line[2 * n].load(Ordering::Acquire), line[2 * n + 1].load(Ordering::Acquire));
                 // SAFETY: `n` is below 8 and the line is aligned to 16 bytes; SSE2 is part of the architecture.
                 unsafe {
                     let two = _mm_set_epi64x(high as i64, low as i64);
@@ -187,7 +221,7 @@ pub fn read_line(addr: u32, to: &mut Line) {
                 return;
             }
         }
-        pause(&mut n);
+        pause(&mut tries);
     }
 }
 

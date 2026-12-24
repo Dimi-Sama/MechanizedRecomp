@@ -7,11 +7,13 @@
 //!
 //! A register is held as the little-endian number that the big-endian register spells: its first word is lane 3.
 
+mod order;
 pub mod sample;
 
 use crate::program::target;
 use anyhow::{Context as _, Result, anyhow, bail};
 use cranelift_codegen::control::ControlPlane;
+use cranelift_codegen::cursor::{Cursor, FuncCursor};
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
 use cranelift_codegen::ir::types::*;
 use cranelift_codegen::ir::{
@@ -20,10 +22,11 @@ use cranelift_codegen::ir::{
 };
 use cranelift_codegen::isa::OwnedTargetIsa;
 use cranelift_codegen::{Context, ir};
-use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext, Variable};
+use cranelift_frontend::{FunctionBuilder, FunctionBuilderContext};
 use mech_cache::{Log, Words};
 use mech_spu::field::*;
-use mech_spu::interp::{self, Environment, LS_ROOM, LS_SIZE, LocalStore, NOTED, Registers, SLOTS};
+use mech_spu::interp::{self, Counting, Environment, LS_ROOM, LS_SIZE, LocalStore, MARKS, NOTED, Registers, SLOTS};
+use mech_spu::interp::{ASKED, ATOMIC, OPEN, TAGS};
 use mech_spu::{Op, operation};
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::ffi::c_void;
@@ -42,22 +45,33 @@ const INTERPRET: u32 = 1;
 const ENDED: u32 = 2;
 /// A constant in memory is not what it was when the region was compiled; go on in the interpreter.
 const SURPRISE: u32 = 3;
-/// Regions that were surprised this often are made again without trusting memory.
+/// Singles were not all numbers to the host, as the region had assumed. Nothing has happened yet since the address it
+/// returns, and the interpreter does it.
+const NO_NUMBER: u32 = 1 << 31 | SURPRISE;
+/// Regions that were surprised this often are made again without trusting memory, or without trusting numbers.
 const SURPRISES: u32 = 8;
 /// So many versions of a region may assume whatever the registers held when they were made. Later ones only assume
 /// what they have in common with those.
 const VERSIONS: usize = 2;
 
+/// Memory for a local store and its marks, as compiled code needs it.
+pub fn store() -> Result<mech_memory::Mirror> {
+    mech_memory::Mirror::new(LS_SIZE as usize, 1 << 16)
+}
+
 /// Marked parts of a local store.
 const PARTS: usize = (LS_SIZE / NOTED) as usize;
 
-type Entry = unsafe extern "C" fn(*mut Registers, *mut u8, *mut c_void, *const AtomicBool) -> u32;
+/// This convention keeps no vector registers for the caller, so `run_regions` saves them once instead of every region.
+type Entry = unsafe extern "sysv64" fn(*mut Registers, *mut u8, *mut c_void, *const AtomicBool) -> u32;
 
 /// Host functions for channel instructions.
 struct Calls {
     read: usize,
     write: usize,
     count: usize,
+    /// See [`Environment::ANSWERS`].
+    answers: bool,
 }
 impl Calls {
     fn new<E: Environment>() -> Calls {
@@ -65,6 +79,7 @@ impl Calls {
             read: read::<E> as *const () as usize,
             write: write::<E> as *const () as usize,
             count: count::<E> as *const () as usize,
+            answers: E::ANSWERS,
         }
     }
 }
@@ -86,6 +101,10 @@ pub struct Region {
     constants: Vec<(u32, u128)>,
     /// How often they did not.
     surprises: AtomicU32,
+    /// Whether singles were too often not what they took them for.
+    no_numbers: AtomicBool,
+    /// Where the host's instructions for each guest instruction start.
+    lines: Vec<(u32, u32)>,
 }
 // SAFETY: the memory is written once before the region is shared, and only read and executed after that.
 unsafe impl Send for Region {}
@@ -97,7 +116,7 @@ impl Region {
         self.source.iter().all(|(at, b)| *ls.bytes(*at, b.len() as u32) == **b)
     }
     fn trusted(&self) -> bool {
-        self.surprises.load(Ordering::Relaxed) < SURPRISES
+        self.surprises.load(Ordering::Relaxed) < SURPRISES && !self.no_numbers.load(Ordering::Relaxed)
     }
     fn assumes(&self, s: &Registers) -> bool {
         self.assumed.iter().all(|(n, v)| s.r[*n] == *v)
@@ -157,10 +176,47 @@ impl Changes {
     }
 }
 
+/// A region that was entered lately, with all that is needed to see that nothing changed, in one cache line.
+#[derive(Clone)]
+#[repr(align(64))]
+struct Recent {
+    /// See `Region::marks`, padded with repetitions.
+    bits: [u64; 3],
+    eights: [u32; 3],
+    pc: u32,
+    seen: u32,
+    region: Option<Arc<Region>>,
+}
+impl Recent {
+    const NONE: Recent = Recent { bits: [0; 3], eights: [0; 3], pc: u32::MAX, seen: 0, region: None };
+    fn new(pc: u32, region: &Arc<Region>, seen: u32) -> Recent {
+        if region.marks.is_empty() || region.marks.len() > 3 {
+            return Recent::NONE;
+        }
+        let near: [(u32, u64); 3] = std::array::from_fn(|n| region.marks[n.min(region.marks.len() - 1)]);
+        Recent { bits: near.map(|n| n.1), eights: near.map(|n| n.0), pc, seen, region: Some(region.clone()) }
+    }
+    #[inline]
+    fn get(&self, pc: u32, s: &Registers, ls: &LocalStore, changes: &Changes) -> Option<&Arc<Region>> {
+        let same = |n: usize| {
+            let at = self.eights[n];
+            (ls.marks(at) & self.bits[n] == 0) & (changes.eight[at as usize] <= self.seen)
+        };
+        if self.pc != pc || !(same(0) & same(1) & same(2)) {
+            return None;
+        }
+        self.region.as_ref().filter(|r| r.assumes(s) && r.trusted())
+    }
+}
+
 /// What a new version of a region may take for granted.
 struct Trust {
     /// Constants in memory.
     memory: bool,
+    /// That singles are numbers to the host too.
+    numbers: bool,
+    /// Except in calculations that start at these addresses.
+    not_here: BTreeSet<u32>,
     /// What the versions so far assume.
     versions: Vec<Vec<(usize, u128)>>,
 }
@@ -177,6 +233,8 @@ pub struct Library {
     pub check: bool,
     /// Makes regions that take nothing for granted, to compare with.
     pub plain: bool,
+    /// How often calculations that start at an address met singles that are no numbers to the host.
+    no_numbers: Mutex<BTreeMap<u32, u32>>,
     regions: RwLock<HashMap<u32, Vec<Arc<Region>>>>,
     /// Compilers that nobody uses at the moment.
     compilers: Mutex<Vec<Compiler>>,
@@ -185,6 +243,36 @@ pub struct Library {
     pub compiled: AtomicU64,
     pub nanoseconds: AtomicU64,
 }
+/// Constants of all regions.
+struct Constants {
+    memory: &'static [std::cell::UnsafeCell<u128>],
+    places: HashMap<u128, usize>,
+}
+// SAFETY: the memory is only written by whoever holds the lock around this, in places that nobody was told about yet.
+unsafe impl Send for Constants {}
+/// Where a constant lies, as a base that is the same for all and an offset. `None` if there is no more room.
+fn constant_place(v: u128) -> Option<(usize, i32)> {
+    const ROOM: usize = 1 << 16;
+    static ALL: OnceLock<Mutex<Constants>> = OnceLock::new();
+    let new = || {
+        let memory = Box::leak((0..ROOM).map(|_| std::cell::UnsafeCell::new(0)).collect());
+        Mutex::new(Constants { memory, places: HashMap::new() })
+    };
+    let mut all = ALL.get_or_init(new).lock().unwrap();
+    let next = all.places.len();
+    let n = match all.places.get(&v) {
+        Some(n) => *n,
+        None => {
+            let cell = all.memory.get(next)?;
+            // SAFETY: `next` was not given out before, and the lock is held.
+            unsafe { *cell.get() = v };
+            all.places.insert(v, next);
+            next
+        }
+    };
+    Some((all.memory.as_ptr() as usize, n as i32 * 16))
+}
+
 struct Compiler {
     isa: OwnedTargetIsa,
     ctx: Context,
@@ -202,14 +290,33 @@ impl Library {
         let (pc, r) = each.find(|(_, r)| r.memory.as_range().contains(&host))?;
         Some((pc, r.source.clone()))
     }
+    /// The start of the region with this host address, and the guest instruction there.
+    pub fn line(&self, host: usize) -> Option<(u32, u32)> {
+        let all = self.regions.read().unwrap();
+        let mut each = all.iter().flat_map(|(pc, list)| list.iter().map(move |r| (*pc, r)));
+        let (start, r) = each.find(|(_, r)| r.memory.as_range().contains(&host))?;
+        let at = (host - r.memory.as_ptr::<u8>() as usize) as u32;
+        r.lines[..r.lines.partition_point(|l| l.0 <= at)].last().map(|l| (start, l.1))
+    }
+    /// Remembers that a calculation starting here met a single that is no number to the host. True if regions should not
+    /// count on numbers there any more.
+    fn no_number(&self, pc: u32) -> bool {
+        let mut all = self.no_numbers.lock().unwrap();
+        let n = all.entry(pc).or_insert(0);
+        *n += 1;
+        *n >= SURPRISES
+    }
+    fn not_here(&self) -> BTreeSet<u32> {
+        self.no_numbers.lock().unwrap().iter().filter(|n| *n.1 >= SURPRISES).map(|n| *n.0).collect()
+    }
     /// The version that assumes most, and what the next one may assume.
     fn find(&self, pc: u32, s: &Registers, ls: &LocalStore) -> (Option<Arc<Region>>, Trust) {
-        let mut trust = Trust { memory: true, versions: Vec::new() };
+        let mut trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions: Vec::new() };
         let all = self.regions.read().unwrap();
         let mut best: Option<&Arc<Region>> = None;
         for r in all.get(&pc).into_iter().flatten().filter(|r| r.matches(ls)) {
             if !r.trusted() {
-                trust.memory = false;
+                trust.memory &= r.surprises.load(Ordering::Relaxed) < SURPRISES;
                 continue;
             }
             trust.versions.push(r.assumed.clone());
@@ -226,7 +333,11 @@ impl Library {
             return Ok(r);
         }
         let start = std::time::Instant::now();
-        let trust = if self.plain { Trust { memory: false, versions: vec![Vec::new(); VERSIONS] } } else { trust };
+        let trust = if self.plain {
+            Trust { memory: false, numbers: false, not_here: BTreeSet::new(), versions: vec![Vec::new(); VERSIONS] }
+        } else {
+            trust
+        };
         let r = self.compile(pc, s, ls, calls, &trust)?;
         let (r, new) = self.keep(pc, r);
         if new {
@@ -277,6 +388,7 @@ impl Library {
         for _ in 0..threads {
             let work = work.clone();
             std::thread::Builder::new().name("prepare spu".into()).spawn(move || {
+                // Nothing is run here, so there is no need for the memory to come twice.
                 let mut memory = vec![0u128; LS_ROOM as usize / 16 + 8];
                 let at = memory.as_mut_ptr().cast::<u8>();
                 // SAFETY: there is room for a local store after moving to the next multiple of 128, and the memory
@@ -319,7 +431,9 @@ impl Library {
         }
         // Exactly the version that was used, so what this one assumes is what it may assume.
         let versions = vec![assumed.iter().map(|(n, v)| (*n as usize, *v)).collect(); VERSIONS];
-        let r = self.compile(pc, &s, ls, calls, &Trust { memory: true, versions }).ok();
+        let r = self
+            .compile(pc, &s, ls, calls, &Trust { memory: true, numbers: true, not_here: self.not_here(), versions })
+            .ok();
         for (at, len) in
             source.iter().map(|(a, b)| (*a, b.len() as u32)).chain(constants.iter().map(|c| (c.0 & !15, 16)))
         {
@@ -332,7 +446,7 @@ impl Library {
     }
 }
 /// Layout of the records of [`Library::remember`].
-const RECORDS: u32 = 0x5350_0002;
+const RECORDS: u32 = 0x5350_0003;
 
 /// What the host functions get.
 #[repr(C)]
@@ -401,20 +515,6 @@ extern "C" fn count<E: Environment>(m: *mut c_void, channel: u32, pc: u32) -> u3
     m.env.channel_count(s, m.ls, channel)
 }
 
-/// Denormals are zero, and results round to the nearest.
-fn set_float_mode() -> u32 {
-    let (mut old, new) = (0u32, 0x9fc0u32);
-    // SAFETY: reads and writes the SSE control register through valid addresses; all exceptions stay masked.
-    unsafe {
-        std::arch::asm!("stmxcsr [{o}]", "ldmxcsr [{n}]", o = in(reg) &mut old, n = in(reg) &new, options(nostack));
-    }
-    old
-}
-fn restore_float_mode(old: u32) {
-    // SAFETY: a value that `stmxcsr` gave.
-    unsafe { std::arch::asm!("ldmxcsr [{o}]", o = in(reg) &old, options(nostack, readonly)) }
-}
-
 /// Runs until the program ends or `ending` is set. `at` follows where it is, for reports.
 pub fn run<E: Environment>(
     l: &Library,
@@ -424,10 +524,8 @@ pub fn run<E: Environment>(
     ending: &AtomicBool,
     at: &AtomicU32,
 ) -> Result<()> {
-    let old = set_float_mode();
-    let r = run_regions(l, s, ls, env, ending, at);
-    restore_float_mode(old);
-    r
+    let _mode = Counting::new(Counting::SINGLES);
+    run_regions(l, s, ls, env, ending, at)
 }
 fn run_regions<E: Environment>(
     l: &Library,
@@ -440,21 +538,31 @@ fn run_regions<E: Environment>(
     let calls = Calls::new::<E>();
     // The region each address led to last, and when it was compared with memory.
     let mut recent: Vec<Option<(Arc<Region>, u32)>> = vec![None; LS_SIZE as usize / 4];
+    const LATEST: usize = 512;
+    let mut latest = vec![Recent::NONE; LATEST];
+    // A region that does not fit there.
+    let mut held: Option<Arc<Region>> = None;
     let mut changes = Changes { at: [0; PARTS], eight: [0; PARTS / 8], now: 0 };
     let mut copy = if l.check { vec![0u128; LS_ROOM as usize / 16 + 8] } else { Vec::new() };
     let copy = &mut copy[..];
     // An environment without slots knows no copy commands either: these stay empty and mean "the whole local store".
-    let mut unused = [0, 0, 0, LS_MASK, 0, 0, 0];
+    let mut unused = [0, 0, 0, LS_MASK, 0, 0, 0, 0, 0, 0, 0];
     let slots = env.slots().unwrap_or(&mut unused).as_mut_ptr();
     while !ending.load(Ordering::Relaxed) {
         let pc = s.pc & LS_MASK & !3;
         at.store(pc, Ordering::Relaxed);
-        let slot = &mut recent[pc as usize / 4];
-        if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
-            // Seen before all changes so far, so that the next time compares once more.
-            *slot = Some((l.get(pc, s, ls, &calls)?, 0));
+        let last = &mut latest[(pc >> 2 ^ pc >> 11) as usize % LATEST];
+        if last.get(pc, s, ls, &changes).is_none() {
+            let slot = &mut recent[pc as usize / 4];
+            if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
+                // Seen before all changes so far, so that the next time compares once more.
+                *slot = Some((l.get(pc, s, ls, &calls)?, 0));
+            }
+            let (r, seen) = slot.as_ref().unwrap();
+            *last = Recent::new(pc, r, *seen);
+            held = Some(r.clone());
         }
-        let region = &slot.as_ref().unwrap().0;
+        let region = last.region.as_ref().or(held.as_ref()).unwrap();
         sample::entered(region, s, ls);
         let store = ls.pointer();
         let mut before = l.check.then(|| {
@@ -471,10 +579,14 @@ fn run_regions<E: Environment>(
         let (ls, env) = (&mut *m.ls, &mut *m.env);
         // SAFETY: the pointer was made from `s` above, and the machine is not used again.
         let s = unsafe { &mut *m.s };
-        s.pc = r & !3;
-        if let Some((b, c)) = &mut before {
+        s.pc = r & LS_MASK & !3;
+        // Where a number was none, registers that nothing needs any more may be anything.
+        if let Some((b, c)) = before.as_mut().filter(|_| r & !(LS_MASK & !3) != NO_NUMBER) {
             let entry = b.pc;
-            if let Err(e) = compare(b, c, s, ls) {
+            // Where a region is left in the middle, only registers that something still reads have to be right.
+            let shape = Shape::new(entry & LS_MASK & !3, c, true);
+            let needed = shape.live_at(s.pc, &shape.live());
+            if let Err(e) = compare(b, c, s, ls, needed) {
                 let code: Vec<_> = region
                     .source
                     .iter()
@@ -490,6 +602,24 @@ fn run_regions<E: Environment>(
             }
         }
         let how = r & 3;
+        if r & !(LS_MASK & !3) == NO_NUMBER {
+            if l.no_number(s.pc) {
+                region.no_numbers.store(true, Ordering::Relaxed);
+            }
+            // To the end of the block, or the next region would meet the same number.
+            let mut goes_on = true;
+            for _ in 0..MOST {
+                let next = s.pc.wrapping_add(4) & LS_MASK;
+                goes_on = interp::step(s, ls, env).is_some();
+                if !goes_on || s.pc != next {
+                    break;
+                }
+            }
+            if goes_on {
+                continue;
+            }
+            break;
+        }
         if how == SURPRISE {
             region.surprises.fetch_add(1, Ordering::Relaxed);
         }
@@ -519,24 +649,43 @@ impl Environment for Nothing {
     fn fail(&mut self, _: &Registers, _: u32, _: &str) {}
 }
 
-/// Runs the interpreter from the state before a region until it is where the region left, and compares.
-fn compare(b: &mut Registers, c: &mut LocalStore, s: &Registers, ls: &mut LocalStore) -> Result<()> {
-    let mut wrong = "never got there".to_string();
+/// Runs the interpreter from the state before a region until it is where the region left, and compares memory and the
+/// registers that are `needed`.
+fn compare(b: &mut Registers, c: &mut LocalStore, s: &Registers, ls: &mut LocalStore, needed: u128) -> Result<()> {
+    // The time that came closest says most about what is wrong.
+    let (mut wrong, mut least) = ("never got there".to_string(), usize::MAX);
     for n in 0..50_000_000 {
         if b.pc == s.pc && (n > 0 || b.r == s.r) {
-            let differs = (0..128).filter(|r| b.r[*r] != s.r[*r]);
+            let differs = (0..128).filter(|r| needed >> r & 1 != 0 && b.r[*r] != s.r[*r]);
             let list: Vec<_> = differs.map(|r| format!("r{r} {:032x} is {:032x}", b.r[r], s.r[r])).collect();
             let place = c.all().iter().zip(ls.all().iter()).position(|(a, b)| a != b);
             if list.is_empty() && place.is_none() {
                 return Ok(());
             }
-            wrong = format!("after {n} instructions {}; memory differs from {place:x?}", list.join(", "));
+            if list.len() < least {
+                least = list.len();
+                wrong = format!("after {n} instructions {}; memory differs from {place:x?}", list.join(", "));
+            }
         }
         if interp::step(b, c, &mut Nothing).is_none() {
             break;
         }
     }
     Err(anyhow!("{wrong}"))
+}
+
+/// So many registers at most are handed on in a loop.
+const CARRIED: usize = 12;
+/// A loop, and what it does with registers.
+struct Loop {
+    start: u32,
+    body: BTreeSet<u32>,
+    written: u128,
+    /// Registers that it reads and never writes.
+    fixed: u128,
+    /// Registers that one round hands to the next. These stay in host registers where ways meet inside the loop; all
+    /// that is made from them would otherwise wait for memory in every round.
+    carried: Vec<usize>,
 }
 
 /// How control leaves an instruction.
@@ -574,9 +723,90 @@ fn flow(pc: u32, w: u32, pure: bool) -> Flow {
     }
 }
 
-/// Registers an instruction reads, as far as it matters for loading them.
-fn reads(w: u32) -> [usize; 3] {
-    [ra(w), rb(w), rt(w)]
+/// Registers an instruction may read.
+fn reads(w: u32) -> impl Iterator<Item = usize> {
+    use Op::*;
+    let op = operation(w);
+    // A target that is also a source.
+    let target = matches!(
+        op,
+        Some(
+            Selb | Shufb
+                | Mpya
+                | Fnms
+                | Fma
+                | Fms
+                | Dfma
+                | Dfms
+                | Dfnms
+                | Dfnma
+                | Addx
+                | Sfx
+                | Cgx
+                | Bgx
+                | Mpyhha
+                | Mpyhhau
+                | Iohl
+                | Stqd
+                | Stqx
+                | Stqa
+                | Stqr
+                | Wrch
+                | Mtspr
+                | Brz
+                | Brnz
+                | Brhz
+                | Brhnz
+                | Biz
+                | Binz
+                | Bihz
+                | Bihnz
+        )
+    );
+    // Forms with an immediate where others have registers.
+    let (a, b) = match op {
+        Some(Il | Ilh | Ilhu | Ila | Iohl | Lqa | Lqr | Stqa | Stqr | Fsmbi | Br | Bra | Brsl | Brasl) => {
+            (false, false)
+        }
+        Some(Brz | Brnz | Brhz | Brhnz | Hbr | Hbra | Hbrr | Nop | Lnop | Sync | Dsync) => (false, false),
+        Some(Stop | Stopd | Rdch | Wrch | Rchcnt) => (false, false),
+        Some(Ori | Orhi | Orbi | Sfi | Sfhi | Andi | Andhi | Andbi | Ai | Ahi | Stqd | Lqd | Xori | Xorhi | Xorbi) => {
+            (true, false)
+        }
+        Some(Cgti | Cgthi | Cgtbi | Hgti | Clgti | Clgthi | Clgtbi | Hlgti | Mpyi | Mpyui | Ceqi | Ceqhi | Ceqbi) => {
+            (true, false)
+        }
+        _ => (true, true),
+    };
+    [(a, ra(w)), (b, rb(w)), (target, rt(w))].into_iter().filter(|r| r.0).map(|r| r.1)
+}
+/// The power of two that a conversion to integers multiplies with. `None` if the host has no such number.
+fn to_integer(w: u32) -> Option<i32> {
+    Some(173 - i8(w) as i32).filter(|n| (-126..=127).contains(n))
+}
+/// Calculations with singles whose result is no number if an operand is none.
+fn is_arithmetic(w: u32) -> bool {
+    use Op::*;
+    matches!(operation(w), Some(Fa | Fs | Fm | Fma | Fms | Fnms))
+}
+/// A power of two with an exponent from -126 to 127. `powi` may call a function of the system, which is not exact when
+/// the host rounds towards zero, as it does while regions are made for a running program.
+fn power(n: i32) -> f32 {
+    assert!((-126..=127).contains(&n));
+    f32::from_bits(((n + 127) as u32) << 23)
+}
+/// Whether a program may leave the region in the middle of a block here, for channels, computed branches and what the
+/// interpreter does.
+fn may_leave(w: u32) -> bool {
+    use Op::*;
+    match operation(w) {
+        None => true,
+        Some(Rdch | Rchcnt | Heq | Heqi | Hgt | Hgti | Hlgt | Hlgti | Biz | Binz | Bihz | Bihnz) => true,
+        Some(Frds | Dfa | Dfs | Dfm | Dfma | Dfms | Dfnms | Dfnma) => true,
+        Some(Cflts | Cfltu) => to_integer(w).is_none(),
+        Some(Wrch) => !SLOTS.contains(&(ra(w) as u32)),
+        _ => false,
+    }
 }
 /// The register an instruction may write.
 fn writes(w: u32) -> Option<usize> {
@@ -645,6 +875,13 @@ impl Shape {
         }
         let mut shape = Shape { pure, blocks, returns: BTreeMap::new() };
         shape.returns = shape.returns();
+        // What follows a call is only of use if the function comes back inside the region.
+        let mut seen = BTreeSet::from([entry]);
+        let mut todo = vec![entry];
+        while let Some(k) = todo.pop() {
+            todo.extend(shape.next(k).into_iter().filter(|n| seen.insert(*n)));
+        }
+        shape.blocks.retain(|k, _| seen.contains(k));
         shape
     }
 
@@ -703,35 +940,115 @@ impl Shape {
         v
     }
 
-    /// Registers that may have been written when a block starts.
-    fn dirty(&self) -> BTreeMap<u32, u128> {
+    /// How many ways lead to each block.
+    fn ways(&self, entry: u32) -> BTreeMap<u32, u32> {
+        let mut n = BTreeMap::from([(entry, 1)]);
+        for k in self.blocks.keys().flat_map(|k| self.next(*k)) {
+            *n.entry(k).or_default() += 1;
+        }
+        n
+    }
+
+    /// Loops with a single way in, the smallest first.
+    fn loops(&self, entry: u32, live: &BTreeMap<u32, u128>) -> Vec<Loop> {
+        let mut before: BTreeMap<u32, Vec<u32>> = BTreeMap::new();
+        for k in self.blocks.keys() {
+            for n in self.next(*k) {
+                before.entry(n).or_default().push(*k);
+            }
+        }
+        let mut loops = Vec::new();
+        for (start, from) in &before {
+            // What comes back to the start, without going through it.
+            let mut body = BTreeSet::from([*start]);
+            let mut todo: Vec<u32> = from.iter().copied().filter(|f| f >= start).collect();
+            while let Some(k) = todo.pop() {
+                if body.insert(k) {
+                    todo.extend(before.get(&k).into_iter().flatten());
+                }
+            }
+            let outside = from.iter().filter(|f| !body.contains(f)).count() + (*start == entry) as usize;
+            if outside == from.len() + (*start == entry) as usize || outside != 1 {
+                continue;
+            }
+            if *start != entry && body.contains(&entry) {
+                continue;
+            }
+            let (mut written, mut uses) = (0u128, [0u32; 128]);
+            for w in body.iter().flat_map(|k| &self.blocks[k]) {
+                written |= writes(*w).map_or(0, |r| 1 << r);
+                reads(*w).for_each(|r| uses[r] += 1);
+            }
+            let read = (0..128).filter(|r| uses[*r] > 0).fold(0u128, |m, r| m | 1 << r) & live[start];
+            let mut carried: Vec<usize> = (0..128).filter(|r| read & written & 1 << r != 0).collect();
+            carried.sort_by_key(|r| std::cmp::Reverse(uses[*r]));
+            carried.truncate(CARRIED);
+            // Loops around calls go another way each time, so most of what is prepared for them would be for nothing.
+            let calls = |k: &u32| {
+                let (pc, w) = self.last(*k);
+                matches!(flow(pc, w, self.pure), Flow::Call(_) | Flow::Back | Flow::Out)
+            };
+            if body.iter().any(calls) {
+                continue;
+            }
+            loops.push(Loop { start: *start, body, written, fixed: read & !written, carried });
+        }
+        loops.sort_by_key(|l| l.body.len());
+        loops
+    }
+
+    /// Registers whose value matters when a block starts: something reads them, or the program may leave the region,
+    /// before they are written.
+    fn live(&self) -> BTreeMap<u32, u128> {
         let mut at: BTreeMap<u32, u128> = self.blocks.keys().map(|k| (*k, 0)).collect();
-        let own: BTreeMap<u32, u128> = self
-            .blocks
-            .iter()
-            .map(|(k, b)| (*k, b.iter().filter_map(|w| writes(*w)).fold(0, |m, r| m | 1 << r)))
-            .collect();
         loop {
             let mut changed = false;
-            for k in self.blocks.keys() {
-                let out = at[k] | own[k];
-                for n in self.next(*k) {
-                    let m = at.get_mut(&n).unwrap();
-                    changed |= *m | out != *m;
-                    *m |= out;
-                }
+            for k in self.blocks.keys().rev() {
+                let m = self.live_at(*k, &at);
+                changed |= at.insert(*k, m) != Some(m);
             }
             if !changed {
                 return at;
             }
         }
     }
+    /// The same for any address, from what [`Shape::live`] found. All registers for an address outside.
+    fn live_at(&self, pc: u32, live: &BTreeMap<u32, u128>) -> u128 {
+        let Some((k, b)) = self.blocks.range(..=pc).next_back().filter(|(k, b)| pc < *k + b.len() as u32 * 4) else {
+            return !0;
+        };
+        let at = |t: u32| live.get(&t).copied().unwrap_or(!0);
+        let (last, w) = self.last(*k);
+        let next = last + 4 & LS_MASK;
+        let after = match flow(last, w, self.pure) {
+            Flow::Next => at(next),
+            Flow::To(t) | Flow::Call(t) => at(t),
+            Flow::Either(t) => at(t) | at(next),
+            Flow::Back | Flow::Out => !0,
+        };
+        b[(pc - k) as usize / 4..].iter().rev().fold(after, |m, w| {
+            let m = m & !writes(*w).map_or(0, |r| 1 << r);
+            m | if may_leave(*w) { !0 } else { reads(*w).fold(0, |m, r| m | 1 << r) }
+        })
+    }
 
     /// Follows known values through the region. `at` gives what is known when a block starts, `constants` which loads
     /// were trusted, and `assumed` what has to be true for all this when the region starts.
     fn known(&self, entry: u32, s: &Registers, ls: &LocalStore, trust: &Trust) -> Known {
         let controls = |w: &u32| (operation(*w) == Some(Op::Shufb)).then(|| rt(*w));
-        let wanted = self.blocks.values().flatten().filter_map(controls).fold(0u128, |m, r| m | 1 << r);
+        let mut wanted = self.blocks.values().flatten().filter_map(controls).fold(0u128, |m, r| m | 1 << r);
+        // Programs make control bytes from other control bytes.
+        let made_of = |w: u32, wanted: u128| {
+            let from = if operation(w) == Some(Op::Shufb) { [Some(ra(w)), Some(rb(w))] } else { [copied(w), None] };
+            from.into_iter().flatten().filter(move |_| writes(w).is_some_and(|t| wanted >> t & 1 != 0))
+        };
+        loop {
+            let more = self.blocks.values().flatten().flat_map(|w| made_of(*w, wanted)).fold(wanted, |m, r| m | 1 << r);
+            if more == wanted {
+                break;
+            }
+            wanted = more;
+        }
         // Registers that may still hold what they held at the start.
         let mut fresh: BTreeMap<u32, u128> = BTreeMap::from([(entry, !0)]);
         let mut assumed = BTreeMap::new();
@@ -741,6 +1058,11 @@ impl Shape {
             for w in &self.blocks[&k] {
                 if let Some(c) = controls(w).filter(|c| f >> c & 1 != 0 && trust.register(*c, s.r[*c])) {
                     assumed.insert(c, s.r[c]);
+                }
+                for r in made_of(*w, wanted) {
+                    if f >> r & 1 != 0 && are_controls(s.r[r]) && trust.register(r, s.r[r]) {
+                        assumed.insert(r, s.r[r]);
+                    }
                 }
                 f &= !writes(*w).map_or(0, |r| 1 << r);
             }
@@ -753,25 +1075,92 @@ impl Shape {
                 }
             }
         }
-        let mut known = Known { wanted, trust: trust.memory, assumed, at: BTreeMap::new(), constants: BTreeMap::new() };
+        let mut known = Known {
+            wanted,
+            trust: trust.memory,
+            assumed,
+            at: BTreeMap::new(),
+            constants: BTreeMap::new(),
+            kept: BTreeMap::new(),
+            saved: BTreeMap::new(),
+            restored: BTreeMap::new(),
+            following: trust.memory,
+            restoring: false,
+        };
+        self.follow(entry, ls, &mut known);
+        // Once more, now that it is known what functions bring back.
+        if known.trust && known.saved.values().any(Option::is_some) {
+            known.restoring = true;
+            known.at.clear();
+            self.follow(entry, ls, &mut known);
+            known.restoring = false;
+        }
+        known.following = false;
+        known
+    }
+    /// Registers that a function may write.
+    fn written_by(&self, function: u32) -> u128 {
+        let (mut written, mut seen, mut todo) = (0, BTreeSet::new(), vec![function]);
+        while let Some(k) = todo.pop() {
+            let Some(b) = self.blocks.get(&k).filter(|_| seen.insert(k)) else { continue };
+            written |= b.iter().filter_map(|w| writes(*w)).fold(0, |m, r| m | 1u128 << r);
+            let (pc, w) = self.last(k);
+            let next = pc + 4 & LS_MASK;
+            match flow(pc, w, self.pure) {
+                Flow::Next => todo.push(next),
+                Flow::To(t) => todo.push(t),
+                Flow::Call(t) | Flow::Either(t) => todo.extend([t, next]),
+                Flow::Back | Flow::Out => {}
+            }
+        }
+        written
+    }
+    fn follow(&self, entry: u32, ls: &LocalStore, known: &mut Known) {
         known.at.insert(entry, known.assumed.clone());
+        // What all ways to a block have in common, without `kept`.
+        let mut common = BTreeMap::from([(entry, known.assumed.clone())]);
+        known.kept.clear();
         let mut todo = vec![entry];
         while let Some(k) = todo.pop() {
             let mut state = known.at[&k].clone();
             for (n, w) in self.blocks[&k].iter().enumerate() {
                 known.step(k + n as u32 * 4, *w, &mut state, ls);
             }
+            let (last, w) = self.last(k);
+            let flow = flow(last, w, self.pure);
+            let mut reached = Vec::new();
             for n in self.next(k) {
-                let old = known.at.get(&n);
+                let old = common.get(&n);
                 let mut new = old.unwrap_or(&state).clone();
                 new.retain(|r, v| state.get(r) == Some(v));
                 if old != Some(&new) {
-                    known.at.insert(n, new);
-                    todo.push(n);
+                    common.insert(n, new);
+                    reached.push(n);
                 }
             }
+            // A function that is called from several places mixes what is known at all of them. What it does not write
+            // is after the call as it was before. That is not certain, so the code looks whether it is so.
+            if let Flow::Call(t) = flow
+                && known.trust
+            {
+                let written = self.written_by(t);
+                state.retain(|r, _| written >> r & 1 == 0);
+                let n = last + 4 & LS_MASK;
+                if known.kept.get(&n) != Some(&state) {
+                    known.kept.insert(n, state);
+                    reached.extend(common.contains_key(&n).then_some(n));
+                }
+            }
+            for n in reached {
+                let mut all = common[&n].clone();
+                all.extend(known.kept.get(&n).into_iter().flatten());
+                known.at.insert(n, all);
+                todo.push(n);
+            }
         }
-        known
+        for (n, kept) in &mut known.kept {
+            kept.retain(|r, v| common.get(n).is_some_and(|c| c.get(r) != Some(v)));
+        }
     }
 
     fn source(&self) -> Vec<(u32, Box<[u8]>)> {
@@ -787,6 +1176,19 @@ impl Shape {
     }
 }
 
+/// Whether these may be control bytes of a `shufb`.
+fn are_controls(v: u128) -> bool {
+    v.to_le_bytes().iter().all(|b| matches!(b, 0..0x20 | 0x80..))
+}
+/// The register that an instruction only copies.
+fn copied(w: u32) -> Option<usize> {
+    match operation(w)? {
+        Op::Ori if i10(w) == 0 => Some(ra(w)),
+        Op::Shlqbyi | Op::Rotqbyi if i7(w) & 31 == 0 => Some(ra(w)),
+        _ => None,
+    }
+}
+
 /// Values of registers that are known while compiling.
 struct Known {
     /// Registers whose values help.
@@ -797,11 +1199,28 @@ struct Known {
     at: BTreeMap<u32, BTreeMap<usize, u128>>,
     /// By the address of the load: where it loads from, and what.
     constants: BTreeMap<u32, (u32, u128)>,
+    /// By the address a function returns to: what it should have left as it was. The code looks whether it did.
+    kept: BTreeMap<u32, BTreeMap<usize, u128>>,
+    /// What functions put on the stack to bring it back when they return. `None` if it was not always the same.
+    saved: BTreeMap<usize, Option<u128>>,
+    /// By the address of the load: what they should bring back. The code looks whether they do.
+    restored: BTreeMap<u32, u128>,
+    /// Whether the region is still being followed, and whether that is to add to `restored`.
+    following: bool,
+    restoring: bool,
 }
 impl Known {
     /// Takes an instruction into account.
     fn step(&mut self, pc: u32, w: u32, state: &mut BTreeMap<usize, u128>, ls: &LocalStore) {
         use Op::*;
+        const STACK: usize = 1;
+        if operation(w) == Some(Stqd) && ra(w) == STACK && self.following && !self.restoring {
+            let v = state.get(&rt(w)).copied();
+            let old = self.saved.entry(rt(w)).or_insert(v);
+            if *old != v {
+                *old = None;
+            }
+        }
         let Some(to) = writes(w) else { return };
         let words = |v: u32| v as u128 * 0x1_0000_0001_0000_0001_0000_0001;
         let v = match operation(w) {
@@ -815,10 +1234,22 @@ impl Known {
                 let from = if op == Lqa { 0 } else { pc };
                 let from = from.wrapping_add((i16(w) as u32) << 2) & LS_MASK & !15;
                 // The same register may hold other things at other times. This tells most of them from control bytes.
-                let v = Some(ls.quad(from)).filter(|v| v.to_le_bytes().iter().all(|b| matches!(b, 0..0x20 | 0x80..)));
+                let v = Some(ls.quad(from)).filter(|v| are_controls(*v));
                 v.map(|v| self.constants.entry(pc).or_insert((from, v)).1)
             }
-            _ => None,
+            Some(Shufb) => match [ra(w), rb(w), rt(w)].map(|r| state.get(&r)) {
+                [Some(a), Some(b), Some(c)] => Some(interp::shuffle(*a, *b, *c)),
+                _ => None,
+            },
+            Some(Lqd) if ra(w) == STACK => {
+                // Until everything is known, as if it were so. It nearly always is.
+                let v = self.saved.get(&to).copied().flatten().filter(|_| self.following);
+                if let Some(v) = v.filter(|_| self.restoring) {
+                    self.restored.insert(pc, v);
+                }
+                v.or_else(|| self.restored.get(&pc).copied())
+            }
+            _ => copied(w).and_then(|r| state.get(&r).copied()),
         };
         match v {
             Some(v) => state.insert(to, v),
@@ -868,7 +1299,7 @@ impl Compiler {
         let constants: BTreeSet<_> = known.constants.values().copied().collect();
         let pointer = self.isa.pointer_type();
         self.ctx.clear();
-        let mut sig = Signature::new(self.isa.default_call_conv());
+        let mut sig = Signature::new(cranelift_codegen::isa::CallConv::SystemV);
         sig.params = vec![AbiParam::new(pointer); 4];
         sig.returns = vec![AbiParam::new(I32)];
         self.ctx.func = ir::Function::with_name_signature(UserFuncName::user(0, entry), sig);
@@ -877,45 +1308,66 @@ impl Compiler {
         b.append_block_params_for_function_params(first);
         b.switch_to_block(first);
         let p = b.block_params(first).to_vec();
-        let used: BTreeSet<usize> =
-            shape.blocks.values().flatten().flat_map(|w| reads(*w).into_iter().chain(writes(*w))).collect();
-        let vars: HashMap<usize, Variable> = used.iter().map(|r| (*r, b.declare_var(I32X4))).collect();
-        for (r, v) in &vars {
-            let x = b.ins().load(I32X4, MemFlags::trusted(), p[0], *r as i32 * 16);
-            b.def_var(*v, x);
-        }
         let blocks: BTreeMap<u32, Block> = shape.blocks.keys().map(|k| (*k, b.create_block())).collect();
-        b.ins().jump(blocks[&entry], &[]);
-        let dirty = shape.dirty();
+        let live = shape.live();
+        let ways = shape.ways(entry);
+        let loops = shape.loops(entry, &live);
+        let mut meets = BTreeMap::new();
+        for k in shape.blocks.keys().filter(|k| ways[k] > 1) {
+            let inner = loops.iter().position(|l| l.body.contains(k));
+            let carried = inner.map_or(&[][..], |l| &loops[l].carried);
+            let carried: Vec<usize> = carried.iter().copied().filter(|r| live[k] >> r & 1 != 0).collect();
+            for _ in &carried {
+                b.append_block_param(blocks[k], I32X4);
+            }
+            meets.insert(*k, Meet { inner, carried, reached: false });
+        }
         let mut t = Translate {
             conv: self.isa.default_call_conv(),
             pointer,
             b,
             p,
-            vars,
             blocks,
-            loose: BTreeSet::new(),
-            finite: BTreeSet::new(),
-            dirty: 0,
+            live,
+            meets,
+            fixed: vec![State::default(); loops.len()],
+            ways_in: vec![None; loops.len()],
+            around: None,
+            loops,
+            now: State::default(),
+            starts: BTreeMap::new(),
             calls,
             pure,
             ls,
             state: BTreeMap::new(),
             known,
+            numbers: trust.numbers,
+            not_here: &trust.not_here,
+            guesses: false,
+            back: None,
+            guessed: Vec::new(),
+            open: BTreeSet::new(),
             returns: shape.returns.clone(),
+            shape: &shape,
         };
-        for (start, words) in &shape.blocks {
-            t.b.switch_to_block(t.blocks[start]);
-            t.dirty = dirty[start];
-            t.state = t.known.at.get(start).cloned().unwrap_or_default();
-            t.block(*start, words);
+        t.enter(entry, None);
+        while let Some((start, state)) = t.starts.pop_first() {
+            t.b.switch_to_block(t.blocks[&start]);
+            t.now = state;
+            t.state = t.known.at.get(&start).cloned().unwrap_or_default();
+            t.around = t.loops.iter().rposition(|l| l.body.contains(&start));
+            t.block(start, &shape.blocks[&start]);
         }
         t.b.seal_all_blocks();
+        let registers = t.p[0];
         t.b.finalize(self.isa.frontend_config());
+        order::arrange(&mut self.ctx.func, registers);
         let code = self
             .ctx
             .compile(&*self.isa, &mut ControlPlane::default())
             .map_err(|e| anyhow!("SPU code at {entry:#x}: {:?}", e.inner))?;
+        let lines = code.buffer.get_srclocs_sorted().iter().map(|l| (l.start, l.loc.as_abs().bits()));
+        let lines = lines.filter(|l| l.1 < LS_SIZE).collect();
         let code = code.code_buffer();
         let mut memory = region::alloc(code.len(), region::Protection::READ_WRITE).context("code memory")?;
         // SAFETY: the allocation holds the code and is not shared yet; the result has the signature given above.
@@ -934,8 +1386,98 @@ impl Compiler {
         }
         let marks = marks.into_iter().collect();
         let constants = constants.into_iter().collect();
-        Ok(Region { entry, memory, source, parts, covers, marks, assumed, constants, surprises: AtomicU32::new(0) })
+        Ok(Region {
+            entry,
+            memory,
+            source,
+            parts,
+            covers,
+            marks,
+            assumed,
+            constants,
+            surprises: AtomicU32::new(0),
+            no_numbers: AtomicBool::new(false),
+            lines,
+        })
     }
+}
+
+/// Where a number for an address comes from: a value and what is added to it, or only a number.
+type Origin = (Option<Value>, i32);
+
+/// What is known between two instructions.
+///
+/// Registers stay at their place in memory. A block loads what it reads, once, and what it writes goes back when paths
+/// meet or the region ends. A block with only one way to it goes on with everything the block before it knew. An SPU has
+/// eight times as many registers as the host, so host registers cannot hold them for long in any case.
+#[derive(Clone)]
+struct State {
+    /// Registers that a host value holds.
+    held: [Option<Value>; 128],
+    /// The first word of registers.
+    first: [Option<Origin>; 128],
+    /// Registers with a float result that may be a negative zero, which the SPU does not have.
+    loose: u128,
+    /// Registers known to hold only what the host sees as ordinary numbers.
+    finite: u128,
+    /// Registers whose bytes are all below 32: controls that only choose bytes of the two sources.
+    plain: u128,
+    /// Registers that memory does not have yet.
+    dirty: u128,
+    /// Stores that are not marked yet: first and last address, from the same origin.
+    marks: Vec<(Option<Value>, i32, i32)>,
+    /// Host addresses of quadwords, by the origin of the address and an offset below 16.
+    places: BTreeMap<(Value, i32), Value>,
+    /// What [`Translate::f`] made of a value.
+    singles: BTreeMap<Value, Value>,
+    /// Sums of two words.
+    sums: BTreeMap<(Value, Value), Value>,
+    /// Constants that were loaded on the way into a loop.
+    constants: BTreeMap<u128, Value>,
+}
+impl Default for State {
+    fn default() -> State {
+        State {
+            held: [None; 128],
+            first: [None; 128],
+            loose: 0,
+            finite: 0,
+            plain: 0,
+            dirty: 0,
+            marks: Vec::new(),
+            places: BTreeMap::new(),
+            sums: BTreeMap::new(),
+            singles: BTreeMap::new(),
+            constants: BTreeMap::new(),
+        }
+    }
+}
+impl State {
+    /// What stays true after some registers are written, and all is in memory that has to be.
+    fn without(&self, written: u128) -> State {
+        let mut s = State {
+            loose: self.loose & !written,
+            finite: self.finite & !written,
+            plain: self.plain & !written,
+            places: self.places.clone(),
+            sums: self.sums.clone(),
+            singles: self.singles.clone(),
+            ..Default::default()
+        };
+        for n in (0..128).filter(|n| written >> n & 1 == 0) {
+            (s.held[n], s.first[n]) = (self.held[n], self.first[n]);
+        }
+        s
+    }
+}
+
+/// A place where several ways meet.
+struct Meet {
+    /// The innermost loop around it.
+    inner: Option<usize>,
+    /// Registers that arrive in host registers, as parameters of the block.
+    carried: Vec<usize>,
+    reached: bool,
 }
 
 struct Translate<'a> {
@@ -944,14 +1486,21 @@ struct Translate<'a> {
     pointer: Type,
     /// Registers, local store, machine, end flag.
     p: Vec<Value>,
-    vars: HashMap<usize, Variable>,
     blocks: BTreeMap<u32, Block>,
-    /// Registers with a float result that may be a negative zero, which the SPU does not have.
-    loose: BTreeSet<usize>,
-    /// Registers known to hold only what the host sees as ordinary numbers.
-    finite: BTreeSet<usize>,
-    /// Registers that memory does not have yet.
-    dirty: u128,
+    /// See [`Shape::live`].
+    live: BTreeMap<u32, u128>,
+    /// Blocks with several ways to them.
+    meets: BTreeMap<u32, Meet>,
+    loops: Vec<Loop>,
+    /// For each loop, what is known all the time inside it.
+    fixed: Vec<State>,
+    /// The jump into each loop.
+    ways_in: Vec<Option<ir::Inst>>,
+    /// The outermost loop around the current block.
+    around: Option<usize>,
+    now: State,
+    /// Blocks that are reached and not translated yet, with what is known there.
+    starts: BTreeMap<u32, State>,
     calls: &'a Calls,
     pure: bool,
     ls: &'a LocalStore,
@@ -960,6 +1509,16 @@ struct Translate<'a> {
     returns: BTreeMap<u32, BTreeSet<u32>>,
     /// Registers whose value is known at this point.
     state: BTreeMap<usize, u128>,
+    /// Whether to trust singles, in the whole region and in this block.
+    numbers: bool,
+    not_here: &'a BTreeSet<u32>,
+    shape: &'a Shape,
+    guesses: bool,
+    /// Where to go back to if a guess was wrong, with the state there.
+    back: Option<(u32, Box<State>)>,
+    /// What was taken for numbers since then, and the results that show whether all of it was.
+    guessed: Vec<Value>,
+    open: BTreeSet<Value>,
 }
 
 const LITTLE: MemFlags = MemFlags::new().with_endianness(Endianness::Little);
@@ -970,46 +1529,137 @@ impl Translate<'_> {
     }
     /// Register as lanes of a type, for anything that looks at bits.
     fn r(&mut self, t: Type, n: usize) -> Value {
-        if self.loose.remove(&n) {
-            let v = self.b.use_var(self.vars[&n]);
+        let mut v = self.raw(n);
+        if self.now.loose >> n & 1 != 0 {
+            self.now.loose &= !(1 << n);
             let f = self.cast(F32X4, v);
             let zero = self.splat_f(0.0);
-            let v = self.b.ins().fadd(f, zero);
-            let v = self.cast(I32X4, v);
-            self.b.def_var(self.vars[&n], v);
+            v = self.b.ins().fadd(f, zero);
+            v = self.cast(I32X4, v);
+            self.now.held[n] = Some(v);
         }
-        let v = self.b.use_var(self.vars[&n]);
         self.cast(t, v)
+    }
+    /// Register as words, where a zero may be negative.
+    fn raw(&mut self, n: usize) -> Value {
+        if let Some(v) = self.now.held[n] {
+            return v;
+        }
+        let v = self.b.ins().load(I32X4, MemFlags::trusted(), self.p[0], n as i32 * 16);
+        self.now.held[n] = Some(v);
+        v
     }
     /// Register as singles, for arithmetic, where the sign of zero does not matter. What the host would take for an
     /// infinity or not a number becomes the largest number.
     fn f(&mut self, n: usize) -> Value {
-        let mut v = self.b.use_var(self.vars[&n]);
-        if !self.finite.contains(&n) {
+        let mut v = self.raw(n);
+        if self.now.finite >> n & 1 == 0 {
+            if let Some(v) = self.now.singles.get(&v) {
+                return *v;
+            }
+            let from = v;
             let (most, least) = (self.splat(I32X4, f32::MAX.to_bits()), self.splat(I32X4, f32::MIN.to_bits()));
             v = self.cast(I32X4, v);
             v = self.b.ins().smin(v, most);
             v = self.b.ins().umin(v, least);
+            v = self.cast(F32X4, v);
+            self.now.singles.insert(from, v);
         }
         self.cast(F32X4, v)
     }
+    /// The same, but taking for granted that it is a number to the host as well. If it is not, neither is anything that
+    /// is calculated from it, which [`Translate::settle`] sees.
+    fn guess(&mut self, pc: u32, n: usize) -> Value {
+        let v = self.raw(n);
+        self.open.remove(&v);
+        if self.now.finite >> n & 1 != 0 || !self.guesses || self.now.singles.contains_key(&v) {
+            return self.f(n);
+        }
+        if self.back.is_none() {
+            self.back = Some((pc, Box::new(self.now.clone())));
+        }
+        self.guessed.push(v);
+        self.cast(F32X4, v)
+    }
+    /// The result of a calculation with such numbers.
+    fn set_guess(&mut self, n: usize, v: Value) {
+        self.set_finite(n, v);
+        if self.back.is_some() {
+            self.open.insert(self.now.held[n].unwrap());
+        }
+    }
+    /// Makes sure that all guesses were right. Has to come before anything that cannot be undone.
+    fn settle(&mut self) {
+        let Some((pc, before)) = self.back.take() else { return };
+        let mut open: Vec<Value> = std::mem::take(&mut self.open).into_iter().collect();
+        for v in &mut open {
+            *v = self.cast(F32X4, *v);
+        }
+        // Infinities and what is not a number stay that, whatever is added.
+        while open.len() > 1 {
+            open = open.chunks(2).map(|c| if let [a, b] = *c { self.b.ins().fadd(a, b) } else { c[0] }).collect();
+        }
+        if let Some(sum) = open.pop() {
+            // Zero for every number.
+            let v = self.b.ins().fsub(sum, sum);
+            let v = self.cast(I32X4, v);
+            let bad = self.b.ins().vany_true(v);
+            let (yes, no) = (self.b.create_block(), self.b.create_block());
+            self.b.set_cold_block(yes);
+            self.b.ins().brif(bad, yes, &[], no, &[]);
+            self.b.switch_to_block(yes);
+            let now = std::mem::replace(&mut self.now, *before);
+            self.leave_to(pc, NO_NUMBER);
+            self.now = now;
+            self.b.switch_to_block(no);
+        }
+        for v in std::mem::take(&mut self.guessed) {
+            let single = self.cast(F32X4, v);
+            self.now.singles.insert(v, single);
+        }
+    }
     fn set(&mut self, n: usize, v: Value) {
         let v = self.cast(I32X4, v);
-        self.b.def_var(self.vars[&n], v);
-        self.loose.remove(&n);
-        self.finite.remove(&n);
-        self.dirty |= 1 << n;
+        self.now.held[n] = Some(v);
+        self.now.first[n] = None;
+        self.now.loose &= !(1 << n);
+        self.now.finite &= !(1 << n);
+        self.now.plain &= !(1 << n);
+        self.now.dirty |= 1 << n;
     }
-    /// A result in singles: nothing is larger than the largest number, and nothing is "not a number".
+    /// A result in singles of numbers that [`Translate::f`] gave. Rounding towards zero never leads to an infinity, and
+    /// without one there is nothing that is not a number.
+    fn set_finite(&mut self, n: usize, v: Value) {
+        self.set(n, v);
+        self.now.loose |= 1 << n;
+        self.now.finite |= 1 << n;
+    }
+    /// The same for a division, where infinity becomes the largest number.
     fn set_f(&mut self, n: usize, v: Value) {
         let (most, least) = (self.splat_f(f32::MAX), self.splat_f(f32::MIN));
         let c = self.b.ins().fcmp(FloatCC::LessThan, v, most);
         let v = self.pick(c, v, most);
         let c = self.b.ins().fcmp(FloatCC::LessThan, least, v);
         let v = self.pick(c, v, least);
-        self.set(n, v);
-        self.loose.insert(n);
-        self.finite.insert(n);
+        self.set_finite(n, v);
+    }
+    /// Singles as unsigned words, 0 below and all ones above. Cranelift's own instruction only works if the host rounds to
+    /// the nearest.
+    fn unsigned(&mut self, v: Value) -> Value {
+        let (half, zero) = (self.splat_f(power(31)), self.splat_f(0.0));
+        let large = self.b.ins().fcmp(FloatCC::GreaterThanOrEqual, v, half);
+        let large = self.cast(I32X4, large);
+        let half = self.cast(I32X4, half);
+        let less = self.b.ins().band(large, half);
+        let less = self.cast(F32X4, less);
+        let rest = self.b.ins().fsub(v, less);
+        let rest = self.b.ins().fcvt_to_sint_sat(I32X4, rest);
+        let top = self.splat(I32X4, 1 << 31);
+        let top = self.b.ins().band(large, top);
+        let all = self.b.ins().bxor(rest, top);
+        let positive = self.b.ins().fcmp(FloatCC::GreaterThan, v, zero);
+        let positive = self.cast(I32X4, positive);
+        self.b.ins().band(all, positive)
     }
     /// Lanes of `x` where the mask is set, else of `y`.
     fn pick(&mut self, mask: Value, x: Value, y: Value) -> Value {
@@ -1017,7 +1667,24 @@ impl Translate<'_> {
         let mask = self.cast(t, mask);
         self.b.ins().bitselect(mask, x, y)
     }
+    /// A constant. It is loaded where it is used, or on the way into a loop: Cranelift would make all of them at the
+    /// start of the region and spill them, which takes longer than most regions run.
     fn number(&mut self, t: Type, v: u128) -> Value {
+        if let Some((base, at)) = constant_place(v) {
+            if let Some(l) = self.around {
+                let known = self.fixed[l].constants.get(&v).copied();
+                let v = known.unwrap_or_else(|| {
+                    let mut way_in = FuncCursor::new(self.b.func).at_inst(self.ways_in[l].unwrap());
+                    let base = way_in.ins().iconst(self.pointer, base as i64);
+                    let x = way_in.ins().load(I32X4, MemFlags::trusted(), base, at);
+                    self.fixed[l].constants.insert(v, x);
+                    x
+                });
+                return self.cast(t, v);
+            }
+            let base = self.b.ins().iconst(self.pointer, base as i64);
+            return self.b.ins().load(t, MemFlags::trusted(), base, at);
+        }
         let c = self.b.func.dfg.constants.insert(ConstantData::from(&v.to_le_bytes()[..]));
         self.b.ins().vconst(t, c)
     }
@@ -1035,8 +1702,29 @@ impl Translate<'_> {
     }
     /// The word that counts, addresses and conditions come from.
     fn first(&mut self, n: usize) -> Value {
+        let from = self.origin(n);
+        self.sum(from)
+    }
+    fn origin(&mut self, n: usize) -> Origin {
+        if let Some(from) = self.now.first[n] {
+            return from;
+        }
         let v = self.r(I32X4, n);
-        self.b.ins().extractlane(v, 3)
+        let from = (Some(self.b.ins().extractlane(v, 3)), 0);
+        self.now.first[n] = Some(from);
+        from
+    }
+    fn sum(&mut self, from: Origin) -> Value {
+        match from {
+            (Some(v), 0) => v,
+            (Some(v), n) => self.b.ins().iadd_imm_u(v, n as u32 as i64),
+            (None, n) => self.constant(n as u32),
+        }
+    }
+    fn set_link(&mut self, n: usize, pc: u32) {
+        let v = self.number(I32X4, (pc as u128) << 96);
+        self.set(n, v);
+        self.now.first[n] = Some((None, pc as i32));
     }
     fn set_first(&mut self, n: usize, v: Value) {
         let zero = self.number(I32X4, 0);
@@ -1054,78 +1742,169 @@ impl Translate<'_> {
         let order = self.number(I8X16, 0x0001_0203_0405_0607_0809_0a0b_0c0d_0e0f);
         self.b.ins().x86_pshufb(v, order)
     }
-    fn place(&mut self, at: Value) -> Value {
+    /// The quadword at an address: a host address and an offset.
+    ///
+    /// Only the address that others are near to is cut to the size of the local store. What passes its end from there
+    /// finds the same memory again.
+    fn place(&mut self, at: Origin) -> (Value, i32) {
+        let Some(from) = at.0 else {
+            return (self.p[1], at.1 & (LS_MASK & !15) as i32);
+        };
+        // The offset without its low bits, which may carry, and without the bits that do not count.
+        let low = at.1 & 15;
+        let unused = LS_MASK.leading_zeros();
+        let offset = at.1 - low << unused >> unused;
+        if let Some(p) = self.now.places.get(&(from, low)) {
+            return (*p, offset);
+        }
+        let at = self.sum((Some(from), low));
         let at = self.b.ins().band_imm_u(at, (LS_MASK & !15) as i64);
         let at = self.b.ins().uextend(self.pointer, at);
-        self.b.ins().iadd(self.p[1], at)
+        let p = self.b.ins().iadd(self.p[1], at);
+        self.now.places.insert((from, low), p);
+        (p, offset)
     }
-    fn address(&mut self, w: u32, indexed: bool) -> Value {
-        let a = self.first(ra(w));
-        if indexed {
-            let b = self.first(rb(w));
-            self.b.ins().iadd(a, b)
-        } else {
-            self.b.ins().iadd_imm_u(a, (i10(w) << 4) as u32 as i64)
+    fn address(&mut self, w: u32, indexed: bool) -> Origin {
+        let a = self.origin(ra(w));
+        if !indexed {
+            return (a.0, a.1.wrapping_add(i10(w) << 4));
         }
+        let b = self.origin(rb(w));
+        let v = match (a.0, b.0) {
+            (Some(x), Some(y)) => {
+                let known = self.now.sums.get(&(x.min(y), x.max(y))).copied();
+                let v = known.unwrap_or_else(|| self.b.ins().iadd(x, y));
+                self.now.sums.insert((x.min(y), x.max(y)), v);
+                Some(v)
+            }
+            (x, y) => x.or(y),
+        };
+        (v, a.1.wrapping_add(b.1))
     }
-    fn load(&mut self, w: u32, at: Value) {
-        let p = self.place(at);
-        let v = self.b.ins().load(I8X16, MemFlags::trusted(), p, 0);
+    fn load(&mut self, w: u32, at: Origin) {
+        let (p, n) = self.place(at);
+        let v = self.b.ins().load(I8X16, MemFlags::trusted(), p, n);
         let v = self.flip(v);
         self.set(rt(w), v);
     }
-    fn store(&mut self, w: u32, at: Value) {
+    fn store(&mut self, w: u32, at: Origin) {
+        self.settle();
         let v = self.r(I8X16, rt(w));
         let v = self.flip(v);
-        let p = self.place(at);
-        self.b.ins().store(MemFlags::trusted(), v, p, 0);
-        // The mark of these bytes; see `LocalStore::mark`.
-        let part = self.b.ins().band_imm_u(at, LS_MASK as i64);
-        let part = self.b.ins().ushr_imm_u(part, NOTED.trailing_zeros() as i64);
-        let part = self.b.ins().uextend(self.pointer, part);
-        let mark = self.b.ins().iadd(self.p[1], part);
-        let one = self.b.ins().iconst(ir::types::I8, 1);
-        self.b.ins().store(MemFlags::trusted(), one, mark, LS_SIZE as i32);
+        let (p, n) = self.place(at);
+        self.b.ins().store(MemFlags::trusted(), v, p, n);
+        // One mark says the same for all stores to nearby addresses.
+        let near = NOTED as i32;
+        // Only these bits of an address count.
+        let unused = LS_MASK.leading_zeros();
+        let (from, n) = (at.0, at.1 << unused >> unused);
+        for m in self.now.marks.iter_mut().filter(|m| m.0 == from) {
+            if n.wrapping_sub(m.1).unsigned_abs() < near as u32 || n.wrapping_sub(m.2).unsigned_abs() < near as u32 {
+                (m.1, m.2) = (m.1.min(n), m.2.max(n));
+                return;
+            }
+        }
+        self.now.marks.push((from, n, n));
+    }
+    /// Marks the stores so far; see `LocalStore::mark`. Has to come before anything looks at the marks.
+    fn mark(&mut self) {
+        for (from, low, high) in std::mem::take(&mut self.now.marks) {
+            // Two addresses in one part have no other part between them.
+            let all = (low..high).step_by(NOTED as usize).chain([high]);
+            for n in all {
+                let at = self.sum((from, n));
+                let part = self.b.ins().band_imm_u(at, LS_MASK as i64);
+                let part = self.b.ins().ushr_imm_u(part, NOTED.trailing_zeros() as i64);
+                let part = self.b.ins().uextend(self.pointer, part);
+                let mark = self.b.ins().iadd(self.p[1], part);
+                let one = self.b.ins().iconst(ir::types::I8, 1);
+                self.b.ins().store(MemFlags::trusted(), one, mark, MARKS as i32);
+            }
+        }
     }
     fn constant(&mut self, v: u32) -> Value {
         self.b.ins().iconst(I32, v as i64)
     }
 
-    /// Makes float results that are still loose what the SPU would hold.
-    fn settle(&mut self) {
-        for n in self.loose.clone() {
-            self.r(I32X4, n);
-        }
-    }
-    fn save(&mut self) {
-        self.settle();
-        for n in (0..128).filter(|n| self.dirty >> n & 1 != 0) {
-            let v = self.b.use_var(self.vars[&n]);
+    /// Brings some of the registers in memory up to date.
+    fn save(&mut self, which: u128) {
+        let these = self.now.dirty & which;
+        for n in (0..128).filter(|n| these >> n & 1 != 0) {
+            let v = self.r(I32X4, n);
             self.b.ins().store(MemFlags::trusted(), v, self.p[0], n as i32 * 16);
         }
+        self.now.dirty &= !which;
     }
-    fn leave(&mut self, to: Value) {
-        self.save();
+    fn leave(&mut self, to: Value, needed: u128) {
+        self.settle();
+        self.mark();
+        self.save(needed);
         self.b.ins().return_(&[to]);
     }
     fn leave_to(&mut self, pc: u32, how: u32) {
         let v = self.constant(pc & LS_MASK | how);
-        self.leave(v);
+        // The program goes on there, and writes the others before anything reads them. To compare, all have to be right.
+        let needed = if self.pure { !0 } else { self.shape.live_at(pc & LS_MASK, &self.live) };
+        self.leave(v, needed);
     }
     /// Goes to an address, inside the region if it is there. `from` is where the branch is.
     fn go(&mut self, from: u32, to: u32) {
-        let Some(&block) = self.blocks.get(&to) else { return self.leave_to(to, 0) };
+        if !self.blocks.contains_key(&to) {
+            return self.leave_to(to, 0);
+        }
+        self.enter(to, (to <= from).then_some(to));
+    }
+    /// Goes to a block of the region. `ending` is where to go on from if the group is being ended, which every loop has
+    /// to look at.
+    fn enter(&mut self, to: u32, ending: Option<u32>) {
         self.settle();
-        if to <= from {
+        let block = self.blocks[&to];
+        let mut into = None;
+        let mut hand: Vec<ir::BlockArg> = Vec::new();
+        if let Some(meet) = self.meets.get_mut(&to) {
+            let (inner, carried) = (meet.inner, meet.carried.clone());
+            let first = !std::mem::replace(&mut meet.reached, true);
+            if let Some(l) = inner.filter(|l| first && self.loops[*l].start == to) {
+                // The way into a loop. What is loaded here need not be loaded, nor made into other things, in each round.
+                let fixed = self.loops[l].fixed;
+                for n in (0..128).filter(|n| fixed >> n & 1 != 0) {
+                    self.raw(n);
+                }
+                into = Some(l);
+                self.fixed[l] = self.now.without(self.loops[l].written);
+            }
+            self.mark();
+            let these = carried.iter().fold(0u128, |m, r| m | 1 << r);
+            hand.extend(carried.iter().map(|r| ir::BlockArg::Value(self.r(I32X4, *r))));
+            // What is written again before anything looks at it need not go to memory.
+            self.save(self.live[&to] & !these);
+            if first {
+                let mut on = inner.map_or_else(State::default, |l| self.fixed[l].clone());
+                on.dirty = these;
+                for (r, v) in carried.iter().zip(self.b.block_params(block)) {
+                    on.held[*r] = Some(*v);
+                }
+                self.starts.insert(to, on);
+            }
+        } else {
+            self.starts.insert(to, self.now.clone());
+        }
+        if let Some(to) = ending {
             // Every loop looks whether the group is being ended.
             let end = self.b.ins().load(I8, MemFlags::new().with_notrap(), self.p[3], 0);
             let out = self.b.create_block();
             self.b.set_cold_block(out);
-            self.b.ins().brif(end, out, &[], block, &[]);
+            let jump = self.b.ins().brif(end, out, &[], block, &hand);
+            if let Some(l) = into {
+                self.ways_in[l] = Some(jump);
+            }
             self.b.switch_to_block(out);
             self.leave_to(to, 0);
         } else {
-            self.b.ins().jump(block, &[]);
+            let jump = self.b.ins().jump(block, &hand);
+            if let Some(l) = into {
+                self.ways_in[l] = Some(jump);
+            }
         }
     }
     /// Splits off a path that is taken if `c` is set, and goes on where it is not. Both start with the same state.
@@ -1134,13 +1913,14 @@ impl Translate<'_> {
         let (yes, no) = (self.b.create_block(), self.b.create_block());
         self.b.ins().brif(c, yes, &[], no, &[]);
         self.b.switch_to_block(yes);
-        let dirty = self.dirty;
+        let before = self.now.clone();
         taken(self);
-        self.dirty = dirty;
+        self.now = before;
         self.b.switch_to_block(no);
     }
 
     fn call(&mut self, f: usize, params: &[Value], returns: Type) -> Value {
+        self.settle();
         let mut sig = Signature::new(self.conv);
         sig.params = params.iter().map(|p| AbiParam::new(self.b.func.dfg.value_type(*p))).collect();
         sig.returns = vec![AbiParam::new(returns)];
@@ -1151,10 +1931,23 @@ impl Translate<'_> {
     }
 
     fn block(&mut self, start: u32, words: &[u32]) {
-        self.loose.clear();
-        self.finite.clear();
         let mut pc = start;
+        // One look at the results costs as much as making numbers of a few operands.
+        let here = start..start + words.len() as u32 * 4;
+        self.guesses = self.numbers && self.not_here.range(here).next().is_none();
+        self.guesses &= words.iter().filter(|w| is_arithmetic(**w)).count() > 2;
+        if let Some(kept) = self.known.kept.get(&start).filter(|k| !k.is_empty()).cloned() {
+            let mut differs = self.number(I32X4, 0);
+            for (n, v) in kept {
+                let (got, there) = (self.r(I32X4, n), self.number(I32X4, v));
+                let d = self.b.ins().bxor(got, there);
+                differs = self.b.ins().bor(differs, d);
+            }
+            let differs = self.b.ins().vany_true(differs);
+            self.branch(differs, |s| s.leave_to(start, SURPRISE));
+        }
         for w in words {
+            self.b.set_srcloc(ir::SourceLoc::new(pc));
             if self.instruction(pc, *w) {
                 return;
             }
@@ -1289,12 +2082,12 @@ impl Translate<'_> {
     }
 
     fn insertion(&mut self, w: u32, size: usize, indexed: bool) {
-        let a = self.first(ra(w));
+        let a = self.origin(ra(w));
         let at = if indexed {
-            let b = self.first(rb(w));
+            let (a, b) = (self.sum(a), self.first(rb(w)));
             self.b.ins().iadd(a, b)
         } else {
-            self.b.ins().iadd_imm_u(a, i7(w) as i64)
+            self.sum((a.0, a.1.wrapping_add(i7(w) as i32)))
         };
         let at = self.b.ins().band_imm_u(at, 15);
         let at = self.b.ins().ishl_imm_u(at, 4);
@@ -1303,12 +2096,13 @@ impl Translate<'_> {
         let p = self.b.ins().iadd(table, at);
         let v = self.b.ins().load(I32X4, MemFlags::trusted().with_readonly(true), p, 0);
         self.set(rt(w), v);
+        self.now.plain |= 1 << rt(w);
     }
 
     /// Loads what the code after it relies on, or leaves before the load if something else is there.
-    fn load_known(&mut self, pc: u32, n: usize, at: Value, v: u128) {
-        let p = self.place(at);
-        let got = self.b.ins().load(I32X4, MemFlags::trusted(), p, 0);
+    fn load_known(&mut self, pc: u32, n: usize, at: Origin, v: u128) {
+        let (p, off) = self.place(at);
+        let got = self.b.ins().load(I32X4, MemFlags::trusted(), p, off);
         let there = self.number(I32X4, v.swap_bytes());
         let differs = self.b.ins().bxor(got, there);
         let differs = self.b.ins().vany_true(differs);
@@ -1332,11 +2126,11 @@ impl Translate<'_> {
         let sources = [(ra(w), one), (rb(w), two)].into_iter().filter(|s| s.1).map(|s| s.0);
         let (mut finite, mut loose) = (words, false);
         for n in sources {
-            finite &= self.finite.contains(&n);
-            loose |= self.loose.contains(&n);
+            finite &= self.now.finite >> n & 1 != 0;
+            loose |= self.now.loose >> n & 1 != 0;
         }
         let get = |s: &mut Self, n: usize| {
-            let v = if finite { s.b.use_var(s.vars[&n]) } else { s.r(I32X4, n) };
+            let v = if finite { s.raw(n) } else { s.r(I32X4, n) };
             s.cast(I8X16, v)
         };
         // A register that no byte comes from does not matter.
@@ -1370,16 +2164,20 @@ impl Translate<'_> {
         };
         self.set(rt4(w), v);
         if finite {
-            self.finite.insert(rt4(w));
+            self.now.finite |= 1 << rt4(w);
             if loose {
-                self.loose.insert(rt4(w));
+                self.now.loose |= 1 << rt4(w);
             }
         }
     }
 
     fn shufb(&mut self, w: u32) {
-        if let Some(v) = self.state.get(&rt(w)) {
-            return self.shufb_by(w, *v);
+        if let Some(c) = self.state.get(&rt(w)).copied() {
+            if let [Some(a), Some(b)] = [ra(w), rb(w)].map(|r| self.state.get(&r)) {
+                let v = self.number(I32X4, interp::shuffle(*a, *b, c));
+                return self.set(rt4(w), v);
+            }
+            return self.shufb_by(w, c);
         }
         let (a, b, c) = (self.r(I8X16, ra(w)), self.r(I8X16, rb(w)), self.r(I8X16, rt(w)));
         // Byte n of a register is lane 15 - n. The host's shuffle gives 0 for controls with the highest bit set.
@@ -1391,6 +2189,9 @@ impl Translate<'_> {
         let second = self.b.ins().ishl_imm_u(halves, 3);
         let second = self.cast(I8X16, second);
         let v = self.b.ins().blendv(second, y, x);
+        if self.now.plain >> rt(w) & 1 != 0 {
+            return self.set(rt4(w), v);
+        }
         // Control bytes from 0x80 on stand for 0, 0xff or 0x80.
         let kind = self.b.ins().ushr_imm_u(halves, 4);
         let kind = self.cast(I8X16, kind);
@@ -1466,8 +2267,7 @@ impl Translate<'_> {
     }
     /// Integers in the order the SPU gives to singles, in which every exponent is an ordinary one.
     fn rank(&mut self, n: usize, size: bool) -> Value {
-        let v = self.b.use_var(self.vars[&n]);
-        let v = self.cast(I32X4, v);
+        let v = self.raw(n);
         let low = self.splat(I32X4, 0x7fff_ffff);
         let m = self.b.ins().band(v, low);
         let tiny = self.splat(I32X4, 0x007f_ffff);
@@ -1479,10 +2279,6 @@ impl Translate<'_> {
         let sign = self.b.ins().sshr_imm_u(v, 31);
         let m = self.b.ins().bxor(m, sign);
         self.b.ins().isub(m, sign)
-    }
-    /// Doubles; the first one is lane 1.
-    fn d(&mut self, n: usize) -> Value {
-        self.r(F64X2, n)
     }
 
     /// Translates one instruction. True if it ends the block.
@@ -1525,13 +2321,16 @@ impl Translate<'_> {
         match op {
             Lqd | Lqx => {
                 let at = self.address(w, op == Lqx);
-                self.load(w, at)
+                match self.known.restored.get(&pc).copied() {
+                    Some(v) => self.load_known(pc, t, at, v),
+                    None => self.load(w, at),
+                }
             }
             Lqa | Lqr => {
-                let at = self.constant(if op == Lqa { (i16(w) as u32) << 2 } else { near });
+                let at = if op == Lqa { (i16(w) as u32) << 2 } else { near };
                 match self.known.constants.get(&pc).copied() {
-                    Some((_, v)) => self.load_known(pc, t, at, v),
-                    None => self.load(w, at),
+                    Some((_, v)) => self.load_known(pc, t, (None, at as i32), v),
+                    None => self.load(w, (None, at as i32)),
                 }
             }
             Stqd | Stqx => {
@@ -1539,8 +2338,8 @@ impl Translate<'_> {
                 self.store(w, at)
             }
             Stqa | Stqr => {
-                let at = self.constant(if op == Stqa { (i16(w) as u32) << 2 } else { near });
-                self.store(w, at)
+                let at = if op == Stqa { (i16(w) as u32) << 2 } else { near };
+                self.store(w, (None, at as i32))
             }
             Cbd => self.insertion(w, 0, false),
             Chd => self.insertion(w, 1, false),
@@ -1561,8 +2360,9 @@ impl Translate<'_> {
                     Il => i16(w) as u32,
                     _ => i18(w),
                 };
-                let v = self.splat(I32X4, v);
-                self.set(t, v)
+                let words = self.splat(I32X4, v);
+                self.set(t, words);
+                self.now.first[t] = Some((None, v as i32))
             }
             Iohl => {
                 let (a, b) = (self.r(I32X4, t), self.splat(I32X4, i16(w) as u32 & 0xffff));
@@ -1579,7 +2379,12 @@ impl Translate<'_> {
             Ah => two!(I16X8, iadd),
             Ahi => by!(I16X8, iadd),
             A => two!(I32X4, iadd),
-            Ai => by!(I32X4, iadd),
+            Ai => {
+                // Addresses are mostly made this way, and need not go through a vector.
+                let from = self.now.first[ra(w)].map(|(v, n)| (v, n.wrapping_add(ten as i32)));
+                by!(I32X4, iadd);
+                self.now.first[t] = from
+            }
             Sfh | Sf => {
                 let ty = if op == Sf { I32X4 } else { I16X8 };
                 let (a, b) = (self.r(ty, ra(w)), self.r(ty, rb(w)));
@@ -1743,6 +2548,14 @@ impl Translate<'_> {
             }
             Orbi => by!(I8X16, bor),
             Orhi => by!(I16X8, bor),
+            // A copy.
+            Ori if ten == 0 => {
+                let (v, from) = (self.r(I32X4, ra(w)), self.now.first[ra(w)]);
+                let finite = self.now.finite >> ra(w) & 1;
+                self.set(t, v);
+                self.now.finite |= finite << t;
+                self.now.first[t] = from
+            }
             Ori => by!(I32X4, bor),
             Orx => {
                 let a = self.r(I64X2, ra(w));
@@ -1795,6 +2608,10 @@ impl Translate<'_> {
             Rothi => self.rotate_by(w, I16X8),
             Roti => self.rotate_by(w, I32X4),
 
+            Shlqby | Rotqby | Rotqmby if let Some((None, n)) = self.now.first[rb(w)] => {
+                let n = if op == Rotqmby { n.wrapping_neg() } else { n } as u32;
+                self.bytes_by(w, if op == Rotqby { n & 15 } else { n & 31 }, op != Rotqmby, op == Rotqby)
+            }
             Shlqby | Shlqbybi | Rotqby | Rotqbybi | Rotqmby | Rotqmbybi => {
                 let mut n = self.first(rb(w));
                 if matches!(op, Shlqbybi | Rotqbybi | Rotqmbybi) {
@@ -1850,23 +2667,21 @@ impl Translate<'_> {
                 return true;
             }
             Brsl | Brasl => {
-                let link = self.constant(next);
-                self.set_first(t, link);
+                self.set_link(t, next);
                 self.go(pc, if op == Brsl { near } else { (i16(w) as u32) << 2 & LS_MASK });
                 return true;
             }
             Bi | Bisl => {
                 let to = self.first(ra(w));
                 if op == Bisl {
-                    let link = self.constant(next);
-                    self.set_first(t, link);
+                    self.set_link(t, next);
                 }
                 let to = self.b.ins().band_imm_u(to, (LS_MASK & !3) as i64);
                 for site in self.returns.get(&pc).cloned().unwrap_or_default() {
                     let here = self.b.ins().icmp_imm_u(IntCC::Equal, to, site as i64);
                     self.branch(here, |s| s.go(pc, site));
                 }
-                self.leave(to);
+                self.leave(to, !0);
                 return true;
             }
             Brz | Brnz | Brhz | Brhnz | Biz | Binz | Bihz | Bihnz => {
@@ -1884,7 +2699,7 @@ impl Translate<'_> {
                 let to = self.first(ra(w));
                 self.branch(c, |s| {
                     let to = s.b.ins().band_imm_u(to, (LS_MASK & !3) as i64);
-                    s.leave(to)
+                    s.leave(to, !0)
                 })
             }
 
@@ -1902,23 +2717,23 @@ impl Translate<'_> {
             Hbr | Hbra | Hbrr | Nop | Lnop | Sync | Dsync | Fscrwr => {}
 
             Fa | Fs | Fm => {
-                let (a, b) = (self.f(ra(w)), self.f(rb(w)));
+                let (a, b) = (self.guess(pc, ra(w)), self.guess(pc, rb(w)));
                 let v = match op {
                     Fa => self.b.ins().fadd(a, b),
                     Fs => self.b.ins().fsub(a, b),
                     _ => self.b.ins().fmul(a, b),
                 };
-                self.set_f(t, v)
+                self.set_guess(t, v)
             }
             Fma | Fms | Fnms => {
-                let (mut a, b, mut c) = (self.f(ra(w)), self.f(rb(w)), self.f(t));
+                let (mut a, b, mut c) = (self.guess(pc, ra(w)), self.guess(pc, rb(w)), self.guess(pc, t));
                 match op {
                     Fms => c = self.b.ins().fneg(c),
                     Fnms => a = self.b.ins().fneg(a),
                     _ => {}
                 }
                 let v = self.b.ins().fma(a, b, c);
-                self.set_f(rt4(w), v)
+                self.set_guess(rt4(w), v)
             }
             Frest | Frsqest => {
                 // The only arithmetic that tells the two zeros apart.
@@ -1939,7 +2754,7 @@ impl Translate<'_> {
             Fceq | Fcgt | Fcmeq | Fcmgt => {
                 let size = matches!(op, Fcmeq | Fcmgt);
                 let equal = matches!(op, Fceq | Fcmeq);
-                let v = if self.finite.contains(&ra(w)) && self.finite.contains(&rb(w)) {
+                let v = if self.now.finite >> ra(w) & self.now.finite >> rb(w) & 1 != 0 {
                     let (mut a, mut b) = (self.f(ra(w)), self.f(rb(w)));
                     if size {
                         (a, b) = (self.b.ins().fabs(a), self.b.ins().fabs(b));
@@ -1958,24 +2773,26 @@ impl Translate<'_> {
                 } else {
                     self.b.ins().fcvt_from_uint(F32X4, a)
                 };
-                let k = self.splat_f(2f32.powi(i8(w) as i32 - 155));
-                let v = self.b.ins().fmul(v, k);
-                self.set_f(t, v)
+                let n = i8(w) as i32 - 155;
+                // Some are too small for one single, though the results are not.
+                let first = n.max(-126);
+                let k = self.splat_f(power(first));
+                let mut v = self.b.ins().fmul(v, k);
+                if n < first {
+                    let k = self.splat_f(power(n - first));
+                    v = self.b.ins().fmul(v, k);
+                }
+                self.set_finite(t, v)
             }
             Cflts | Cfltu => {
                 let a = self.f(ra(w));
-                let n = 173 - i8(w) as i32;
-                if !(-126..=127).contains(&n) {
+                let Some(n) = to_integer(w) else {
                     self.leave_to(pc, INTERPRET);
                     return true;
-                }
-                let k = self.splat_f(2f32.powi(n));
-                let v = self.b.ins().fmul(a, k);
-                let v = if op == Cflts {
-                    self.b.ins().fcvt_to_sint_sat(I32X4, v)
-                } else {
-                    self.b.ins().fcvt_to_uint_sat(I32X4, v)
                 };
+                let k = self.splat_f(power(n));
+                let v = self.b.ins().fmul(a, k);
+                let v = if op == Cflts { self.b.ins().fcvt_to_sint_sat(I32X4, v) } else { self.unsigned(v) };
                 self.set(t, v)
             }
             Fesd => {
@@ -1987,29 +2804,10 @@ impl Translate<'_> {
                 let v = self.b.ins().fvpromote_low(v);
                 self.set(t, v)
             }
-            Frds => {
-                let a = self.d(ra(w));
-                let v = self.b.ins().fvdemote(a);
-                let v = self.cast(I8X16, v);
-                let zero = self.number(I8X16, 0);
-                let v = self.shuffle(v, zero, [16, 16, 16, 16, 0, 1, 2, 3, 16, 16, 16, 16, 4, 5, 6, 7]);
-                let v = self.cast(F32X4, v);
-                self.set_f(t, v)
-            }
-
-            Dfa => two!(F64X2, fadd),
-            Dfs => two!(F64X2, fsub),
-            Dfm => two!(F64X2, fmul),
-            Dfma | Dfms | Dfnms | Dfnma => {
-                let (a, b, mut c) = (self.d(ra(w)), self.d(rb(w)), self.d(t));
-                if matches!(op, Dfms | Dfnms) {
-                    c = self.b.ins().fneg(c);
-                }
-                let mut v = self.b.ins().fma(a, b, c);
-                if matches!(op, Dfnms | Dfnma) {
-                    v = self.b.ins().fneg(v);
-                }
-                self.set(t, v)
+            // They round otherwise than singles, and the game hardly uses them.
+            Frds | Dfa | Dfs | Dfm | Dfma | Dfms | Dfnms | Dfnma => {
+                self.leave_to(pc, INTERPRET);
+                return true;
             }
             Fscrrd => {
                 let v = self.number(I32X4, 0);
@@ -2019,6 +2817,35 @@ impl Translate<'_> {
             Rdch | Wrch | Rchcnt if self.pure => {
                 self.leave_to(pc, INTERPRET);
                 return true;
+            }
+            Rdch if self.calls.answers && ra(w) == 24 => {
+                let slots = self.b.ins().load(self.pointer, MemFlags::trusted(), self.p[2], 0);
+                let zero = self.constant(0);
+                // Without a request the answer is the mask.
+                let get = |s: &mut Self, n: usize| s.b.ins().load(I32, MemFlags::trusted(), slots, n as i32 * 4);
+                let (asked, tags, mask) = (get(self, ASKED), get(self, TAGS), get(self, 6));
+                let v = self.b.ins().select(asked, tags, mask);
+                self.b.ins().store(MemFlags::trusted(), zero, slots, ASKED as i32 * 4);
+                self.set_first(t, v)
+            }
+            Rdch if self.calls.answers && ra(w) == 27 => {
+                let slots = self.b.ins().load(self.pointer, MemFlags::trusted(), self.p[2], 0);
+                let v = self.b.ins().load(I32, MemFlags::trusted(), slots, ATOMIC as i32 * 4);
+                let none = self.b.ins().icmp_imm_u(IntCC::Equal, v, 0);
+                self.branch(none, |s| s.leave_to(pc, INTERPRET));
+                let zero = self.constant(0);
+                self.b.ins().store(MemFlags::trusted(), zero, slots, ATOMIC as i32 * 4);
+                let v = self.b.ins().iadd_imm_u(v, u32::MAX as i64);
+                self.set_first(t, v)
+            }
+            Wrch if self.calls.answers && ra(w) == 23 => {
+                let slots = self.b.ins().load(self.pointer, MemFlags::trusted(), self.p[2], 0);
+                let mask = self.b.ins().load(I32, MemFlags::trusted(), slots, 6 * 4);
+                let open = self.b.ins().load(I32, MemFlags::trusted(), slots, OPEN as i32 * 4);
+                let v = self.b.ins().band_not(mask, open);
+                let one = self.constant(1);
+                self.b.ins().store(MemFlags::trusted(), v, slots, TAGS as i32 * 4);
+                self.b.ins().store(MemFlags::trusted(), one, slots, ASKED as i32 * 4);
             }
             Rdch => {
                 let (c, at) = (self.constant(ra(w) as u32), self.constant(pc));
@@ -2035,6 +2862,9 @@ impl Translate<'_> {
             }
             Wrch => {
                 let v = self.first(t);
+                if matches!(ra(w) as u32, COMMAND | LIST_GO_ON) {
+                    self.mark();
+                }
                 let (c, at) = (self.constant(ra(w) as u32), self.constant(pc));
                 let r = self.call(self.calls.write, &[self.p[2], c, v, at], I32);
                 if matches!(ra(w) as u32, COMMAND | LIST_GO_ON) {
@@ -2079,16 +2909,17 @@ mod tests {
         fn fail(&mut self, _: &Registers, _: u32, _: &str) {}
     }
 
-    #[repr(C, align(128))]
-    struct Memory([u8; LS_SIZE as usize], [u8; (LS_ROOM - LS_SIZE) as usize]);
+    /// A local store, and the mapping it lies in.
+    struct Memory(&'static mut [u8], mech_memory::Mirror);
     impl Memory {
-        fn pointer(&mut self) -> *mut u8 {
-            (&raw mut *self).cast()
+        fn middle(&self) -> *mut u8 {
+            self.1.middle()
         }
     }
-    fn memory() -> Box<Memory> {
-        // SAFETY: all zeros is a valid array of bytes.
-        unsafe { Box::new_zeroed().assume_init() }
+    fn memory() -> Memory {
+        let m = store().unwrap();
+        // SAFETY: the mapping has room for this, and both are dropped together.
+        Memory(unsafe { std::slice::from_raw_parts_mut(m.middle(), LS_SIZE as usize) }, m)
     }
 
     struct Random(u64);
@@ -2139,7 +2970,7 @@ mod tests {
         for &(op, name, bits, code) in TABLE {
             for round in 0..40 {
                 let l = Library::default();
-                let (mut m1, mut m2) = (memory(), memory());
+                let (m1, m2) = (memory(), memory());
                 for b in m1.0[0x1000..].chunks_mut(8) {
                     b.copy_from_slice(&random.next().to_le_bytes());
                 }
@@ -2156,7 +2987,7 @@ mod tests {
                 }
                 // The instruction, then a stop. Everything else in reach is zero, which is a stop too.
                 m1.0[0x100..0x104].copy_from_slice(&w.to_be_bytes());
-                m2.0.copy_from_slice(&m1.0);
+                m2.0.copy_from_slice(m1.0);
                 let mut s1 = Registers { pc: 0x100, ..Default::default() };
                 for r in s1.r.iter_mut() {
                     *r = if is_double(op) {
@@ -2177,7 +3008,7 @@ mod tests {
                 }
                 let mut s2 = s1.clone();
                 // SAFETY: aligned blocks of the right size that outlive the stores.
-                let (mut a, mut b) = unsafe { (LocalStore::new(m1.pointer()), LocalStore::new(m2.pointer())) };
+                let (mut a, mut b) = unsafe { (LocalStore::new(m1.middle()), LocalStore::new(m2.middle())) };
                 interp::run(&mut s1, &mut a, &mut Nothing, 1000);
                 run(&l, &mut s2, &mut b, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
                 if s1.r != s2.r || m1.0 != m2.0 {
@@ -2204,7 +3035,7 @@ mod tests {
         let floats: Vec<_> =
             plain.iter().filter(|t| is_float(t.0) || matches!(t.0, Op::Csflt | Op::Cuflt | Op::Fi)).collect();
         for round in 0..400 {
-            let (mut m1, mut m2) = (memory(), memory());
+            let (m1, m2) = (memory(), memory());
             let mut listing = String::new();
             for n in 0..60 {
                 let k = random.next() as usize;
@@ -2231,11 +3062,11 @@ mod tests {
             // All of it, and if that differs, shorter ones to find the instruction.
             let mut differs = |count: usize| {
                 let l = Library::default();
-                m2.0.copy_from_slice(&m1.0);
+                m2.0.copy_from_slice(m1.0);
                 m2.0[0x100 + count * 4..0x104 + count * 4].fill(0);
                 let (mut s1, mut s2) = (start.clone(), start.clone());
                 // SAFETY: an aligned block of the right size that outlives the store. No instruction here writes to it.
-                let mut ls = unsafe { LocalStore::new(m2.pointer()) };
+                let mut ls = unsafe { LocalStore::new(m2.middle()) };
                 interp::run(&mut s1, &mut ls, &mut Nothing, 1000);
                 run(&l, &mut s2, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
                 let wrong = (0..128).find(|n| s1.r[*n] != s2.r[*n]);
@@ -2258,7 +3089,7 @@ mod tests {
     #[test]
     fn a_program_can_change_itself() {
         let l = Library::default();
-        let mut m = memory();
+        let m = memory();
         let field = |op: Op| TABLE.iter().find(|t| t.0 == op).map(|t| t.3 << (32 - t.2)).unwrap();
         let ai = |t: u32, a: u32, v: i32| field(Op::Ai) | (v as u32 & 0x3ff) << 14 | a << 7 | t;
         let bi = |a: u32| field(Op::Bi) | a << 7;
@@ -2277,7 +3108,7 @@ mod tests {
         s.r[6] = 0x400 << 96;
         s.r[7] = (ai(4, 4, 7) as u128) << 96 | (bi(6) as u128) << 64;
         // SAFETY: as above.
-        let mut ls = unsafe { LocalStore::new(m.pointer()) };
+        let mut ls = unsafe { LocalStore::new(m.middle()) };
         run(&l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
         assert_eq!(s.preferred(4), 5 + 7 + 7);
     }
@@ -2303,7 +3134,7 @@ mod tests {
             put(&mut m, 8, &[ai(4, 4, step), ai(3, 3, -1), back]);
             let mut s = Registers::default();
             // SAFETY: as above.
-            let mut ls = unsafe { LocalStore::new(m.pointer()) };
+            let mut ls = unsafe { LocalStore::new(m.middle()) };
             run(&l, &mut s, &mut ls, &mut Nothing, &AtomicBool::new(false), &AtomicU32::new(0)).unwrap();
             assert_eq!(s.preferred(4), sum);
         }

@@ -1,6 +1,7 @@
 //! Measures and checks regions of SPU programs with states kept by `samples` of `MECH_CONTROL`:
 //! `spu_replay <folder> [share] [plain]`. Checks all of them, then measures the regions that take this share of the
-//! time. `plain` leaves out what regions assume.
+//! time. `plain` leaves out what regions assume. With `REPLAY_CODE=<folder>` the host's instructions of the measured
+//! regions are written there as `<address>-<number>.bin`.
 
 use mech_codegen::spu::{Library, sample::Sample};
 use rayon::prelude::*;
@@ -36,6 +37,13 @@ fn main() -> anyhow::Result<()> {
         println!("{}: region {:#x}: {}", f.display(), m.pc, e.chars().take(600).collect::<String>());
     }
     let wrong = wrong.len();
+    let mut back: BTreeMap<u32, usize> = BTreeMap::new();
+    for (_, m) in rough.iter().filter(|r| r.1.back > 0) {
+        *back.entry(m.pc).or_default() += 1;
+    }
+    if !back.is_empty() {
+        println!("states with a single that is no number to the host: {back:x?}");
+    }
     // The rough times, taken while everything else ran, only say which regions to look at.
     let mut parts: BTreeMap<u32, f64> = BTreeMap::new();
     for (f, m) in &rough {
@@ -54,6 +62,12 @@ fn main() -> anyhow::Result<()> {
         let n = number(f).unwrap_or(0);
         if parts.iter().any(|p| p.0 == n) {
             let m = Sample::read(f)?.measure(&library, 15, false)?;
+            if let Some(to) = std::env::var_os("REPLAY_CODE") {
+                std::fs::write(std::path::Path::new(&to).join(format!("{:05x}-{n:04}.bin", m.pc)), &m.code)?;
+                let path = Sample::read(f)?.path(m.end)?;
+                let text: String = path.iter().map(|(pc, n)| format!("{pc:05x} {n}\n")).collect();
+                std::fs::write(std::path::Path::new(&to).join(format!("{:05x}-{n:04}.path", m.pc)), text)?;
+            }
             let s = sums.entry(n).or_default();
             (s.pc, s.size, s.ticks, s.states) = (m.pc, m.instructions, s.ticks + m.ticks, s.states + 1);
         }
@@ -62,7 +76,7 @@ fn main() -> anyhow::Result<()> {
     let mut list: Vec<_> = sums.iter().map(|(n, s)| (s.ticks as f64 / s.states as f64 * counts[n], n, s)).collect();
     list.sort_by(|a, b| b.0.total_cmp(&a.0));
     let all: f64 = list.iter().map(|l| l.0).sum();
-    for (ticks, n, s) in list.iter().take(30) {
+    for (ticks, n, s) in list.iter() {
         let each = s.ticks / s.states as u64;
         println!(
             "{:05x} {:4} instructions: {:7} times, {each:7} ticks each, {:4.1}%",

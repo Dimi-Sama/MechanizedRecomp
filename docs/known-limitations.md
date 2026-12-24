@@ -22,7 +22,7 @@
   stutter. What a run needed is written down and prepared at the next start; PPU code is compiled at every start.
 - `MECH_RATE` changes a few instructions of the game before it is compiled (`crates/mech-runtime/src/rate.rs`). It has been tried
   in the first mission only. Anything in missions that counts pictures instead of time would run too fast; nothing like that
-  has been seen yet. The heaviest view reaches about 43 pictures a second, not 60.
+  has been seen yet. The heaviest view reaches about 51 pictures a second, not 60.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
 - On Linux every texture is read again for each picture, because there the runtime cannot tell which pages were written.

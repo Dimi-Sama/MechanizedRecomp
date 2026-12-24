@@ -3,7 +3,7 @@
 use super::{EVENT_EXCEPTION, EVENT_USER, GROUP_WINDOW, Group, Spu, WINDOW_STEP};
 use crate::lv2::{EBUSY, ENOTCONN};
 use crate::{lv2, mem, stop, thread};
-use mech_spu::interp::{self, Environment, LS_SIZE, LocalStore, Registers};
+use mech_spu::interp::{self, ASKED, ATOMIC, Environment, LS_SIZE, LocalStore, OPEN, Registers, Slots, TAGS};
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
@@ -20,7 +20,7 @@ const MAILBOX: u32 = 0x10;
 struct Last {
     spu: u32,
     registers: *const Registers,
-    slots: *const [u32; 7],
+    slots: *const Slots,
     code: *const u32,
 }
 thread_local! {
@@ -50,13 +50,10 @@ struct Unit<'a> {
     me: &'a Spu,
     group: &'a Group,
     /// Channels 16 to 22. First the parameters of the next copy command: local address, high and low effective address,
-    /// size, tag. Last the tag mask.
-    slots: [u32; 7],
+    /// size, tag. Then the tag mask, and what [`Slots`] says.
+    slots: Slots,
     /// The last copy command.
     code: u32,
-    /// Pending answer to a tag status request.
-    tag_status: Option<u32>,
-    atomic_status: Option<u32>,
     /// Events that the program has read but not acknowledged.
     told: u32,
     /// List commands that stopped at an element: tag, and the rest of the list.
@@ -110,10 +107,8 @@ pub fn run(me: &Spu, group: &Group, entry: u32, args: [u64; 4]) {
     let mut u = Unit {
         me,
         group,
-        slots: [0; 7],
+        slots: [0; 11],
         code: 0,
-        tag_status: None,
-        atomic_status: None,
         told: 0,
         stalled: Vec::new(),
         stall_status: 0,
@@ -270,8 +265,12 @@ impl Unit<'_> {
             mem::write_lines(ea, here);
         } else if put {
             there.copy_from_slice(here);
-        } else if here != there {
+        } else if size & 15 == 0 {
             // Programs often load the code again that is still there. It need not be looked at anew.
+            if mem::update(here, there) {
+                ls.note(local, size);
+            }
+        } else if here != there {
             here.copy_from_slice(there);
             ls.note(local, size);
         }
@@ -312,12 +311,20 @@ impl Unit<'_> {
             if head >> 31 != 0 {
                 self.stall_status |= 1 << l.tag;
                 self.stalled.push(l);
+                self.count_open();
                 return;
             }
             if l.left > 0 {
                 l.local = l.local & !15 | ls.word(l.list + 4) & 15;
             }
         }
+    }
+
+    fn count_open(&mut self) {
+        self.slots[OPEN] = self.stalled.iter().fold(0, |m, l| m | 1 << l.tag);
+    }
+    fn answer_atomic(&mut self, v: u32) {
+        self.slots[ATOMIC] = v + 1;
     }
 
     fn command(&mut self, s: &Registers, ls: &mut LocalStore, code: u32) {
@@ -328,12 +335,12 @@ impl Unit<'_> {
         if traced(self.me.id) {
             eprintln!("{:9.4} {}", thread::since_boot().as_secs_f64(), last_command().unwrap());
         }
-        let tag = tag & 31;
         match code & 0xff {
             // Put and get, with their fence, barrier and result forms: every command is finished before the next.
             0x20..=0x22 | 0x30..=0x32 | 0x40..=0x42 => self.copy(ls, code & 0x40 == 0, local, low, size),
             0x24..=0x26 | 0x34..=0x36 | 0x44..=0x46 => {
                 let put = if code & 0x40 == 0 { 0x20 } else { 0 };
+                let tag = tag & 31;
                 let list = low & (LS_SIZE - 1) & !7;
                 let local = local & !15 | ls.word(list + 4) & 15;
                 self.list(ls, Stalled { tag, code: put, local, list, left: size });
@@ -345,16 +352,16 @@ impl Unit<'_> {
                 ls.bytes(local & !127, 128).copy_from_slice(&self.seen.0);
                 ls.note(local & !127, 128);
                 self.line = Some(at);
-                self.atomic_status = Some(4);
+                self.answer_atomic(4);
             }
             // Put a line if the reservation still holds.
             0xb4 => {
                 let at = low & !127;
                 let (mut ok, mut same) = (false, false);
                 if let Some(reserved) = self.line.take() {
-                    let seen = &self.seen.0;
-                    let new = &*ls.bytes(local & !127, 128);
-                    same = new == seen;
+                    let mut new = mem::Line([0; 128]);
+                    new.0.copy_from_slice(ls.bytes(local & !127, 128));
+                    same = new == self.seen;
                     if reserved != at {
                     } else if same {
                         // Only asks whether the line is still the same.
@@ -362,8 +369,9 @@ impl Unit<'_> {
                         mem::read_line(at, &mut now);
                         ok = now == self.seen;
                     } else {
+                        let (seen, new) = (self.seen.doublewords(), new.doublewords());
                         let _l = mem::lock_line(at);
-                        ok = mem::bytes(at, 128) == seen && replace_line(at, seen, new, true);
+                        ok = replace_line(at, &seen, &new, true);
                     }
                     if reserved == at && !ok {
                         self.told &= !LINE_LOST;
@@ -371,7 +379,7 @@ impl Unit<'_> {
                     }
                 }
                 if ok {
-                    if LOGGED.is_some() {
+                    if *LOGS {
                         let new = (*ls.bytes(local & !127, 128)).try_into().unwrap();
                         keep(self.me.id, What::Line { at, pc: s.pc, lines: Box::new([self.seen.0, new]) });
                     }
@@ -379,19 +387,21 @@ impl Unit<'_> {
                         mem::line_changed(at);
                     }
                 }
-                self.atomic_status = Some(!ok as u32);
+                self.answer_atomic(!ok as u32);
             }
             // Put a line without a condition, at once or queued.
             0xb0 | 0xb8 => {
                 let at = low & !127;
                 {
+                    let mut new = mem::Line([0; 128]);
+                    new.0.copy_from_slice(ls.bytes(local & !127, 128));
                     let _l = mem::lock_line(at);
-                    let seen: [u8; 128] = (*mem::bytes(at, 128)).try_into().unwrap();
-                    store_line(at, &seen, ls.bytes(local & !127, 128));
+                    let seen = mem::line(at).each_ref().map(|d| d.load(Ordering::SeqCst));
+                    replace_line(at, &seen, &new.doublewords(), false);
                 }
                 mem::line_changed(at);
                 if code & 0xff == 0xb0 {
-                    self.atomic_status = Some(2);
+                    self.answer_atomic(2);
                 }
             }
             // Send a signal: a copy of one word to a signal register.
@@ -401,6 +411,40 @@ impl Unit<'_> {
             0x80 | 0x81 | 0x89 | 0x8d | 0x8f | 0xf0 => {}
             _ => stop(&format!("SPU copy command {code:#x} at {:#x} is not implemented", s.pc)),
         }
+    }
+
+    /// Channels that are written now and then.
+    #[inline(never)]
+    fn write_other(&mut self, s: &mut Registers, ls: &mut LocalStore, channel: u32, v: u32) -> Option<()> {
+        let me = self.me;
+        match channel {
+            1 => self.event_mask = v,
+            2 => (self.events, self.told) = (self.events & !v, self.told & !v),
+            7 => self.decrementer = (v, thread::timebase()),
+            14 => s.srr0 = v,
+            16..=20 | 22 => self.slots[channel as usize - 16] = v,
+            // Every command is finished, except lists that stopped.
+            23 => {
+                self.slots[TAGS] = self.slots[6] & !self.slots[OPEN];
+                self.slots[ASKED] = 1;
+            }
+            26 => {
+                if let Some(n) = self.stalled.iter().position(|l| l.tag == v & 31) {
+                    let l = self.stalled.remove(n);
+                    self.count_open();
+                    self.list(ls, l);
+                }
+            }
+            28 => {
+                self.wait(channel, || (me.outbox.len() < me.outbox.room).then_some(()))?;
+                me.outbox.list.lock().unwrap().push_back(v);
+            }
+            30 => self.interrupt(v),
+            // Bookmarks and start and stop marks for a performance monitor, which only measures if one is attached.
+            69..=71 => {}
+            _ => stop(&format!("SPU writes {v:#x} to channel {channel} at {:#x}", s.pc)),
+        }
+        Some(())
     }
 
     // Kernel requests -------------------------------------------------------------------------------------------------
@@ -463,20 +507,20 @@ impl Unit<'_> {
 }
 
 /// Writes the doublewords that differ, so that a neighbour's plain store to another part of the line survives.
-fn store_line(at: u32, seen: &[u8; 128], new: &[u8]) {
-    replace_line(at, seen, new, false);
-}
-/// The same as long as the first of them is still what was seen. Programs mix conditional stores on one processor with
-/// plain stores on another, which take no lock here. A plain store that is found at a later doubleword counts as coming
-/// after this one, and stays.
-fn replace_line(at: u32, seen: &[u8; 128], new: &[u8], careful: bool) -> bool {
+///
+/// If `careful`, only as long as the line is what was seen. Programs mix conditional stores on one processor with plain
+/// stores on another, which take no lock here. A plain store that is found when a later doubleword is written counts as
+/// coming after this one, and stays.
+fn replace_line(at: u32, seen: &[u64; 16], new: &[u64; 16], careful: bool) -> bool {
+    let line = mem::line(at);
+    if careful && (0..16).fold(0, |d, n| d | line[n].load(Ordering::SeqCst) ^ seen[n]) != 0 {
+        return false;
+    }
     let mut first = true;
-    for n in (0..128).step_by(8).filter(|n| seen[*n..n + 8] != new[*n..n + 8]) {
-        let [old, v] = [&seen[..], new].map(|d| u64::from_ne_bytes(d[n..n + 8].try_into().unwrap()));
-        let to = mem::atomic64(at + n as u32);
+    for n in (0..16).filter(|n| seen[*n] != new[*n]) {
         if !careful {
-            to.store(v, Ordering::SeqCst);
-        } else if to.compare_exchange(old, v, Ordering::SeqCst, Ordering::SeqCst).is_err() && first {
+            line[n].store(new[n], Ordering::SeqCst);
+        } else if line[n].compare_exchange(seen[n], new[n], Ordering::SeqCst, Ordering::SeqCst).is_err() && first {
             return false;
         }
         first = false;
@@ -491,6 +535,7 @@ static AWAKE: LazyLock<Duration> = LazyLock::new(|| {
 });
 
 impl Environment for Unit<'_> {
+    const ANSWERS: bool = true;
     fn read_channel(&mut self, s: &mut Registers, _: &mut LocalStore, channel: u32) -> Option<u32> {
         self.pc.set(s.pc);
         let me = self.me;
@@ -506,14 +551,14 @@ impl Environment for Unit<'_> {
             12 => Some(self.slots[6]),
             13 => Some(0),
             15 => Some(s.srr0),
-            24 => Some(self.tag_status.take().unwrap_or(self.slots[6])),
+            24 => Some(if std::mem::take(&mut self.slots[ASKED]) != 0 { self.slots[TAGS] } else { self.slots[6] }),
             25 => {
                 if self.stall_status == 0 {
                     stop(&format!("SPU waits for a stalled list at {:#x}, but none is", s.pc));
                 }
                 Some(std::mem::take(&mut self.stall_status))
             }
-            27 => match self.atomic_status.take() {
+            27 => match std::mem::take(&mut self.slots[ATOMIC]).checked_sub(1) {
                 Some(v) => Some(v),
                 None => stop(&format!("SPU waits for an atomic command at {:#x}, but there was none", s.pc)),
             },
@@ -522,40 +567,17 @@ impl Environment for Unit<'_> {
         }
     }
 
+    #[inline]
     fn write_channel(&mut self, s: &mut Registers, ls: &mut LocalStore, channel: u32, v: u32) -> Option<()> {
         self.pc.set(s.pc);
-        let me = self.me;
-        match channel {
-            1 => self.event_mask = v,
-            2 => (self.events, self.told) = (self.events & !v, self.told & !v),
-            7 => self.decrementer = (v, thread::timebase()),
-            14 => s.srr0 = v,
-            16..=20 | 22 => self.slots[channel as usize - 16] = v,
-            21 => self.command(s, ls, v),
-            // Every command is finished, except lists that stopped.
-            23 => {
-                let open = self.stalled.iter().fold(0, |m, l| m | 1 << l.tag);
-                self.tag_status = Some(self.slots[6] & !open);
-            }
-            26 => {
-                if let Some(n) = self.stalled.iter().position(|l| l.tag == v & 31) {
-                    let l = self.stalled.remove(n);
-                    self.list(ls, l);
-                }
-            }
-            28 => {
-                self.wait(channel, || (me.outbox.len() < me.outbox.room).then_some(()))?;
-                me.outbox.list.lock().unwrap().push_back(v);
-            }
-            30 => self.interrupt(v),
-            // Bookmarks and start and stop marks for a performance monitor, which only measures if one is attached.
-            69..=71 => {}
-            _ => stop(&format!("SPU writes {v:#x} to channel {channel} at {:#x}", s.pc)),
+        if channel == 21 {
+            self.command(s, ls, v);
+            return Some(());
         }
-        Some(())
+        self.write_other(s, ls, channel, v)
     }
 
-    fn slots(&mut self) -> Option<&mut [u32; 7]> {
+    fn slots(&mut self) -> Option<&mut Slots> {
         Some(&mut self.slots)
     }
 
@@ -566,9 +588,9 @@ impl Environment for Unit<'_> {
             3 | 4 => me.signals.lock().unwrap()[channel as usize - 3].1 as u32,
             21 => 16,
             23 => 1,
-            24 => self.tag_status.is_some() as u32,
+            24 => self.slots[ASKED],
             25 => (self.stall_status != 0) as u32,
-            27 => self.atomic_status.is_some() as u32,
+            27 => (self.slots[ATOMIC] != 0) as u32,
             28 => (me.outbox.room - me.outbox.len()) as u32,
             29 => me.inbox.len() as u32,
             30 => 1,
@@ -621,6 +643,7 @@ impl Environment for Unit<'_> {
 
 /// With `MECH_SPU_LOG=file`: when programs slept and woke and which lines they replaced, written with the reports.
 static LOGGED: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("MECH_SPU_LOG").ok());
+static LOGS: LazyLock<bool> = LazyLock::new(|| LOGGED.is_some());
 /// Each SPU has a list of its own, and text is made at the end, so that keeping takes little time.
 static LOG: [Mutex<Kept>; 16] = [const { Mutex::new(Kept::new()) }; 16];
 type Kept = std::collections::VecDeque<(Duration, u32, What)>;

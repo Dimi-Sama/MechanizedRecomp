@@ -8,6 +8,7 @@ publish.workspace = true
 mech-analysis.workspace = true
 mech-cache.workspace = true
 mech-elf.workspace = true
+mech-memory.workspace = true
 mech-ppu.workspace = true
 mech-spu.workspace = true
 anyhow.workspace = true
