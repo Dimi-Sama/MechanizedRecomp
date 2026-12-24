@@ -4,6 +4,8 @@
 //! where it happens, and generated code needs no bounds checks: a 32-bit guest address cannot leave the reservation.
 
 mod mirror;
+#[cfg(target_os = "linux")]
+mod pagemap;
 pub use mirror::Mirror;
 
 use anyhow::{Result, ensure};
@@ -150,11 +152,26 @@ mod os {
 
 #[cfg(unix)]
 mod os {
+    /// Pages are watched in pieces of this size, which must not reach into memory of anybody else.
+    pub const ALIGN: usize = 16 << 20;
+
     pub fn reserve(len: usize) -> *mut u8 {
         let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
         // SAFETY: asks for new address space only.
-        let p = unsafe { libc::mmap(std::ptr::null_mut(), len, libc::PROT_NONE, flags, -1, 0) };
-        if p == libc::MAP_FAILED { std::ptr::null_mut() } else { p.cast() }
+        let p = unsafe { libc::mmap(std::ptr::null_mut(), len + ALIGN, libc::PROT_NONE, flags, -1, 0) };
+        if p == libc::MAP_FAILED {
+            return std::ptr::null_mut();
+        }
+        let skip = p.cast::<u8>().align_offset(ALIGN);
+        // SAFETY: gives back what lies before and behind the aligned part, which nothing uses yet.
+        unsafe {
+            let at = p.cast::<u8>().add(skip);
+            if skip > 0 {
+                libc::munmap(p, skip);
+            }
+            libc::munmap(at.add(len).cast(), ALIGN - skip);
+            at
+        }
     }
     /// # Safety
     /// The range must be inside a reservation made by [`reserve`].
@@ -162,10 +179,18 @@ mod os {
         // SAFETY: the caller gives a range inside our own reservation.
         unsafe { libc::mprotect(at.cast(), len, libc::PROT_READ | libc::PROT_WRITE) == 0 }
     }
-    /// Not known here yet. Linux 6.7 has `PAGEMAP_SCAN` for it.
+    /// Lists the pages written since the last call for them, like the function for Windows. `None` where the system cannot
+    /// tell: that takes Linux 6.7.
     ///
     /// # Safety
+    /// The pages must be inside a reservation made by [`reserve`], and committed.
+    #[cfg(target_os = "linux")]
+    pub unsafe fn written(at: *mut u8, pages: usize, found: &mut [*mut core::ffi::c_void]) -> Option<usize> {
+        super::pagemap::written(at, pages, found)
+    }
+    /// # Safety
     /// None needed; the signature is the same for every system.
+    #[cfg(not(target_os = "linux"))]
     pub unsafe fn written(_: *mut u8, _: usize, _: &mut [*mut core::ffi::c_void]) -> Option<usize> {
         None
     }
@@ -182,13 +207,16 @@ mod tests {
     use super::*;
 
     #[test]
-    #[cfg(windows)]
     fn a_write_changes_the_version_of_its_page() {
         let mut m = GuestMemory::new().unwrap();
         m.commit(0x2_0000, 0x4000).unwrap();
         m.get_mut(0x2_0000, 0x4000).unwrap().fill(1);
         let mut w = Watch::new(m.base());
         let (all, last) = (w.version(0x2_0000, 0x4000), w.version(0x2_3000, 0x1000));
+        if cfg!(target_os = "linux") && all.is_none() {
+            eprintln!("this system cannot tell which pages were written");
+            return;
+        }
         assert!(all.is_some());
         assert_eq!(all, w.version(0x2_0000, 0x4000));
         m.get_mut(0x2_1ffc, 4).unwrap().fill(2);

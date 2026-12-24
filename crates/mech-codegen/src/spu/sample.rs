@@ -91,7 +91,6 @@ impl Sample {
         Ok(Sample { state, memory: memory.to_vec() })
     }
 
-    /// Runs the region this state is about to enter, up to the first channel that would do something.
     /// How often each instruction runs until the program is at `end` or meets a channel.
     pub fn path(&self, end: u32) -> Result<std::collections::BTreeMap<u32, u64>> {
         let room = store()?;
@@ -111,6 +110,7 @@ impl Sample {
         }
         Ok(counts)
     }
+    /// Runs the region this state is about to enter, up to the first channel that would do something.
     pub fn measure(&self, l: &Library, rounds: u32, check: bool) -> Result<Measured> {
         let room = [store()?, store()?];
         // SAFETY: made for this, and `room` outlives them.

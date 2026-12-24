@@ -174,3 +174,88 @@ The run before this entry had given 22 to 24 ms for the first line. The computer
 the same day compare. In the replay, regions of the vertex SPUs take 23 % less time and those of the command SPU 35 % less.
 
 **Not tried.** A Steam Deck, other missions, and listening to the sound.
+
+## 2026-12-24, evening: the busiest loops written for the host
+
+**Did.**
+- `spu/native.rs` has eight loops of the game's SPU programs, written by hand with AVX2: positions and normals moved by bones (five
+  loops), positions brought to the screen, triangles that cannot be seen left out, and numbers of a few bits unpacked.
+- The translator knows a loop by a hash of its instructions, so no code of the game is in the repository. It calls the function on
+  the way into the loop. The function does all rounds but the last, and the translated loop does that one, so all registers end
+  up as on the console.
+- A function looks at the registers, constants and memory areas it relies on first. If anything differs, it does nothing and the
+  translated loop does all rounds. The same happens without AVX2 and FMA, or with `MECH_SPU_TRANSLATE=1`.
+
+**Found.**
+- Rust does not inline code for AVX2 into its generic functions such as `map` and `zip`. The first version of the triangle loop
+  called a function for each instruction and was slower than the translated one. `each!` stands in for them now.
+- The last two rounds of the triangle loop load indices that are none. The first version refused every list because of them.
+
+- States kept from the game had never reached two of the eight loops (one and three vectors per vertex). Breaking each loop on
+  purpose showed that. States with real registers and random memory reach all of them.
+- These random states also showed a check that the triangle loop lacked: whether the indices that the program had already loaded are
+  still those in memory.
+
+**Compared.** With the interpreter, in the registers that anything still reads and in memory:
+- the 3,168 states from before: no differences;
+- 4,814 new states of the regions with these loops, after walking, after turning, and flying: no differences;
+- 925 states with random numbers, among them infinities, denormals and negative zeros: five differ, with and without the native
+  loops. Their headers ask for 13,568 vertices, so the program writes over its own code.
+
+A run of 154 s with `MECH_SPU_CHECK=1` met no difference either, but it is too slow to get to the mission, and none of these loops
+ran in it.
+The pictures of both views look right.
+
+**Measured** (alone, except where noted; versions in turn, 8 and 4 seconds each):
+
+| Version | Start of the mission | Turned away |
+|---|---|---|
+| new, another program running beside it | 15.6 ms | 6.9 ms |
+| before (`629389d`), a program of about half a core beside it | 19.8 ms | 10.4 ms |
+| new | 12.0 ms | 5.9 ms |
+| before | 16.9 ms | 8.0 ms |
+| new, with the added check, later | 12.4 ms | 5.8 ms |
+
+The third and fourth run are the cleanest pair: 83 pictures a second instead of 59 at the start of the mission. In the replay the
+regions of the vertex SPUs take 2,789 million ticks, before 6,340.
+
+**Not tried.** A Steam Deck, whose processor has AVX2 but runs it slower. Other missions may use loops that are not among the
+eight. The European version has the same eight loops, byte for byte, but has not been started with them.
+
+## 2026-12-24, night: first runs on a Steam Deck
+
+**Did.**
+- Linked the first Linux program, on Windows, with clang and lld against the system libraries of the Deck (SteamOS 3.9.8, Linux
+  7.2, RADV). All 62 tests that exist there passed on it, and so did 154 kept SPU states, with and without the native loops.
+- `mech-memory/src/pagemap.rs`: on Linux 6.7 and later the runtime now knows which pages were written (`userfaultfd` with
+  asynchronous write protection, `PAGEMAP_SCAN`), so textures are no longer read again for every picture.
+- SPU programs that start get the region tables of one that ended, instead of filling 1 MB of new ones. Looking for a region no
+  longer copies the lists that only the compiler needs.
+- `MECH_PROFILE` on Linux names the generated code for `perf`.
+
+**Found.**
+- The first mission starts and runs. The pictures of both views look right.
+- SPU threads use about three quarters of the processor time, four of them at nearly 90 % each. No single place stands out: about
+  half is translated code in many regions of at most 2 % each; the rest is native loops, copies, and going from region to region.
+- The Deck is at its limit of 15 W. The graphics chip reported 200 MHz most of the time, of 1,600 possible.
+- With an empty cache the program starts too slowly for the script that presses the buttons, and two runs measured a menu at 240
+  pictures per second. Runs now start with a filled cache and only count if pixel counts show that the mission was drawn.
+
+**Measured** on the Deck, charging, without a window, `MECH_RATE=60` and the limit lifted for the measurement, 8 and 4 seconds:
+
+| Version | Start of the mission | Turned away |
+|---|---|---|
+| first Linux program | 36.4 ms | 18.8 ms |
+| with known pages | 36.4, 36.0 ms | 18.6, 18.3 ms |
+| with kept tables as well | 34.6, 33.6 ms | 17.7, 17.7 ms |
+| the same without native loops | 52.6 ms | 27.4 ms |
+
+A run in full screen took 40.2 and 19.2 ms with `perf` watching; runs without a window took 38.5 to 38.7 and 18.3 to 18.6 ms with
+it. Known pages save the drawing thread about 2 ms, but it waits for the SPUs anyway. One run on the development computer
+with the last version took 11.8 and 5.5 ms.
+
+**Compared.** 7,982 kept states against the interpreter with the last version: no differences. `MECH_SPU_CHECK=1` was not run
+again.
+
+**Not tried.** Playing by hand on the Deck, its controls and sound, battery, Gaming Mode, and anything after the first seconds of
+the mission.

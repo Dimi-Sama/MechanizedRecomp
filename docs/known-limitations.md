@@ -22,10 +22,10 @@
   stutter. What a run needed is written down and prepared at the next start; PPU code is compiled at every start.
 - `MECH_RATE` changes a few instructions of the game before it is compiled (`crates/mech-runtime/src/rate.rs`). It has been tried
   in the first mission only. Anything in missions that counts pictures instead of time would run too fast; nothing like that
-  has been seen yet. The heaviest view reaches about 51 pictures a second, not 60.
+  has been seen yet. The heaviest view reached 64 to 83 pictures a second on the development computer.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
-- On Linux every texture is read again for each picture, because there the runtime cannot tell which pages were written.
+- Before Linux 6.7 every texture is read again for each picture, because there the runtime cannot tell which pages were written.
 
 ## Tools and code
 
@@ -36,6 +36,7 @@
 - Known differences from the console: `vrefp`/`vrsqrtefp` are exact instead of estimates; denormals are not flushed; FPSCR status
   bits are not set; NaN bits can differ; `stfs` rounds a value that is not a single, where the console truncates.
 - C++ exceptions and `longjmp` of the guest are not supported.
-- Linux: not run there, nor on a Steam Deck.
+- Linux: run on one Steam Deck only, linked on Windows against that system's libraries. There are no reports of guest faults
+  there, and `MECH_PROFILE` only names generated code for `perf`.
 - Function pairs between regions are matched on instructions only, not on the data they refer to.
 - 6,131 words of the code segments are never reached by the analysis and are not compiled.

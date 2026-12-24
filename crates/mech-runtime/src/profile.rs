@@ -1,5 +1,7 @@
 //! Where the threads spend their time. `MECH_PROFILE=file` looks at every thread a thousand times per second and writes
 //! what it found there every few seconds.
+//!
+//! On Linux it only writes the names of the generated code to `/tmp/perf-<process>.map`, where `perf report` looks for them.
 
 #[cfg(windows)]
 mod sampler {
@@ -298,7 +300,23 @@ pub use sampler::{start, watch};
 pub fn watch(_: &str, _: Option<std::sync::Arc<crate::thread::Ppu>>, _: Option<std::sync::Arc<crate::spu::Spu>>) {}
 #[cfg(not(windows))]
 pub fn start() {
-    if std::env::var_os("MECH_PROFILE").is_some() {
-        eprintln!("note: MECH_PROFILE only works on Windows; use perf here");
+    use std::fmt::Write;
+    if std::env::var_os("MECH_PROFILE").is_none() {
+        return;
     }
+    let file = format!("/tmp/perf-{}.map", std::process::id());
+    eprintln!("names of the generated code go to {file}");
+    std::thread::spawn(move || {
+        loop {
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let mut text = String::new();
+            for (at, len, guest) in crate::fault::guest_functions() {
+                let _ = writeln!(text, "{at:x} {len:x} program_{guest:x}");
+            }
+            for (at, pc) in crate::spu::LIBRARY.places() {
+                let _ = writeln!(text, "{:x} {:x} SPU_{pc:05x}", at.start, at.len());
+            }
+            let _ = std::fs::write(&file, text);
+        }
+    });
 }

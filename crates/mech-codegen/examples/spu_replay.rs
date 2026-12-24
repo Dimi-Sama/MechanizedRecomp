@@ -33,7 +33,7 @@ fn main() -> anyhow::Result<()> {
     let check = |f: &std::path::PathBuf| Ok((f.clone(), Sample::read(f)?.measure(&library, 3, true)?));
     let rough = files.par_iter().map(check).collect::<anyhow::Result<Vec<_>>>()?;
     let wrong: Vec<_> = rough.iter().filter_map(|(f, m)| Some((f, m, m.wrong.as_ref()?))).collect();
-    for (f, m, e) in wrong.iter().take(3) {
+    for (f, m, e) in wrong.iter().take(20) {
         println!("{}: region {:#x}: {}", f.display(), m.pc, e.chars().take(600).collect::<String>());
     }
     let wrong = wrong.len();

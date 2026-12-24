@@ -63,6 +63,14 @@ pub fn guest_function(host: usize) -> Option<u32> {
     Some(p.offsets.get(n.checked_sub(1)?)?.1)
 }
 
+/// Host address, length and guest address of every compiled function.
+#[cfg(not(windows))]
+pub fn guest_functions() -> Vec<(usize, usize, u32)> {
+    let p = thread::program();
+    let ends = p.offsets.iter().skip(1).map(|o| o.0 as usize).chain([p.image.code.len()]);
+    p.offsets.iter().zip(ends).map(|(o, end)| (p.loaded.start() + o.0 as usize, end - o.0 as usize, o.1)).collect()
+}
+
 #[cfg(windows)]
 pub fn install() {
     use windows_sys::Win32::Foundation::*;

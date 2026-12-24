@@ -7,6 +7,7 @@
 //!
 //! A register is held as the little-endian number that the big-endian register spells: its first word is lane 3.
 
+mod native;
 mod order;
 pub mod sample;
 
@@ -209,6 +210,34 @@ impl Recent {
     }
 }
 
+/// Which regions a program entered lately. Some programs start hundreds of times per second, so the next one gets what the
+/// last one leaves: most likely it is the same program.
+struct Tables {
+    /// The region each address led to last, and when it was compared with memory.
+    recent: Vec<Option<(Arc<Region>, u32)>>,
+    latest: Vec<Recent>,
+    changes: Changes,
+}
+const LATEST: usize = 512;
+/// Tables count changes. Those that counted this many are not used again.
+const WORN: u32 = 1 << 30;
+impl Tables {
+    fn new() -> Tables {
+        Tables {
+            recent: vec![None; LS_SIZE as usize / 4],
+            latest: vec![Recent::NONE; LATEST],
+            changes: Changes { at: [0; PARTS], eight: [0; PARTS / 8], now: 0 },
+        }
+    }
+    /// For another local store: all of it counts as changed just now, so every region is compared before it is used.
+    fn begin(&mut self) {
+        let c = &mut self.changes;
+        c.now += 1;
+        c.at.fill(c.now);
+        c.eight.fill(c.now);
+    }
+}
+
 /// What a new version of a region may take for granted.
 struct Trust {
     /// Constants in memory.
@@ -238,6 +267,8 @@ pub struct Library {
     regions: RwLock<HashMap<u32, Vec<Arc<Region>>>>,
     /// Compilers that nobody uses at the moment.
     compilers: Mutex<Vec<Compiler>>,
+    /// Tables of programs that have ended.
+    tables: Mutex<Vec<Tables>>,
     /// Where new regions are written down for the next start.
     log: OnceLock<Mutex<Log>>,
     pub compiled: AtomicU64,
@@ -290,6 +321,15 @@ impl Library {
         let (pc, r) = each.find(|(_, r)| r.memory.as_range().contains(&host))?;
         Some((pc, r.source.clone()))
     }
+    /// The host addresses of all regions, and where each starts.
+    pub fn places(&self) -> Vec<(std::ops::Range<usize>, u32)> {
+        let host = |r: &Region| {
+            let p = r.memory.as_range();
+            p.start..p.end
+        };
+        let all = self.regions.read().unwrap();
+        all.iter().flat_map(|(pc, list)| list.iter().map(|r| (host(r), *pc))).collect()
+    }
     /// The start of the region with this host address, and the guest instruction there.
     pub fn line(&self, host: usize) -> Option<(u32, u32)> {
         let all = self.regions.read().unwrap();
@@ -309,34 +349,36 @@ impl Library {
     fn not_here(&self) -> BTreeSet<u32> {
         self.no_numbers.lock().unwrap().iter().filter(|n| *n.1 >= SURPRISES).map(|n| *n.0).collect()
     }
-    /// The version that assumes most, and what the next one may assume.
-    fn find(&self, pc: u32, s: &Registers, ls: &LocalStore) -> (Option<Arc<Region>>, Trust) {
+    /// The version that assumes most.
+    fn find(&self, pc: u32, s: &Registers, ls: &LocalStore) -> Option<Arc<Region>> {
+        let all = self.regions.read().unwrap();
+        let fits = |r: &&Arc<Region>| r.trusted() && r.assumes(s) && r.matches(ls);
+        // Of several that assume as much, the first.
+        all.get(&pc)?.iter().filter(fits).rev().max_by_key(|r| r.assumed.len()).cloned()
+    }
+    /// What the next version may assume.
+    fn trust(&self, pc: u32, ls: &LocalStore) -> Trust {
         let mut trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions: Vec::new() };
         let all = self.regions.read().unwrap();
-        let mut best: Option<&Arc<Region>> = None;
         for r in all.get(&pc).into_iter().flatten().filter(|r| r.matches(ls)) {
-            if !r.trusted() {
+            if r.trusted() {
+                trust.versions.push(r.assumed.clone());
+            } else {
                 trust.memory &= r.surprises.load(Ordering::Relaxed) < SURPRISES;
-                continue;
-            }
-            trust.versions.push(r.assumed.clone());
-            if r.assumes(s) && best.is_none_or(|b| b.assumed.len() < r.assumed.len()) {
-                best = Some(r);
             }
         }
-        (best.cloned(), trust)
+        trust
     }
 
     fn get(&self, pc: u32, s: &Registers, ls: &LocalStore, calls: &Calls) -> Result<Arc<Region>> {
-        let (found, trust) = self.find(pc, s, ls);
-        if let Some(r) = found {
+        if let Some(r) = self.find(pc, s, ls) {
             return Ok(r);
         }
         let start = std::time::Instant::now();
         let trust = if self.plain {
             Trust { memory: false, numbers: false, not_here: BTreeSet::new(), versions: vec![Vec::new(); VERSIONS] }
         } else {
-            trust
+            self.trust(pc, ls)
         };
         let r = self.compile(pc, s, ls, calls, &trust)?;
         let (r, new) = self.keep(pc, r);
@@ -525,10 +567,16 @@ pub fn run<E: Environment>(
     at: &AtomicU32,
 ) -> Result<()> {
     let _mode = Counting::new(Counting::SINGLES);
-    run_regions(l, s, ls, env, ending, at)
+    let free = l.tables.lock().unwrap().pop();
+    let mut tables = free.filter(|t| t.changes.now < WORN).unwrap_or_else(Tables::new);
+    tables.begin();
+    let r = run_regions(l, &mut tables, s, ls, env, ending, at);
+    l.tables.lock().unwrap().push(tables);
+    r
 }
 fn run_regions<E: Environment>(
     l: &Library,
+    tables: &mut Tables,
     s: &mut Registers,
     ls: &mut LocalStore,
     env: &mut E,
@@ -536,13 +584,9 @@ fn run_regions<E: Environment>(
     at: &AtomicU32,
 ) -> Result<()> {
     let calls = Calls::new::<E>();
-    // The region each address led to last, and when it was compared with memory.
-    let mut recent: Vec<Option<(Arc<Region>, u32)>> = vec![None; LS_SIZE as usize / 4];
-    const LATEST: usize = 512;
-    let mut latest = vec![Recent::NONE; LATEST];
+    let Tables { recent, latest, changes } = tables;
     // A region that does not fit there.
     let mut held: Option<Arc<Region>> = None;
-    let mut changes = Changes { at: [0; PARTS], eight: [0; PARTS / 8], now: 0 };
     let mut copy = if l.check { vec![0u128; LS_ROOM as usize / 16 + 8] } else { Vec::new() };
     let copy = &mut copy[..];
     // An environment without slots knows no copy commands either: these stay empty and mean "the whole local store".
@@ -552,7 +596,7 @@ fn run_regions<E: Environment>(
         let pc = s.pc & LS_MASK & !3;
         at.store(pc, Ordering::Relaxed);
         let last = &mut latest[(pc >> 2 ^ pc >> 11) as usize % LATEST];
-        if last.get(pc, s, ls, &changes).is_none() {
+        if last.get(pc, s, ls, changes).is_none() {
             let slot = &mut recent[pc as usize / 4];
             if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
                 // Seen before all changes so far, so that the next time compares once more.
@@ -1163,6 +1207,11 @@ impl Shape {
         }
     }
 
+    /// An instruction of the region.
+    fn word(&self, pc: u32) -> Option<u32> {
+        let (start, words) = self.blocks.range(..=pc).next_back()?;
+        words.get(((pc - start) / 4) as usize).copied()
+    }
     fn source(&self) -> Vec<(u32, Box<[u8]>)> {
         let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
         for (at, b) in &self.blocks {
@@ -1335,6 +1384,7 @@ impl Compiler {
             around: None,
             loops,
             now: State::default(),
+            at: u32::MAX,
             starts: BTreeMap::new(),
             calls,
             pure,
@@ -1499,6 +1549,8 @@ struct Translate<'a> {
     /// The outermost loop around the current block.
     around: Option<usize>,
     now: State,
+    /// The current instruction, or no address on the way into the region.
+    at: u32,
     /// Blocks that are reached and not translated yet, with what is known there.
     starts: BTreeMap<u32, State>,
     calls: &'a Calls,
@@ -1858,6 +1910,15 @@ impl Translate<'_> {
     /// to look at.
     fn enter(&mut self, to: u32, ending: Option<u32>) {
         self.settle();
+        if let Some((all, f)) = native::find(to, |pc| self.shape.word(pc)).filter(|n| !n.0.contains(&self.at)) {
+            // The way into a loop that is written for the host as well, which finds everything in memory.
+            self.mark();
+            self.save(if self.pure { !0 } else { self.live[&to] });
+            let (registers, store) = (self.p[0], self.p[1]);
+            self.call(f as usize, &[registers, store], I32);
+            let written = all.step_by(4).filter_map(|pc| writes(self.shape.word(pc)?)).fold(0, |m, r| m | 1u128 << r);
+            self.now = self.now.without(written);
+        }
         let block = self.blocks[&to];
         let mut into = None;
         let mut hand: Vec<ir::BlockArg> = Vec::new();
@@ -1948,6 +2009,7 @@ impl Translate<'_> {
         }
         for w in words {
             self.b.set_srcloc(ir::SourceLoc::new(pc));
+            self.at = pc;
             if self.instruction(pc, *w) {
                 return;
             }
