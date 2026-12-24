@@ -78,7 +78,8 @@ impl Output {
         let mut pace = 1.0;
         if let Some((_, q)) = &self.device {
             let mut q = q.lock().unwrap();
-            q.frames.extend(&self.mix);
+            let loud = (100 - crate::options().quieter.min(100)) as f32 / 100.0;
+            q.frames.extend(self.mix.iter().map(|f| f.map(|v| v * loud)));
             let level = q.frames.len();
             if level > MOST {
                 q.frames.drain(..level - WANTED);

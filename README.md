@@ -3,9 +3,9 @@
 A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Verdict Day*. Targets: Windows and Linux on
 x86-64, with the Steam Deck as the performance yardstick.
 
-**State: the USA version boots, and its first mission can be played.** Menus, pilot creation, saves, 3D graphics and sound
-work on Windows, and so do the movies of the tutorial. There is no online play, and little beyond the first mission has been
-tried. The first mission also starts on a Steam Deck, with 37 pictures per second in its first and heaviest view (the console
+**State: the USA version boots and can be played.** Menus, pilot and team creation, saves, movies, the workshop, 3D graphics and
+sound work on Windows. The tutorial, the first story mission and the AC test have been tried; no mission has been won yet.
+There is no online play. The first mission also starts on a Steam Deck, with 37 pictures per second in its first and heaviest view (the console
 aims at 30). See [known limitations](docs/known-limitations.md).
 
 No game data, firmware or keys are included. You need your own disc image, a decrypted `EBOOT.elf` made from it, and decrypted
@@ -25,7 +25,13 @@ Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
     mech bench <EBOOT.elf> [every Nth function] [seed]
     cargo test --release        # needs no game data
 
-On Windows, `play.cmd` starts the game from `Iso/` and `work/`.
+`MechanizedRecomp` is the program for players: a launcher that asks for the disc image and one folder with the decrypted files,
+checks them, and has the settings. `--play` starts the game without it, `--prepare` only checks the files. Everything it writes
+goes to the user's data folder, to `data` beside the program if there is a `portable.txt`, or to `--data=<folder>`. On Windows,
+`play.cmd` opens it with the files from `Iso/` and `work/`. Select and Start, held together, leave the game.
+
+`recomplauncher.json` describes the same to [RecompLauncher](https://recomplauncher.com). It has to be at the top of every
+release archive; `tools/package.py` makes such an archive with the notices of all libraries. There is no release yet.
 
 Missions run at 30 pictures per second, as on the console. `MECH_RATE=60` in the environment allows up to 60, or any other number
 up to 1000; the game keeps its speed. This is new and has only been tried in the first mission.

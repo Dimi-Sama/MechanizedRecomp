@@ -1,0 +1,30 @@
+[package]
+name = "mech-launcher"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+
+[dependencies]
+mech-disc.workspace = true
+mech-runtime.workspace = true
+mech-video.workspace = true
+anyhow.workspace = true
+sha2.workspace = true
+gilrs = "0.11"
+eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
+png = "0.18"
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console"] }
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[[bin]]
+name = "MechanizedRecomp"
+path = "src/main.rs"
+
+[lints]
+workspace = true

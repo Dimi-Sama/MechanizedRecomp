@@ -2,9 +2,11 @@
 //!
 //! What is missing stops the program and is named. Nothing pretends to have worked.
 
+mod canvas;
 mod fault;
 mod hle;
 mod input;
+mod leave;
 mod lv2;
 mod mem;
 mod processor;
@@ -21,7 +23,9 @@ pub use fault::stop;
 
 use anyhow::{Context, Result};
 use mech_elf::{Elf, PT_LOAD, PT_TLS, prx};
+use std::convert::Infallible;
 use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
 use std::time::Instant;
 
 pub struct Config {
@@ -34,6 +38,23 @@ pub struct Config {
     pub data: PathBuf,
     /// Folder with decrypted copies of the disc's SDATA files.
     pub sdata: PathBuf,
+    pub options: Options,
+}
+
+/// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN` and `MECH_GPU` in the environment win over it.
+#[derive(Default)]
+pub struct Options {
+    /// The most pictures per second, or `None` for the console's way.
+    pub rate: Option<u32>,
+    pub fullscreen: bool,
+    /// In percent less than full, so that nothing chosen means full.
+    pub quieter: u32,
+    /// Part of the name of the graphics processor, or nothing for the fastest kind.
+    pub gpu: String,
+}
+static OPTIONS: OnceLock<Options> = OnceLock::new();
+fn options() -> &'static Options {
+    OPTIONS.get_or_init(Options::default)
 }
 
 /// Firmware modules that run as compiled code. SPURS schedules most of the game's work, so its exact behaviour matters
@@ -50,8 +71,11 @@ fn read(p: &Path) -> Result<Vec<u8>> {
     std::fs::read(p).with_context(|| format!("reading {}", p.display()))
 }
 
-pub fn run(config: &Config) -> Result<()> {
+/// Only returns when the program cannot start.
+pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
+    mech_video::prefer(&config.options.gpu);
+    let _ = OPTIONS.set(config.options);
     let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
     let mut executable = read(&config.executable)?;
     rate::adjust(&mut executable);

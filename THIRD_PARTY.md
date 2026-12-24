@@ -7,21 +7,34 @@ available under a permissive license.
 
 | License | Crates |
 |---|---|
-| MIT OR Apache-2.0 (any spelling, also with Zlib or BSD as a further choice) | 180 |
-| MIT | 62 |
-| Apache-2.0 WITH LLVM-exception | 15: Cranelift 0.139.1, regalloc2, target-lexicon |
-| Apache-2.0 | 8: ab_glyph, ab_glyph_rasterizer, codespan-reporting, cpal, gethostname, owned_ttf_parser, spirv, winit |
+| MIT OR Apache-2.0 (any spelling, also with others as a further choice) | 259 |
+| MIT | 74 |
+| Apache-2.0 WITH LLVM-exception | 15: cranelift-assembler-x64, cranelift-assembler-x64-meta, cranelift-bforest, cranelift-bitset, cranelift-codegen, cranelift-codegen-meta, cranelift-codegen-shared, cranelift-control, cranelift-entity, cranelift-frontend, cranelift-isle, cranelift-srcgen, regalloc2, target-lexicon, wasmtime-internal-core |
+| Apache-2.0 | 15: ab_glyph, ab_glyph_rasterizer, codespan-reporting, cpal, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, owned_ttf_parser, spirv, unicode-general-category, winit |
+| Unicode-3.0 | 4: yoke, yoke-derive, zerofrom, zerofrom-derive |
+| Zlib | 4: foldhash, foldhash, slotmap, zlib-rs |
 | ISC | 3: inotify, inotify-sys, libloading |
-| BSD-3-Clause | tiny-skia, tiny-skia-path |
-| BSD-2-Clause | arrayref |
-| Zlib | foldhash |
-| Others with MIT or Apache-2.0 as a choice | 6: linux-raw-sys (2), rustix (2), memchr, r-efi |
-| Apache-2.0 AND MIT; (MIT OR Apache-2.0) AND Unicode-3.0 | dpi; unicode-ident |
+| BSD-3-Clause | 2: tiny-skia, tiny-skia-path |
+| BSL-1.0 | 2: clipboard-win, error-code |
+| BSD-2-Clause | 1: arrayref |
+| Others with MIT or Apache-2.0 as a choice | 5: byteorder-lite, memchr, moxcms, pxfm, self_cell |
+| More than one at once | 4: dpi, epaint_default_fonts, unicode-ident, unicode-properties |
 
-The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs (gamepads), cpal (sound).
+The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs (gamepads), cpal (sound), egui and
+eframe (launcher), rfd (file dialogs), png.
 The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
-A binary release has to carry their notices.
+A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
+
+## Fonts
+
+`crates/mech-launcher/fonts` holds Michroma and Jura, unchanged, under the SIL Open Font License 1.1; its text lies beside them.
+`epaint_default_fonts` adds Ubuntu Light, Hack and two symbol fonts for letters that these do not have.
+
+## The game's pictures
+
+The launcher shows a picture and the logo of the game. It reads them from the user's own disc image each time. They are neither
+in this repository nor in a release, and pictures of the launcher that show them do not belong here either.
 
 ## Data
 

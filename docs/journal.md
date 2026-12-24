@@ -324,3 +324,45 @@ the development computer 11.2 to 14.4 and 6.0 to 6.1 ms, and a slower start on t
 running game (`MECH_SPU_CHECK=1`) found nothing in 1,715 pictures of the menus; it is too slow to have reached the mission.
 
 **Not tried.** Playing by hand, missions after the first, Gaming Mode and the battery.
+
+## 2026-12-24, night: what is left in the geometry jobs
+
+Timed inside the kept states of the mission (five states each): 90 % of the skinning job, 96 % of the culling and 92 % of the
+projection are spent in the native loops. The translator can win nothing more there.
+
+58 % of the skinning job turns normals and makes them one long. Followed through 1,210 states until the job ends: no command
+sends them anywhere, and the jobs hand on only indices. They are still worked out here. Later loops that read past the end of
+their own data do read some of them, so leaving them out would change what registers and memory hold, and jobs of other missions
+may use them.
+
+## 2026-12-24, night: beyond the first mission
+
+Played with scripted buttons, one step at a time, looking at a picture after each. New ground, all of it working as far as the
+pictures show: driving, shooting and the menu in the tutorial mission, leaving it, creating a team, the world menu, loading that
+save again, the prologue movie, the briefing and the first story mission with its opening scene, killing enemies there, losing,
+the mission report, assembly, paint, AC data, shop, and the AC test on a third map. The sound was not listened to.
+
+**Did.**
+- A keyboard over the picture for text entry (`hle/osk.rs`, `mech-video/src/panel.rs`), which the controller moves on. Before,
+  the text was only in the window's title and only the host's keyboard could type, so a player with a controller was stuck at
+  the first name. The game sees no buttons while it is open, and a button that is still down when it closes only once it was
+  let go. A key of the host's keyboard that was let go during text entry no longer counts as down afterwards.
+- When a movie's sound came too late, silence went in its place and all that followed stayed late. What comes too late is now left
+  out. How much it was is printed when the movie ends.
+- The note about a target that is read as another texture format came also when the memory had been given to a texture since,
+  which is fine. It now only comes when what was drawn is still there.
+
+**Open.** No mission was won. "Texture format 0x90" is a depth buffer that is read where nothing was drawn; it reads as nothing.
+
+## 2026-12-24: a launcher
+
+`crates/mech-launcher` makes `MechanizedRecomp`, one program with a window for files and settings, `--play` and `--prepare`. The
+game runs as a process of its own. The window stays until the game has one, because compiling takes 5 to 10 seconds, and comes
+back with the reason if the game stops badly.
+
+It looks like the game's menus, but is drawn by itself. The picture and the logo come from the disc image. The two halves of the
+sight are gauges for the frame rate and the volume. Select and Start, held for a moment, now ask whether to leave the game.
+
+**Tried on Windows.** First opening without files, wrong files, keys, starting the game, leaving it, the game's process killed,
+and a window of 1280x800. Mouse clicks only in a test. **Not tried.** A real controller in the launcher, the file dialogs, the
+launcher on Linux (its code passes clippy for it), and RecompLauncher itself; `recomplauncher.json` passes its schema.

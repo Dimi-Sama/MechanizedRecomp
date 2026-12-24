@@ -1,0 +1,82 @@
+{
+  "$schema": "https://recomplauncher.com/schema/recomplauncher.json",
+  "format": 1,
+  "name": "MechanizedRecomp",
+  "inputs": [
+    {
+      "id": "game",
+      "label": "Your decrypted disc image (.iso) of Armored Core: Verdict Day for PlayStation 3, USA version (BLUS31194)",
+      "help": "It has to stay where it is: the game reads it while it runs.",
+      "formats": [{ "type": "file", "extensions": ["iso"] }],
+      "check": { "iso9660": "PS3_DISC.SFB", "ids": ["BLUS31194"] }
+    },
+    {
+      "id": "files",
+      "label": "Your folder with decrypted files",
+      "help": "EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat from the disc; libsre.prx and libspurs_jq.prx from your console's firmware.",
+      "role": "other",
+      "formats": [{ "type": "folder" }]
+    }
+  ],
+  "prepare": {
+    "program": ["MechanizedRecomp.exe", "MechanizedRecomp"],
+    "args": ["--prepare", "--game={input:game}", "--files={input:files}", "--data={data}"],
+    "label": "Checking your files"
+  },
+  "start": {
+    "program": ["MechanizedRecomp.exe", "MechanizedRecomp"],
+    "args": ["--play", "--game={input:game}", "--files={input:files}", "--data={data}"]
+  },
+  "config": [
+    { "id": "main", "format": "toml", "file": [{ "path": "{data}/settings.toml" }], "game_path": "disc" }
+  ],
+  "settings": [
+    {
+      "id": "rate",
+      "label": "Frame rate",
+      "help": "The most pictures per second in missions. More than 30 is new and was only tried in the first missions.",
+      "choices": [
+        { "label": "30, as on the console", "set": { "rate": "30" } },
+        { "label": "Up to 60", "set": { "rate": "60" } },
+        { "label": "Up to 90", "set": { "rate": "90" } },
+        { "label": "Up to 120", "set": { "rate": "120" } }
+      ],
+      "defaults": { "rate": "30" }
+    },
+    {
+      "id": "window",
+      "label": "Window",
+      "help": "F11 changes it in the game too. Big Picture mode always starts in full screen.",
+      "choices": [
+        { "label": "Window", "set": { "fullscreen": "false" } },
+        { "label": "Full screen", "set": { "fullscreen": "true" } }
+      ],
+      "defaults": { "fullscreen": "false" }
+    },
+    {
+      "id": "volume",
+      "label": "Volume",
+      "help": "How loud the game is, in percent.",
+      "slider": { "key": "volume", "min": 0, "max": 100, "step": 5, "format": "%.0f" },
+      "defaults": { "volume": "100" }
+    }
+  ],
+  "saves": ["{data}/dev_hdd0/home"],
+  "folders": {
+    "saves": [{ "path": "{data}/dev_hdd0/home" }],
+    "logs": [{ "path": "{data}/logs" }],
+    "data": [{ "path": "{data}" }]
+  },
+  "actions": [
+    { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
+    { "id": "cache", "label": "Clear Caches", "help": "What the game prepared so that later starts are smoother. It is made again.", "clear": "data/cache" }
+  ],
+  "exit_codes": {
+    "2": "Your disc image or your decrypted files are missing or wrong. The log says which. Pick them again on the game's page.",
+    "3": "The game came to something that MechanizedRecomp cannot do yet. The log says what."
+  },
+  "system": {
+    "windows": { "version": "10", "graphics": { "vulkan": "1.3" } },
+    "linux": { "graphics": { "vulkan": "1.3" } }
+  }
+}

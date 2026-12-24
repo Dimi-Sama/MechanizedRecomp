@@ -5,7 +5,7 @@ use crate::{exit_process, input, stop};
 use std::sync::OnceLock;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
-use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy};
+use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
 use winit::window::{Fullscreen, Window, WindowId};
@@ -32,34 +32,21 @@ pub fn headless() -> bool {
     std::env::var_os("MECH_HEADLESS").is_some()
 }
 
-static TITLE: OnceLock<EventLoopProxy<Option<String>>> = OnceLock::new();
-/// Shows a text in the title bar, or the usual title again.
-pub fn set_title(text: Option<String>) {
-    if let Some(p) = TITLE.get() {
-        let _ = p.send_event(text);
-    }
-}
-
 struct App {
     title: String,
     window: Option<Window>,
 }
 
-impl ApplicationHandler<Option<String>> for App {
-    fn user_event(&mut self, _: &ActiveEventLoop, text: Option<String>) {
-        if let Some(w) = &self.window {
-            w.set_title(text.as_ref().unwrap_or(&self.title));
-        }
-    }
-
+impl ApplicationHandler for App {
     fn resumed(&mut self, events: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
+        let full = crate::options().fullscreen || std::env::var_os("MECH_FULLSCREEN").is_some();
         let attributes = Window::default_attributes()
             .with_title(&self.title)
             .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
-            .with_fullscreen(std::env::var_os("MECH_FULLSCREEN").map(|_| Fullscreen::Borderless(None)));
+            .with_fullscreen(full.then_some(Fullscreen::Borderless(None)));
         let w = events.create_window(attributes).unwrap_or_else(|e| stop(&format!("no window: {e}")));
         let (Ok(display), Ok(window)) = (w.display_handle(), w.window_handle()) else {
             stop("a window without handles")
@@ -78,9 +65,12 @@ impl ApplicationHandler<Option<String>> for App {
                     if down && let Some(w) = &self.window {
                         w.set_fullscreen(w.fullscreen().is_none().then_some(Fullscreen::Borderless(None)));
                     }
-                } else if osk::open() {
+                } else if down && osk::open() {
                     match code {
-                        _ if !down => {}
+                        KeyCode::ArrowUp => osk::pressed(1 << 12),
+                        KeyCode::ArrowRight => osk::pressed(1 << 13),
+                        KeyCode::ArrowDown => osk::pressed(1 << 14),
+                        KeyCode::ArrowLeft => osk::pressed(1 << 15),
                         KeyCode::Enter | KeyCode::NumpadEnter => osk::finish(0),
                         KeyCode::Escape => osk::finish(1),
                         KeyCode::Backspace => osk::delete(),
@@ -97,8 +87,7 @@ impl ApplicationHandler<Option<String>> for App {
 
 /// Never returns: closing the window ends the program.
 pub fn run(title: String) -> ! {
-    let events = EventLoop::with_user_event().build().unwrap_or_else(|e| stop(&format!("no window system: {e}")));
-    let _ = TITLE.set(events.create_proxy());
+    let events = EventLoop::new().unwrap_or_else(|e| stop(&format!("no window system: {e}")));
     events.set_control_flow(ControlFlow::Wait);
     let mut app = App { title, window: None };
     if let Err(e) = events.run_app(&mut app) {

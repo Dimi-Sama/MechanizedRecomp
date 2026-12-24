@@ -37,13 +37,15 @@ fn main() -> Result<()> {
         ["recompile", elf, out] => recompile(elf, out),
         ["link", elf, prx @ ..] => link(elf, prx),
         ["check", elf, rest @ ..] => check(elf, rest),
-        ["run", disc, executable, firmware, data, sdata] => mech_runtime::run(&mech_runtime::Config {
+        ["run", disc, executable, firmware, data, sdata] => mech_runtime::run(mech_runtime::Config {
             disc: disc.into(),
             executable: executable.into(),
             firmware: firmware.into(),
             data: data.into(),
             sdata: sdata.into(),
-        }),
+            options: Default::default(),
+        })
+        .map(|never| match never {}),
         ["bench", elf, rest @ ..] => bench(elf, rest),
         _ => bail!("usage:\n{USAGE}"),
     }

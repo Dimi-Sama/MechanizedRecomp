@@ -2,7 +2,7 @@
 
 use crate::hle::io::{PAD, Pad};
 use crate::hle::osk;
-use crate::thread;
+use crate::{leave, thread};
 use std::sync::Mutex;
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -44,7 +44,37 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
             }
         }
     }
-    *PAD.lock().unwrap() = all;
+    let leaving = leave::asking();
+    let entry = if leaving { leave::pressed } else { osk::pressed };
+    *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || osk::open(), entry);
+}
+
+/// The buttons that are down now, also those that the program does not see.
+pub fn down() -> u16 {
+    HELD.lock().unwrap().down
+}
+
+/// Which buttons are down, and which of them the program must not see.
+struct Held {
+    down: u16,
+    hidden: u16,
+}
+static HELD: Mutex<Held> = Mutex::new(Held { down: 0, hidden: 0 });
+impl Held {
+    /// What the program sees of `all`. While text is entered that is nothing, and buttons that go down are for the entry.
+    /// What is still down when it ends stays hidden until it is let go.
+    fn filter(&mut self, all: Pad, entering: bool, entry: impl FnOnce(u16)) -> Pad {
+        let new = all.buttons & !self.down;
+        self.down = all.buttons;
+        self.hidden = if entering { all.buttons } else { all.buttons & self.hidden };
+        if entering {
+            if new != 0 {
+                entry(new);
+            }
+            return MIDDLE;
+        }
+        Pad { buttons: all.buttons & !self.hidden, ..all }
+    }
 }
 
 pub fn key(code: KeyCode, down: bool) {
@@ -231,10 +261,34 @@ pub fn start() {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };
     spawn("gamepads", Box::new(gamepads));
+    spawn("leaving", Box::new(leave::watch));
     if let Ok(text) = std::env::var("MECH_INPUT") {
         spawn("input script", Box::new(move || script(&text)));
     }
     if let Ok(path) = std::env::var("MECH_CONTROL") {
         spawn("control", Box::new(move || follow(&path)));
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn text_entry_takes_the_buttons() {
+        let mut h = Held { down: 0, hidden: 0 };
+        let mut taken = Vec::new();
+        let mut step =
+            |buttons, entering| h.filter(Pad { buttons, sticks: [0; 4] }, entering, |b| taken.push(b)).buttons;
+        // The button that asked for the entry is still down when it begins.
+        assert_eq!(step(0x40, false), 0x40);
+        assert_eq!(step(0x40, true), 0);
+        assert_eq!(step(0, true), 0);
+        assert_eq!(step(0x800, true), 0);
+        // The entry is over, and its last button is let go only now.
+        assert_eq!(step(0x801, false), 1);
+        assert_eq!(step(0, false), 0);
+        assert_eq!(step(0x800, false), 0x800);
+        assert_eq!(taken, [0x800]);
     }
 }

@@ -16,7 +16,7 @@ use std::sync::LazyLock;
 
 /// The most pictures per second, or `None` for the console's way: flips wait for a vertical blank.
 pub static LIMIT: LazyLock<Option<u32>> = LazyLock::new(|| {
-    let text = std::env::var("MECH_RATE").ok()?;
+    let Ok(text) = std::env::var("MECH_RATE") else { return crate::options().rate };
     let rate = text.parse().ok().filter(|r| (30..=1000).contains(r));
     if rate.is_none() {
         eprintln!("note: MECH_RATE={text} is not a number from 30 to 1000; pictures come as on the console");

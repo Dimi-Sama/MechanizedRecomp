@@ -1,6 +1,6 @@
 //! One movie while it plays: a thread decodes ahead, the program takes pictures and sound when it needs them.
 
-use crate::{mem, once};
+use crate::mem;
 use anyhow::{Context, Result, ensure};
 use mech_movie::Movie;
 use std::collections::VecDeque;
@@ -49,8 +49,13 @@ struct Inside {
     repeat: bool,
     ready: VecDeque<Frame>,
     sound: VecDeque<i16>,
-    /// Samples that the program took, silence at the end included.
+    /// Samples that the program took, silence included.
     taken: u64,
+    /// Numbers of all channels that came too late, so silence went in their place. They are left out when they come, or all
+    /// that follows would be late too.
+    owed: usize,
+    /// How many there were in all.
+    missed: usize,
     /// Without sound the time comes from here: what passed before the last pause, and since when it runs.
     passed: Duration,
     since: Option<Instant>,
@@ -76,6 +81,11 @@ impl Inside {
         } else if run && self.since.is_none() {
             self.since = Some(Instant::now());
         }
+    }
+    fn leave_out_late(&mut self) {
+        let n = self.owed.min(self.sound.len());
+        self.sound.drain(..n);
+        self.owed -= n;
     }
     fn now(&self, by_sound: bool) -> u64 {
         if by_sound {
@@ -112,6 +122,8 @@ impl Playing {
             ready: VecDeque::new(),
             sound: VecDeque::new(),
             taken: 0,
+            owed: 0,
+            missed: 0,
             passed: Duration::ZERO,
             since: None,
             end: None,
@@ -168,12 +180,14 @@ impl Playing {
     pub fn sound(&self, out: &mut [u8]) -> Option<u64> {
         let mut i = self.shared.inside.lock().unwrap();
         i.since?;
+        i.leave_out_late();
         let channels = self.shared.channels;
         let at = i.taken;
         i.taken += (out.len() / 4 / channels) as u64;
         let have = i.sound.len().min(out.len() / 4);
-        if have < out.len() / 4 && i.end.is_none() {
-            once!("the sound of a movie came too late");
+        if i.end.is_none() {
+            i.owed += out.len() / 4 - have;
+            i.missed += out.len() / 4 - have;
         }
         let (now, silent) = out.split_at_mut(have * 4);
         for (out, all) in now.chunks_exact_mut(4 * channels).zip(i.sound.make_contiguous().chunks_exact(channels)) {
@@ -191,7 +205,12 @@ impl Playing {
 }
 impl Drop for Playing {
     fn drop(&mut self) {
-        self.shared.inside.lock().unwrap().stop = true;
+        let mut i = self.shared.inside.lock().unwrap();
+        i.stop = true;
+        if i.missed > 0 {
+            eprintln!("note: {} ms of a movie's sound came too late", i.missed / self.shared.channels / 48);
+        }
+        drop(i);
         self.shared.changed.notify_all();
         let t = self.thread.take().unwrap();
         // The thread itself may be what ends the player.
@@ -253,7 +272,46 @@ fn decode(shared: &Shared, s: &Setup) -> Result<()> {
         // The sound of the next repetition has to start with its first picture.
         let left = begin.saturating_sub(i.taken) as usize * s.channels;
         if shared.by_sound {
+            i.leave_out_late();
             i.sound.resize(left, 0);
+            i.owed = 0;
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn late_sound_does_not_delay_what_follows() {
+        let inside = Inside {
+            stop: false,
+            paused: false,
+            begun: true,
+            repeat: false,
+            ready: VecDeque::new(),
+            sound: VecDeque::from([0x4000]),
+            taken: 0,
+            owed: 0,
+            missed: 0,
+            passed: Duration::ZERO,
+            since: Some(Instant::now()),
+            end: None,
+        };
+        let shared = Shared { inside: Mutex::new(inside), changed: Condvar::new(), by_sound: true, channels: 1 };
+        let p = Playing { shared: Arc::new(shared), thread: Some(std::thread::spawn(|| ())) };
+        let take = || {
+            let mut out = [0; 12];
+            p.sound(&mut out).unwrap();
+            [0, 4, 8].map(|n| (f32::from_be_bytes(out[n..n + 4].try_into().unwrap()) * 32768.0) as i16)
+        };
+        let come = |s: &[i16]| p.shared.inside.lock().unwrap().sound.extend(s);
+        assert_eq!(take(), [0x4000, 0, 0]);
+        // The second and third come now, and one of the next three.
+        come(&[2, 3, 4]);
+        assert_eq!(take(), [4, 0, 0]);
+        come(&[5, 6, 7, 8, 9]);
+        assert_eq!(take(), [7, 8, 9]);
     }
 }

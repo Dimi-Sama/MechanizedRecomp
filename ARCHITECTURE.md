@@ -20,6 +20,7 @@
 | `mech-movie` | The movies: container, MPEG-2 video, sound, colours |
 | `mech-cache` | A file that remembers what a run had to make, so that the next one prepares it |
 | `mech-cli` | The `mech` command |
+| `mech-launcher` | `MechanizedRecomp`, the program for players: launcher, `--play`, `--prepare` |
 
 ## Generated code
 

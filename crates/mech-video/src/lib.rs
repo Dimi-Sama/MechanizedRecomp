@@ -8,6 +8,7 @@ mod count;
 pub mod fragment;
 mod gpu;
 mod mirror;
+mod panel;
 mod picture;
 mod pipeline;
 pub mod quick;
@@ -18,7 +19,8 @@ pub mod texture;
 mod transfer;
 pub mod vertex;
 
-pub use gpu::Window;
+pub use gpu::{Window, names as gpu_names, prefer};
+pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
 pub use transfer::{Area, Blit};
 
@@ -243,6 +245,8 @@ pub struct Renderer {
     pictures: Option<PathBuf>,
     picture_every: u64,
     recorded: Option<picture::Record>,
+    /// The picture with a panel over it.
+    composed: Option<Image>,
     pub flips: u64,
     said: HashSet<String>,
 }
@@ -311,6 +315,7 @@ impl Renderer {
             pictures: std::env::var_os("MECH_SHOT").map(PathBuf::from),
             picture_every: every,
             recorded: None,
+            composed: None,
             flips: 0,
             said: HashSet::new(),
             counts: Default::default(),
@@ -629,6 +634,7 @@ impl Renderer {
         self.end_pass();
         let source = self.shown(offset, pitch, width, height)?;
         if let Some((image, size)) = source {
+            let image = self.with_panel(image, size)?;
             self.picture(image, size)?;
             self.show(image, size)?;
         }

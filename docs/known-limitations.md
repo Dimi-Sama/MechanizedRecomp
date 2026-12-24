@@ -2,14 +2,17 @@
 
 ## The game
 
-- Only the USA version has been started, and only as far as the first mission.
+- Only the USA version has been started. The way through the first mission, team creation, the world menu, the workshop with
+  its shop, the first story mission and the AC test has been seen. No mission has been won yet, so what comes after a victory is
+  not known.
 - Movies: only what the 25 on the disc use is written (progressive MPEG-2, sound without compression). Only the ones of the
-  tutorial have been seen where they belong; two with sound were played in their place.
+  tutorial and the prologue have been seen where they belong.
 - No online play, voice, microphone or camera.
 - Indices and vertices inside the command stream, clears of single colour channels and stencil values in packed depth are
   missing. Each prints a note the first time the game asks for it.
 - Pixel counts of occlusion reports arrive when the host's chip has finished the frame, up to a few pictures later than on the
   console. Until then a report shows the last count written there. Counts of the console's early depth test stay 0.
+- The keyboard over the picture has the characters of ASCII. Others can be typed on the host's keyboard, and are shown as a box.
 - The list and delete windows of the save library, PNG and JPEG decoding and the platinum trophy are missing. A library function
   that is missing stops the program and says its name.
 - The way into the game installs 5.2 GB to the data folder, as on the console.

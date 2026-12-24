@@ -432,10 +432,11 @@ impl Renderer {
         let Some(first) = found.first().map(|f| f.1.image.format) else { return Ok(None) };
         let best = found.iter().find(|(p, s, _)| fits(s) && self.holds(*p, s));
         let Some(&(place, s, deep)) = best else {
-            let lost = found.iter().filter(|f| fits(f.1)).count();
-            self.record(|| format!("    {t:x?}: {lost} fitting surfaces were overwritten, the first had {first:?}"));
-            if lost == 0 {
-                self.note(format!("a target of format {first:?} read as texture format {:#x}", t.format));
+            // Memory where nothing drawn is left has been given to a texture since.
+            let other = found.iter().find(|(p, s, _)| !fits(s) && self.holds(*p, s)).map(|f| f.1.image.format);
+            self.record(|| format!("    {t:x?}: no surface that fits is left, the first had {first:?}"));
+            if let Some(other) = other {
+                self.note(format!("a target of format {other:?} read as texture format {:#x}", t.format));
             }
             return Ok(None);
         };

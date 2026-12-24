@@ -5,6 +5,7 @@ use ash::{Device, Entry, Instance, khr, vk};
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
+use std::sync::Mutex;
 
 pub struct Window {
     pub display: RawDisplayHandle,
@@ -58,6 +59,30 @@ pub struct Image {
     pub levels: u32,
 }
 
+static WANTED: Mutex<String> = Mutex::new(String::new());
+/// Chooses the GPU whose name contains this, if there is one. `MECH_GPU` wins over it.
+pub fn prefer(name: &str) {
+    *WANTED.lock().unwrap() = name.into();
+}
+
+/// Names of all GPUs that can be used.
+pub fn names() -> Result<Vec<String>> {
+    // SAFETY: the calls follow the Vulkan specification, and the instance is not used after its end.
+    unsafe {
+        let entry = Entry::load().context("no Vulkan driver")?;
+        let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
+        let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None)?;
+        let all = instance.enumerate_physical_devices().map(|all| {
+            let all = all.into_iter().map(|p| instance.get_physical_device_properties(p));
+            all.filter(|p| p.api_version >= vk::API_VERSION_1_3)
+                .map(|p| p.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned())
+                .collect()
+        });
+        instance.destroy_instance(None);
+        Ok(all?)
+    }
+}
+
 /// Host-visible memory that stays mapped.
 pub struct Buffer {
     pub buffer: vk::Buffer,
@@ -69,7 +94,7 @@ pub struct Buffer {
 unsafe impl Send for Buffer {}
 
 impl Gpu {
-    /// Picks a discrete GPU before an integrated one, or the one whose name contains `MECH_GPU`.
+    /// Picks the GPU that the user wants, else a discrete one before an integrated one.
     pub fn new(window: Option<&Window>) -> Result<Gpu> {
         // SAFETY: the calls below follow the Vulkan specification; every pointer lives through its call.
         unsafe {
@@ -97,12 +122,12 @@ impl Gpu {
                 None => None,
             };
 
-            let wanted = std::env::var("MECH_GPU").unwrap_or_default().to_lowercase();
+            let wanted = std::env::var("MECH_GPU").unwrap_or_else(|_| WANTED.lock().unwrap().clone()).to_lowercase();
             let mut best: Option<(i32, vk::PhysicalDevice, u32, String)> = None;
             for p in instance.enumerate_physical_devices()? {
                 let props = instance.get_physical_device_properties(p);
                 let name = props.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned();
-                if props.api_version < vk::API_VERSION_1_3 || !name.to_lowercase().contains(&wanted) {
+                if props.api_version < vk::API_VERSION_1_3 {
                     continue;
                 }
                 let families = instance.get_physical_device_queue_family_properties(p);
@@ -114,16 +139,21 @@ impl Gpu {
                     draws && shows
                 });
                 let Some(family) = family else { continue };
-                let score = match props.device_type {
+                let chosen = !wanted.is_empty() && name.to_lowercase().contains(&wanted);
+                let kind = match props.device_type {
                     vk::PhysicalDeviceType::DISCRETE_GPU => 3,
                     vk::PhysicalDeviceType::INTEGRATED_GPU => 2,
                     _ => 1,
                 };
+                let score = kind + chosen as i32 * 10;
                 if best.as_ref().is_none_or(|b| score > b.0) {
                     best = Some((score, p, family, name));
                 }
             }
-            let Some((_, physical, family, name)) = best else { bail!("no GPU with Vulkan 1.3") };
+            let Some((score, physical, family, name)) = best else { bail!("no GPU with Vulkan 1.3") };
+            if !wanted.is_empty() && score < 10 {
+                eprintln!("note: no usable GPU is called {wanted}; taking {name}");
+            }
 
             let have = instance.enumerate_device_extension_properties(physical)?;
             let mut names: Vec<&CStr> = vec![khr::push_descriptor::NAME];
