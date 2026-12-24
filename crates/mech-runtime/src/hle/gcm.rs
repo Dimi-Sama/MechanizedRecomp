@@ -11,7 +11,8 @@ const FAILURE: u32 = 0x8021_00ff;
 const INVALID: u32 = 0x8021_0002;
 /// Start of the command area that the library keeps for itself.
 const RESERVED: u32 = 0x1000;
-const REFRESH: f64 = 59.94;
+/// Vertical blanks per 1000 s. `refresh` in `MECH_CONTROL` changes it.
+pub static REFRESH: AtomicU64 = AtomicU64::new(59_940);
 
 /// Guest memory the library shares with the program.
 struct Shared {
@@ -46,7 +47,13 @@ static HANDLERS: Mutex<Handlers> = Mutex::new(Handlers { flip: 0, vblank: 0, use
 /// Flips that wait for the next vertical blank.
 static PENDING: Mutex<Vec<u32>> = Mutex::new(Vec::new());
 static LAST_FLIP: AtomicU64 = AtomicU64::new(0);
+/// The most flips per second if they do not wait for a vertical blank, or 0 if they do. `rate` in `MECH_CONTROL`
+/// changes it.
+pub static LIMIT: AtomicU64 = AtomicU64::new(0);
+/// Pictures so far.
 pub static FLIPS: AtomicU64 = AtomicU64::new(0);
+/// When flips were asked for since the last report.
+static ASKED: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 /// Handlers to call, for the guest thread that calls them.
 static INTERRUPTS: OnceLock<mpsc::Sender<(u32, u64)>> = OnceLock::new();
 
@@ -69,7 +76,26 @@ fn interrupt(handler: u32, arg: u64) {
 /// a program that waits for the flip waits for that label.
 pub fn flip(id: u32) {
     mem::store32(label(1), 0x8000_0000);
-    PENDING.lock().unwrap().push(id);
+    ASKED.lock().unwrap().push(Instant::now());
+    let most = LIMIT.load(Ordering::Relaxed);
+    if most == 0 {
+        return PENDING.lock().unwrap().push(id);
+    }
+    // As soon as the picture is there, but no more often than asked for.
+    static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut next = NEXT.lock().unwrap();
+    let now = Instant::now();
+    let due = next.map_or(now, |n| n.max(now));
+    std::thread::sleep(due - now);
+    *next = Some(due + Duration::from_secs(1) / most as u32);
+    flipped(1);
+}
+fn flipped(n: usize) {
+    FLIPS.fetch_add(n as u64, Ordering::Relaxed);
+    LAST_FLIP.store(thread::since_boot().as_micros() as u64, Ordering::Relaxed);
+    mem::bytes(label(1), 16).fill(0);
+    let flip = HANDLERS.lock().unwrap().flip;
+    interrupt(flip, 1);
 }
 /// Offset, pitch, width and height of a display buffer.
 pub fn display(id: u32) -> Option<[u32; 4]> {
@@ -82,25 +108,21 @@ pub fn user_command(cause: u32) {
 }
 
 fn vertical_blank() {
-    let start = Instant::now();
+    let mut due = Instant::now();
     let mut n = 0u64;
     loop {
         n += 1;
-        let due = start + Duration::from_secs_f64(n as f64 / REFRESH);
+        due += Duration::from_secs_f64(1000.0 / REFRESH.load(Ordering::Relaxed) as f64);
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         let flips = std::mem::take(&mut *PENDING.lock().unwrap());
-        let (flip, vblank) = {
-            let h = HANDLERS.lock().unwrap();
-            (h.flip, h.vblank)
-        };
-        if let Some(&id) = flips.last() {
-            let _ = id;
-            FLIPS.fetch_add(flips.len() as u64, Ordering::Relaxed);
-            LAST_FLIP.store(thread::since_boot().as_micros() as u64, Ordering::Relaxed);
-            mem::bytes(label(1), 16).fill(0);
-            interrupt(flip, 1);
+        if !flips.is_empty() {
+            flipped(flips.len());
         }
+        let vblank = HANDLERS.lock().unwrap().vblank;
         interrupt(vblank, 1);
+        if n.is_multiple_of(300) && std::env::var_os("MECH_STATS").is_none() {
+            ASKED.lock().unwrap().clear();
+        }
         if n.is_multiple_of(300) && std::env::var_os("MECH_STATS").is_some() {
             let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
             let spu = &crate::spu::LIBRARY;
@@ -115,6 +137,9 @@ fn vertical_blank() {
                 get(&rsx::COUNTS[0]),
                 get(&rsx::COUNTS[1])
             );
+            let asked = std::mem::take(&mut *ASKED.lock().unwrap());
+            let between = asked.windows(2).map(|w| format!(" {:.1}", (w[1] - w[0]).as_secs_f64() * 1e3));
+            eprintln!("  ms between flips:{}", between.collect::<String>());
             static LAST: Mutex<([u64; 10], u64, u64)> = Mutex::new(([0; 10], 0, 0));
             let mut last = LAST.lock().unwrap();
             let now = (std::array::from_fn(|k| get(&mech_video::TIMES[k])), get(&rsx::IDLE), get(&FLIPS));
@@ -123,7 +148,9 @@ fn vertical_blank() {
             for (k, name) in mech_video::TIME_NAMES.iter().enumerate() {
                 line += &format!(", {name} {:.1}", (now.0[k] - last.0[k]) as f64 / flips);
             }
-            eprintln!("{line}, all {:.1}", 5e9 / flips);
+            static BEFORE: Mutex<Option<Instant>> = Mutex::new(None);
+            let time = BEFORE.lock().unwrap().replace(Instant::now()).map_or(0.0, |t| t.elapsed().as_secs_f64());
+            eprintln!("{line}, all {:.1}", time * 1e9 / flips);
             for (name, n, time) in rsx::waits() {
                 let pictures = flips / 1e6;
                 eprintln!("  waited for {name}: {:.1} times, {:.1} ms", n as f64 / pictures, time as f64 / flips);
@@ -184,6 +211,8 @@ fn init(c: &mut Call) -> u64 {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };
     spawn("rsx", rsx::run);
+    LIMIT.store(crate::rate::LIMIT.unwrap_or(0) as u64, Ordering::Relaxed);
+    REFRESH.store(59_940 * crate::rate::blanks() as u64, Ordering::Relaxed);
     spawn("vblank", vertical_blank);
     0
 }

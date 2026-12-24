@@ -26,6 +26,9 @@ Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
 
 On Windows, `play.cmd` starts the game from `Iso/` and `work/`.
 
+Missions run at 30 pictures per second, as on the console. `MECH_RATE=60` in the environment allows up to 60, or any other number
+up to 1000; the game keeps its speed. This is new and has only been tried in the first mission.
+
 | Pad | Keyboard | Pad | Keyboard |
 |---|---|---|---|
 | Left stick | W A S D | Right stick | I J K L |

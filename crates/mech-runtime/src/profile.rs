@@ -3,8 +3,9 @@
 
 #[cfg(windows)]
 mod sampler {
+    use crate::spu::Spu;
     use crate::thread::Ppu;
-    use std::collections::HashMap;
+    use std::collections::{HashMap, VecDeque};
     use std::fmt::Write;
     use std::sync::{Arc, LazyLock, Mutex};
     use std::time::Duration;
@@ -16,8 +17,15 @@ mod sampler {
         name: String,
         handle: usize,
         guest: Option<Arc<Ppu>>,
+        spu: Option<Arc<Spu>>,
+        /// For an SPU, how often it was near each address, whoever's code it was in.
+        places: HashMap<u32, u32>,
         seen: HashMap<Place, u32>,
+        /// The latest looks, by their number.
+        latest: VecDeque<(u64, Place)>,
     }
+    /// Looks that are drawn as a line of time for each thread.
+    const LINE: usize = 200;
     /// A host address, and the call the program was in, or 0.
     type Place = (usize, u32);
     static FILE: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("MECH_PROFILE").ok());
@@ -26,7 +34,7 @@ mod sampler {
     #[repr(align(16))]
     struct Aligned(CONTEXT);
 
-    pub fn watch(name: &str, guest: Option<Arc<Ppu>>) {
+    pub fn watch(name: &str, guest: Option<Arc<Ppu>>, spu: Option<Arc<Spu>>) {
         if FILE.is_none() {
             return;
         }
@@ -42,9 +50,17 @@ mod sampler {
             if let Some(w) = all.iter_mut().find(|w| w.name == name) {
                 // SAFETY: the handle is ours, and nobody uses it while the list is locked.
                 unsafe { CloseHandle(w.handle as HANDLE) };
-                (w.handle, w.guest) = (handle as usize, guest);
+                (w.handle, w.guest, w.spu) = (handle as usize, guest, spu);
             } else {
-                all.push(Watched { name: name.into(), handle: handle as usize, guest, seen: HashMap::new() });
+                all.push(Watched {
+                    name: name.into(),
+                    handle: handle as usize,
+                    guest,
+                    spu,
+                    places: HashMap::new(),
+                    seen: HashMap::new(),
+                    latest: VecDeque::new(),
+                });
             }
         }
     }
@@ -53,6 +69,8 @@ mod sampler {
         let Some(file) = &*FILE else { return };
         std::thread::spawn(move || {
             let mut n = 0u64;
+            let start = std::time::Instant::now();
+            let mut looks = VecDeque::new();
             loop {
                 n += 1;
                 std::thread::sleep(Duration::from_millis(1));
@@ -78,9 +96,21 @@ mod sampler {
                     let call = w.guest.as_ref().filter(|g| g.log.inside()).and_then(|g| Some(g.log.lines().last()?.0));
                     let place = (rip, call.unwrap_or(0));
                     *w.seen.entry(place).or_default() += 1;
+                    if let Some(s) = &w.spu {
+                        *w.places.entry(s.pc.load(std::sync::atomic::Ordering::Relaxed)).or_default() += 1;
+                    }
+                    w.latest.push_back((n, place));
+                    if w.latest.len() > LINE {
+                        w.latest.pop_front();
+                    }
+                }
+                let pictures = crate::hle::gcm::FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                looks.push_back((n, start.elapsed().as_micros() as u64, pictures));
+                if looks.len() > LINE {
+                    looks.pop_front();
                 }
                 if n.is_multiple_of(5000) {
-                    write(file);
+                    write(file, &looks);
                 }
             }
         });
@@ -106,6 +136,28 @@ mod sampler {
         }
         Some(format!("{name}, {} instructions", size / 4))
     }
+    /// Our own functions by their offset in the program, from the linker's map next to it if there is one
+    /// (`cargo rustc --release --bin mech -- -C link-arg=/MAP:mech.map`).
+    static MAP: LazyLock<Vec<(usize, String)>> = LazyLock::new(|| {
+        let file = std::env::current_exe().map(|e| e.with_extension("map"));
+        let text = file.and_then(std::fs::read).unwrap_or_default();
+        let line = |l: &str| {
+            let w: Vec<&str> = l.split_whitespace().collect();
+            let at = usize::from_str_radix(w.get(2).filter(|a| a.len() == 16)?, 16).ok()?;
+            Some((at.checked_sub(0x1_4000_0000)?, w[1].to_string()))
+        };
+        let mut all: Vec<_> = String::from_utf8_lossy(&text).lines().filter_map(line).collect();
+        all.sort();
+        all
+    });
+    fn own(at: usize) -> Option<String> {
+        // SAFETY: asks for the module of the program itself.
+        let base = unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) } as usize;
+        let at = at.checked_sub(base)?;
+        let n = MAP.partition_point(|f| f.0 <= at);
+        // Behind the last function lie other modules.
+        (n < MAP.len()).then(|| MAP.get(n.checked_sub(1)?).map(|f| f.1.clone())).flatten()
+    }
     /// The function at a host address, and whether it is generated code.
     fn describe(at: usize) -> (String, bool) {
         use windows_sys::Win32::System::Diagnostics::Debug::{SYMBOL_INFO, SymFromAddr, SymInitialize};
@@ -119,6 +171,9 @@ mod sampler {
             VirtualQuery(at as *const _, &mut m, size_of_val(&m));
             if m.Type == MEM_PRIVATE {
                 return (spu_region(at).unwrap_or("SPU program".into()), true);
+            }
+            if let Some(name) = own(at) {
+                return (name, false);
             }
             static READY: std::sync::Once = std::sync::Once::new();
             READY.call_once(|| {
@@ -140,10 +195,47 @@ mod sampler {
         }
     }
 
-    fn write(file: &str) {
+    /// One character for each look: `.` waits, `#` is in the game's code, `o` in ours.
+    fn line(w: &Watched, looks: &VecDeque<(u64, u64, u64)>, known: &mut HashMap<usize, (String, bool)>) -> String {
+        let at: HashMap<u64, Place> = w.latest.iter().copied().collect();
+        let each = looks.iter().map(|(n, ..)| {
+            let Some((at, _)) = at.get(n) else { return ' ' };
+            let (name, made) = known.entry(*at).or_insert_with(|| describe(*at));
+            match (*made, name.contains("Wait") || name.contains("Delay")) {
+                (true, _) => '#',
+                (_, true) => '.',
+                _ => 'o',
+            }
+        });
+        each.collect()
+    }
+
+    fn write(file: &str, looks: &VecDeque<(u64, u64, u64)>) {
         let mut out = format!("at {:.1?}\n", crate::thread::since_boot());
+        let mut addresses = String::new();
         let mut known: HashMap<usize, (String, bool)> = HashMap::new();
+        // New pictures, then the threads that do something.
+        let mut last = looks.front().map_or(0, |l| l.2);
+        let flips: String =
+            looks.iter().map(|l| if std::mem::replace(&mut last, l.2) == l.2 { ' ' } else { '|' }).collect();
+        let time = looks.back().map_or(0, |l| l.1) - looks.front().map_or(0, |l| l.1);
+        let _ = writeln!(out, "{:>28} {flips} {:.1} ms", "pictures", time as f64 / 1e3);
+        for w in ALL.lock().unwrap().iter() {
+            let l = line(w, looks, &mut known);
+            if l.contains(['#', 'o']) {
+                let _ = writeln!(out, "{:>28} {l}", w.name.chars().take(28).collect::<String>());
+            }
+        }
         for w in ALL.lock().unwrap().iter_mut() {
+            // The addresses in our own program, for a disassembler: file `<report>.places`.
+            // SAFETY: asks for the module of the program itself.
+            let base =
+                unsafe { windows_sys::Win32::System::LibraryLoader::GetModuleHandleW(std::ptr::null()) } as usize;
+            for ((at, _), n) in w.seen.iter().filter(|_| w.spu.is_some()) {
+                if own(*at).is_some() {
+                    let _ = writeln!(addresses, "{} {:x} {n}", w.name, at - base + 0x1_4000_0000);
+                }
+            }
             let (mut all, mut generated) = (0, 0);
             let mut sums: HashMap<String, u32> = HashMap::new();
             for ((at, call), n) in std::mem::take(&mut w.seen) {
@@ -160,11 +252,23 @@ mod sampler {
             let mut list: Vec<_> = sums.into_iter().collect();
             list.sort_by_key(|e| std::cmp::Reverse(e.1));
             let _ = writeln!(out, "{}: {:.0}% generated code", w.name, part(generated));
-            for (name, n) in list.iter().take(16).filter(|e| part(e.1) >= 1.0) {
+            for (name, n) in list.iter().take(40).filter(|e| part(e.1) >= 0.5) {
                 let _ = writeln!(out, "  {:5.1}% {name}", part(*n));
             }
         }
+        for w in ALL.lock().unwrap().iter_mut() {
+            let places = std::mem::take(&mut w.places);
+            let all: u32 = places.values().sum();
+            let mut list: Vec<_> = places.into_iter().map(|(p, n)| (n as f64 * 100.0 / all as f64, p)).collect();
+            list.sort_by(|a, b| b.0.total_cmp(&a.0));
+            let text: Vec<_> =
+                list.iter().take(24).filter(|e| e.0 >= 1.0).map(|(n, p)| format!("{p:05x} {n:.1}%")).collect();
+            if !text.is_empty() {
+                let _ = writeln!(out, "{} is in or was called from: {}", w.name, text.join(", "));
+            }
+        }
         use std::io::Write as _;
+        let _ = std::fs::write(format!("{file}.places"), addresses);
         let to = std::fs::OpenOptions::new().append(true).create(true).open(file);
         if let Ok(mut f) = to {
             let _ = f.write_all(out.as_bytes());
@@ -175,7 +279,7 @@ mod sampler {
 pub use sampler::{start, watch};
 
 #[cfg(not(windows))]
-pub fn watch(_: &str, _: Option<std::sync::Arc<crate::thread::Ppu>>) {}
+pub fn watch(_: &str, _: Option<std::sync::Arc<crate::thread::Ppu>>, _: Option<std::sync::Arc<crate::spu::Spu>>) {}
 #[cfg(not(windows))]
 pub fn start() {
     if std::env::var_os("MECH_PROFILE").is_some() {

@@ -186,7 +186,7 @@ fn spawn(t: Arc<Ppu>, tls: u32, body: impl FnOnce(&mut Thread) + Send + 'static)
     let run = move || {
         CURRENT.set(Some(t.clone()));
         crate::fault::guard_thread();
-        crate::profile::watch(&format!("ppu {:x} {}", t.id, t.name), Some(t.clone()));
+        crate::profile::watch(&format!("ppu {:x} {}", t.id, t.name), Some(t.clone()), None);
         let p = program();
         let mut block = p.loaded.thread(&p.image, Callbacks { step: on_step, import: on_import, missing: on_missing });
         STATE.set(&mut *block);

@@ -110,7 +110,7 @@ pub static REMEMBER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLo
 
 /// Runs for as long as the program does.
 pub fn run() {
-    crate::profile::watch("rsx", None);
+    crate::profile::watch("rsx", None, None);
     let control = CONTROL.load(Ordering::Relaxed);
     let mut state = State::default();
     for (at, v) in FIRST_VALUES {

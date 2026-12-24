@@ -199,7 +199,7 @@ fn start(g: Arc<Group>) -> R {
             ls.note(local, size);
         }
         let run = move || {
-            crate::profile::watch(&format!("spu {:x}", t.id), None);
+            crate::profile::watch(&format!("spu {:x}", t.id), None, Some(t.clone()));
             unit::run(&t, &group, entry, args);
             let mut r = group.run.lock().unwrap();
             r.alive -= 1;

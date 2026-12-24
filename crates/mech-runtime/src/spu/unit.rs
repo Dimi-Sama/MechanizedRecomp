@@ -5,11 +5,9 @@ use crate::lv2::{EBUSY, ENOTCONN};
 use crate::{lv2, mem, stop, thread};
 use mech_spu::interp::{self, Environment, LS_SIZE, LocalStore, Registers};
 use std::cell::Cell;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
 use std::time::{Duration, Instant};
-
-pub static DMA_BYTES: AtomicU64 = AtomicU64::new(0);
 
 const LINE_LOST: u32 = 0x400;
 const SIGNAL_1: u32 = 0x200;
@@ -17,16 +15,16 @@ const SIGNAL_2: u32 = 0x100;
 const DECREMENTER: u32 = 0x20;
 const MAILBOX: u32 = 0x10;
 
-/// The last copy command of the SPU on this host thread, for the report when it faults.
+/// Where the last copy command of the SPU on this host thread is found, for the report when it faults.
 #[derive(Clone, Copy)]
 struct Last {
     spu: u32,
-    pc: u32,
-    link: u32,
-    code: u32,
-    command: [u32; 5],
+    registers: *const Registers,
+    slots: *const [u32; 7],
+    code: *const u32,
 }
 thread_local! {
+    /// Set while [`run`] is active, which owns what this points at.
     static LAST: Cell<Option<Last>> = const { Cell::new(None) };
 }
 /// `MECH_SPU=number` lists the copy commands of one SPU thread, by its number in hexadecimal.
@@ -37,10 +35,14 @@ fn traced(id: u32) -> bool {
 }
 pub fn last_command() -> Option<String> {
     let l = LAST.get()?;
-    let [local, _, low, size, tag] = l.command;
+    // SAFETY: only this thread changes these, and `run` takes the pointers away before they end.
+    let (s, [local, _, low, size, tag, ..], code) =
+        unsafe { (&*l.registers, l.slots.read_volatile(), l.code.read_volatile()) };
     Some(format!(
-        "spu {:#x} at {:#x}, called from {:#x}: copy command {:#x}, local {local:#x}, address {low:#x}, size {size:#x}, tag {tag}",
-        l.spu, l.pc, l.link, l.code
+        "spu {:#x} at {:#x}, called from {:#x}: copy command {code:#x}, local {local:#x}, address {low:#x}, size {size:#x}, tag {tag}",
+        l.spu,
+        s.pc,
+        s.preferred(0)
     ))
 }
 
@@ -50,6 +52,8 @@ struct Unit<'a> {
     /// Channels 16 to 22. First the parameters of the next copy command: local address, high and low effective address,
     /// size, tag. Last the tag mask.
     slots: [u32; 7],
+    /// The last copy command.
+    code: u32,
     /// Pending answer to a tag status request.
     tag_status: Option<u32>,
     atomic_status: Option<u32>,
@@ -58,7 +62,9 @@ struct Unit<'a> {
     /// List commands that stopped at an element: tag, and the rest of the list.
     stalled: Vec<Stalled>,
     stall_status: u32,
-    line: Option<(u32, [u8; 128])>,
+    line: Option<u32>,
+    /// What it held.
+    seen: mem::Line,
     event_mask: u32,
     events: u32,
     /// Value written to the decrementer and the time base at that moment.
@@ -105,17 +111,20 @@ pub fn run(me: &Spu, group: &Group, entry: u32, args: [u64; 4]) {
         me,
         group,
         slots: [0; 7],
+        code: 0,
         tag_status: None,
         atomic_status: None,
         told: 0,
         stalled: Vec::new(),
         stall_status: 0,
         line: None,
+        seen: mem::Line([0; 128]),
         event_mask: 0,
         events: 0,
         decrementer: (0, thread::timebase()),
         pc: Cell::new(entry),
     };
+    LAST.set(Some(Last { spu: me.id, registers: &raw const s, slots: &raw const u.slots, code: &raw const u.code }));
     if *INTERPRET {
         while interp::run(&mut s, &mut ls, &mut u, 1 << 16) {
             me.pc.store(s.pc, Ordering::Relaxed);
@@ -126,6 +135,7 @@ pub fn run(me: &Spu, group: &Group, entry: u32, args: [u64; 4]) {
     } else if let Err(e) = mech_codegen::spu::run(&LIBRARY, &mut s, &mut ls, &mut u, &group.ending, &me.pc) {
         stop(&format!("{e:#}"));
     }
+    LAST.set(None);
 }
 
 impl Unit<'_> {
@@ -159,13 +169,13 @@ impl Unit<'_> {
     }
 
     fn line_is_lost(&self) -> bool {
-        self.line.is_some_and(|(at, seen)| *mem::bytes(at, 128) != seen)
+        self.line.is_some_and(|at| *mem::bytes(at, 128) != self.seen.0)
     }
     /// Brings the event flags up to date and returns those the program wants.
     fn poll_events(&mut self) -> u32 {
         if self.line_is_lost() {
             log(self.me.id, || {
-                let (at, seen) = self.line.unwrap();
+                let (at, seen) = (self.line.unwrap(), &self.seen.0);
                 let now = mem::bytes(at, 128);
                 let n = (0..128).find(|n| now[*n] != seen[*n]);
                 format!("lost line {at:x} reserved near {:x}, first change {n:x?}", self.pc.get())
@@ -217,7 +227,7 @@ impl Unit<'_> {
             }
             match self.line {
                 // Conditional stores wake us at once; plain stores are found when the time is over.
-                Some((at, _)) if self.event_mask & LINE_LOST != 0 => {
+                Some(at) if self.event_mask & LINE_LOST != 0 => {
                     let w = mem::line_wait(at);
                     w.sleepers.fetch_add(1, Ordering::SeqCst);
                     let g = w.gate.lock().unwrap();
@@ -240,7 +250,6 @@ impl Unit<'_> {
         if size == 0 {
             return;
         }
-        DMA_BYTES.fetch_add(size as u64, Ordering::Relaxed);
         let here = ls.bytes(local, size);
         if here.len() as u32 != size {
             stop(&format!("SPU copy of {size:#x} bytes at local address {local:#x} runs past the end"));
@@ -261,7 +270,8 @@ impl Unit<'_> {
             mem::write_lines(ea, here);
         } else if put {
             there.copy_from_slice(here);
-        } else {
+        } else if here != there {
+            // Programs often load the code again that is still there. It need not be looked at anew.
             here.copy_from_slice(there);
             ls.note(local, size);
         }
@@ -311,9 +321,10 @@ impl Unit<'_> {
     }
 
     fn command(&mut self, s: &Registers, ls: &mut LocalStore, code: u32) {
-        let [local, high, low, size, tag, ..] = self.slots;
-        let command = [local, high, low, size, tag];
-        LAST.set(Some(Last { spu: self.me.id, pc: s.pc, link: s.preferred(0), code, command }));
+        // Programs just stored these one by one. Loading several at once would wait for those stores.
+        // SAFETY: a field that is borrowed for the call.
+        let [local, _, low, size, tag, ..] = self.slots.each_ref().map(|s| unsafe { std::ptr::read_volatile(s) });
+        self.code = code;
         if traced(self.me.id) {
             eprintln!("{:9.4} {}", thread::since_boot().as_secs_f64(), last_command().unwrap());
         }
@@ -330,24 +341,29 @@ impl Unit<'_> {
             // Get a line and reserve it.
             0xd0 => {
                 let at = low & !127;
-                let line: [u8; 128] = {
-                    let _l = mem::lock_line(at);
-                    (*mem::bytes(at, 128)).try_into().unwrap()
-                };
-                ls.bytes(local & !127, 128).copy_from_slice(&line);
+                mem::read_line(at, &mut self.seen);
+                ls.bytes(local & !127, 128).copy_from_slice(&self.seen.0);
                 ls.note(local & !127, 128);
-                self.line = Some((at, line));
+                self.line = Some(at);
                 self.atomic_status = Some(4);
             }
             // Put a line if the reservation still holds.
             0xb4 => {
                 let at = low & !127;
-                let mut ok = false;
-                let watched = self.line;
-                if let Some((reserved, seen)) = self.line.take() {
-                    let _l = mem::lock_line(at);
-                    if reserved == at && *mem::bytes(at, 128) == seen {
-                        ok = replace_line(at, &seen, ls.bytes(local & !127, 128), true);
+                let (mut ok, mut same) = (false, false);
+                if let Some(reserved) = self.line.take() {
+                    let seen = &self.seen.0;
+                    let new = &*ls.bytes(local & !127, 128);
+                    same = new == seen;
+                    if reserved != at {
+                    } else if same {
+                        // Only asks whether the line is still the same.
+                        let mut now = mem::Line([0; 128]);
+                        mem::read_line(at, &mut now);
+                        ok = now == self.seen;
+                    } else {
+                        let _l = mem::lock_line(at);
+                        ok = mem::bytes(at, 128) == seen && replace_line(at, seen, new, true);
                     }
                     if reserved == at && !ok {
                         self.told &= !LINE_LOST;
@@ -355,16 +371,13 @@ impl Unit<'_> {
                     }
                 }
                 if ok {
-                    log(self.me.id, || {
-                        let (_, seen) = watched.unwrap();
-                        let new = ls.bytes(local & !127, 128);
-                        let words = (0..128).step_by(4).filter(|n| seen[*n..n + 4] != new[*n..n + 4]);
-                        let hex = |b: &[u8]| u32::from_be_bytes(b.try_into().unwrap());
-                        let words =
-                            words.map(|n| format!(" {n:x}:{:08x}>{:08x}", hex(&seen[n..n + 4]), hex(&new[n..n + 4])));
-                        format!("line {at:x} from {:x}{}", s.pc, words.collect::<String>())
-                    });
-                    mem::line_changed(at);
+                    if LOGGED.is_some() {
+                        let new = (*ls.bytes(local & !127, 128)).try_into().unwrap();
+                        keep(self.me.id, What::Line { at, pc: s.pc, lines: Box::new([self.seen.0, new]) });
+                    }
+                    if !same {
+                        mem::line_changed(at);
+                    }
                 }
                 self.atomic_status = Some(!ok as u32);
             }
@@ -608,22 +621,53 @@ impl Environment for Unit<'_> {
 
 /// With `MECH_SPU_LOG=file`: when programs slept and woke and which lines they replaced, written with the reports.
 static LOGGED: LazyLock<Option<String>> = LazyLock::new(|| std::env::var("MECH_SPU_LOG").ok());
-static LOG: Mutex<std::collections::VecDeque<String>> = Mutex::new(std::collections::VecDeque::new());
+/// Each SPU has a list of its own, and text is made at the end, so that keeping takes little time.
+static LOG: [Mutex<Kept>; 16] = [const { Mutex::new(Kept::new()) }; 16];
+type Kept = std::collections::VecDeque<(Duration, u32, What)>;
+enum What {
+    Text(String),
+    /// A line, before and after.
+    Line {
+        at: u32,
+        pc: u32,
+        lines: Box<[[u8; 128]; 2]>,
+    },
+}
+impl std::fmt::Display for What {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            What::Text(t) => f.write_str(t),
+            What::Line { at, pc, lines } => {
+                write!(f, "line {at:x} from {pc:x}")?;
+                let [seen, new] =
+                    lines.each_ref().map(|l| l.chunks_exact(4).map(|b| u32::from_be_bytes(b.try_into().unwrap())));
+                for (n, (a, b)) in seen.zip(new).enumerate().filter(|(_, (a, b))| a != b) {
+                    write!(f, " {:x}:{a:08x}>{b:08x}", n * 4)?;
+                }
+                Ok(())
+            }
+        }
+    }
+}
+fn keep(id: u32, what: What) {
+    let mut l = LOG[id as usize % 16].lock().unwrap();
+    if l.len() >= 200_000 {
+        l.pop_front();
+    }
+    l.push_back((thread::since_boot(), id, what));
+}
 pub fn log(id: u32, what: impl FnOnce() -> String) {
     if LOGGED.is_some() {
-        let line = format!("{:.1} {id:x} {}", thread::since_boot().as_nanos() as f64 / 1e3, what());
-        let mut l = LOG.lock().unwrap();
-        if l.len() >= 400_000 {
-            l.pop_front();
-        }
-        l.push_back(line);
+        keep(id, What::Text(what()));
     }
 }
 pub fn write_log() {
     if let Some(file) = &*LOGGED {
-        let all: Vec<String> = LOG.lock().unwrap().iter().cloned().collect();
-        if let Err(e) = std::fs::write(file, all.join("\n")) {
-            eprintln!("note: {file}: {e}");
+        let mut all: Vec<_> = LOG.iter().flat_map(|l| std::mem::take(&mut *l.lock().unwrap())).collect();
+        all.sort_by_key(|e| e.0);
+        let line = |(t, id, what): &(Duration, u32, What)| format!("{:.2} {id:x} {what}\n", t.as_nanos() as f64 / 1e3);
+        if let Err(e) = std::fs::write(file, all.iter().map(line).collect::<String>()) {
+            eprintln!("note: cannot write {file}: {e}");
         }
     }
 }

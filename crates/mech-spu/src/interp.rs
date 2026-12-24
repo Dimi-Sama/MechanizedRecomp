@@ -11,7 +11,7 @@
 //! - The floating-point status register reads as zero.
 
 use crate::{Op, field::*, operation};
-use std::sync::atomic::{AtomicU8, Ordering};
+use std::sync::atomic::{AtomicU8, AtomicU64, Ordering};
 
 pub const LS_SIZE: u32 = 0x4_0000;
 const LS_MASK: u32 = LS_SIZE - 1;
@@ -102,6 +102,15 @@ impl LocalStore {
         assert!(part < LS_SIZE / NOTED);
         // SAFETY: the marks lie behind the local store, inside the room promised in `new`.
         unsafe { AtomicU8::from_ptr(self.0.add((LS_SIZE + part) as usize)) }
+    }
+    /// Eight marks at once, from part `8 * n` on, the first in the lowest byte.
+    #[inline]
+    pub fn marks(&self, n: u32) -> u64 {
+        assert!(n < LS_SIZE / NOTED / 8);
+        // SAFETY: as above; the local store is aligned to 128 bytes. The processor loads aligned doublewords at once.
+        u64::from_le(
+            unsafe { AtomicU64::from_ptr(self.0.add((LS_SIZE + n * 8) as usize).cast()) }.load(Ordering::Acquire),
+        )
     }
     /// Has to follow every write through [`bytes`](Self::bytes).
     #[inline]

@@ -100,3 +100,36 @@ before it took 65 ms from 97 s on. That was six seconds after a compiler of anot
 Measuring runs now have to log which compilers run beside them.
 
 **Not tried.** The movies outside the tutorial in the places where the game plays them.
+
+## 2026-12-24: more than 30 pictures a second
+
+**Did.**
+- `MECH_RATE=<number>` allows up to so many pictures per second. Without it everything stays as on the console.
+- SPU regions know the shuffle masks they work with, and function calls stay inside a region.
+- Reserved lines are read without a lock, commands no longer wait for their own stores, and loading the same code again is
+  not a change any more.
+- The profiler names our own functions and shows where an SPU program spends its time.
+
+**Found.**
+- The limit was not where it was looked for. One SPU reads the drawing commands and leaves a job for each object to the others,
+  in a queue for 43 jobs. When it is full, the SPU waits until the last job is done, about 43 times per picture. Making the
+  jobs or the commands faster changed nothing, because the time moved into this wait.
+- The 43 comes from a buffer of 32 KB that the game passes to its library. With 256 KB there is room for 491.
+- After that a real limit showed: the game asks for one picture per two vertical blanks in missions, and one per blank in menus.
+- The game measures the length of each picture in missions and in the start screens, and moves everything by that. Menus count
+  pictures, so they have to stay at 60.
+- An own test program that hung had used one core during most of an hour of measuring. It cost about 1 ms per picture.
+
+**Compared.** Turning for 4 s at 20 pictures a second and back for 4 s at 58, walking for 3 s at 20 and back for 3 s at about
+43: the view and the place are the same as before. The start screens change at the same moments, and a button pulses with the
+same period, at 30 and at 120. 3,168 kept states of SPU programs from the mission: the recompiler agrees with the interpreter in
+all.
+
+**Measured** (same computer, alone, 1280x720, no window). Start of the mission, the heaviest view so far: 33.6 ms per picture
+before, 22 to 24 ms with `MECH_RATE=60`, that is about 43 pictures a second. Turned away from the long road:
+58 with a limit of 60, about 95 with a limit of 120.
+
+**Not tried.** A Steam Deck. It has 8 threads, so it keeps the game's four SPUs; the change to six was worth about 5 ms here. Any
+other mission, fights with many machines, and playing by hand. The sound was only checked for gaps, not listened to.
+
+**Reproduce.** `set MECH_RATE=60`, then `play.cmd`.

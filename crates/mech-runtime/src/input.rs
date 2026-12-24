@@ -120,8 +120,11 @@ fn script(text: &str) {
     }
 }
 
-/// `MECH_CONTROL=file` follows a file while it grows. Lines: `press cross 0.2`, `wait 1`, `shot name.png`, `text name`,
-/// `frame folder` (records a frame), `state` (says where all threads are), `quit`.
+/// `MECH_CONTROL=file` follows a file while it grows. Lines: `press cross 0.2`, `wait 1`, `pictures 60`,
+/// `say name` (prints the time and the number of pictures), `shot name.png`, `text name`,
+/// `frame folder` (records a frame), `state` (says where all threads are),
+/// `samples folder 2` (for two seconds, keeps states of SPU programs for `spu_replay`), `refresh 120` (vertical blanks per second),
+/// `rate 60` (flips at once, but at most so many per second; 0 for flips at vertical blanks), `quit`.
 fn follow(path: &str) {
     let mut done = 0;
     loop {
@@ -136,11 +139,38 @@ fn follow(path: &str) {
                     std::thread::sleep(Duration::from_millis(80));
                 }
                 ["wait", ..] => std::thread::sleep(Duration::from_secs_f64(number(1, 1.0).clamp(0.0, 600.0))),
+                // Steadier than a time when the computer is busy.
+                ["pictures", n] => {
+                    let flips = || crate::hle::gcm::FLIPS.load(std::sync::atomic::Ordering::Relaxed);
+                    let end = flips() + n.parse().unwrap_or(0);
+                    while flips() < end {
+                        std::thread::sleep(Duration::from_millis(1));
+                    }
+                }
+                ["say", what] => eprintln!(
+                    "{what}: {:.3} s, {} pictures",
+                    thread::since_boot().as_secs_f64(),
+                    crate::hle::gcm::FLIPS.load(std::sync::atomic::Ordering::Relaxed)
+                ),
                 ["shot", name] => mech_video::ask_picture(name.into()),
                 ["frame", folder] => mech_video::ask_record(folder.into()),
                 ["text", text] => {
                     osk::typed(text);
                     osk::finish(0);
+                }
+                ["rate", ..] => crate::hle::gcm::LIMIT
+                    .store(number(1, 0.0).clamp(0.0, 1000.0) as u64, std::sync::atomic::Ordering::Relaxed),
+                ["refresh", ..] => crate::hle::gcm::REFRESH.store(
+                    (number(1, 59.94).clamp(10.0, 1000.0) * 1000.0) as u64,
+                    std::sync::atomic::Ordering::Relaxed,
+                ),
+                ["samples", folder, ..] => {
+                    use mech_codegen::spu::sample;
+                    let r = sample::start(folder.into());
+                    std::thread::sleep(Duration::from_secs_f64(number(2, 2.0).clamp(0.0, 60.0)));
+                    if let Err(e) = r.and_then(|()| sample::stop()) {
+                        eprintln!("MECH_CONTROL: {folder}: {e}");
+                    }
                 }
                 // Where every thread is, without stopping.
                 ["state"] => crate::hle::describe(),

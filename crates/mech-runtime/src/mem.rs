@@ -127,13 +127,72 @@ pub fn store32(addr: u32, v: u32) {
 
 /// Lock lines. The SPU's 128-byte store-conditional and the PPU's `stwcx.` both take the lock of their line, so neither
 /// sees the other half done.
+///
+/// Programs look at a line far more often than they change it, so a lock is a number: odd while somebody writes, and
+/// different after that. Readers only compare it. Each lies in a cache line of its own.
 const LINES: usize = 1024;
-static LINE_LOCKS: [Mutex<()>; LINES] = [const { Mutex::new(()) }; LINES];
-pub fn lock_line(addr: u32) -> std::sync::MutexGuard<'static, ()> {
-    LINE_LOCKS[(addr >> 7) as usize % LINES].lock().unwrap()
+#[repr(align(128))]
+struct Version(AtomicU32);
+static LINE_VERSIONS: [Version; LINES] = [const { Version(AtomicU32::new(0)) }; LINES];
+fn version(addr: u32) -> &'static AtomicU32 {
+    &LINE_VERSIONS[(addr >> 7) as usize % LINES].0
+}
+fn pause(n: &mut u32) {
+    *n += 1;
+    // Writers are done after some nanoseconds, unless their thread was stopped in between.
+    if *n < 100 { std::hint::spin_loop() } else { std::thread::yield_now() }
+}
+
+pub struct LineLock(&'static AtomicU32, u32);
+impl Drop for LineLock {
+    fn drop(&mut self) {
+        self.0.store(self.1.wrapping_add(1), Ordering::Release);
+    }
+}
+pub fn lock_line(addr: u32) -> LineLock {
+    let at = version(addr);
+    let mut n = 0;
+    loop {
+        let v = at.load(Ordering::Relaxed);
+        if v & 1 == 0 && at.compare_exchange_weak(v, v + 1, Ordering::SeqCst, Ordering::Relaxed).is_ok() {
+            return LineLock(at, v + 1);
+        }
+        pause(&mut n);
+    }
+}
+/// A copy of a line, aligned for moves of quadwords.
+#[repr(align(16))]
+#[derive(Clone, Copy, PartialEq)]
+pub struct Line(pub [u8; 128]);
+
+/// Gets a line of 128 bytes as it was at one moment, as far as lines change under their locks.
+pub fn read_line(addr: u32, to: &mut Line) {
+    use std::arch::x86_64::{__m128i, _mm_set_epi64x, _mm_store_si128};
+    let (at, addr) = (version(addr), addr & !127);
+    let mut n = 0;
+    loop {
+        let before = at.load(Ordering::Acquire);
+        if before & 1 == 0 {
+            // Writers store doublewords and programs load quadwords. A processor waits long when a load covers several
+            // stores that are still on their way, so the halves meet in a register.
+            for n in 0..8 {
+                let [low, high] = [0, 8].map(|half| atomic64(addr + n as u32 * 16 + half).load(Ordering::Acquire));
+                // SAFETY: `n` is below 8 and the line is aligned to 16 bytes; SSE2 is part of the architecture.
+                unsafe {
+                    let two = _mm_set_epi64x(high as i64, low as i64);
+                    _mm_store_si128(to.0.as_mut_ptr().cast::<__m128i>().add(n), two);
+                }
+            }
+            if at.load(Ordering::Relaxed) == before {
+                return;
+            }
+        }
+        pause(&mut n);
+    }
 }
 
 /// SPUs that sleep until their reserved line changes. Conditional stores of either processor wake them.
+#[repr(align(128))]
 pub struct LineWait {
     pub sleepers: AtomicU32,
     pub gate: Mutex<()>,

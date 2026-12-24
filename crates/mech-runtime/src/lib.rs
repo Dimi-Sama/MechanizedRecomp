@@ -9,6 +9,7 @@ mod lv2;
 mod mem;
 mod processor;
 mod profile;
+mod rate;
 mod rsx;
 mod sound;
 mod spu;
@@ -52,7 +53,9 @@ fn read(p: &Path) -> Result<Vec<u8>> {
 pub fn run(config: &Config) -> Result<()> {
     let begin = Instant::now();
     let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
-    let linked = prx::link(Elf::parse(read(&config.executable)?)?, &modules)?;
+    let mut executable = read(&config.executable)?;
+    rate::adjust(&mut executable);
+    let linked = prx::link(Elf::parse(executable)?, &modules)?;
     let elf = &linked.elf;
     let analysis = mech_analysis::analyze(elf, &linked.imports);
     let image = mech_codegen::compile(elf, &analysis, true, |_| true)?;
