@@ -477,3 +477,43 @@ The same fight played in RPCS3 is as loud: its mix reaches 1.8 times the limit t
 loudness is the game's own, and only the cutting off was ours.
 
 **Local time.** The clock follows the time zone of the host. Until now the console was set to UTC.
+
+## 2026-12-25: parts of the SPU programs done natively, and objects that flickered
+
+The aim is 90 pictures a second on a Steam Deck with an OLED screen, with some room above. The Deck was not at hand. All times here are from the
+development computer with the game kept on its eight small cores. Earlier the Deck took about 1.4 times as long as that at the start of the
+first mission, so 11.1 ms there would be about 7.7 ms here. That is an estimate, not a result.
+
+**Places.** Some addresses in the game's SPU programs are known to the last instruction (`mech-spu/src/place.rs`): the instructions around them are
+compared by a hash. When a program gets there, the runtime can do a part of its work and let it go on behind that. If the hash does not fit,
+nothing is taken over. There are four, in `spu/unit/`:
+- `commands.rs`: the loop of the graphics program that reads the game's commands. Runs of simple commands are done at once.
+- `geometry.rs`, two in the job that sorts out triangles: the host's chip does not need that. Objects that are outside as a whole are left out, and
+  the unpacked indices of all others are kept in the graphics chip's memory and not made again for every picture.
+- `geometry.rs`, one in the graphics program: when the result of a job is known already, it is written directly and the job is not handed out.
+
+`MECH_SPU_PLACES=check` runs the program's own code beside them. In the first mission: 180,000 geometry jobs
+without a difference. Of 2.5 million results written ahead, 694 are reported: most likely jobs that the interpreter did itself
+while their code was being made; it does not stop at places.
+
+That was also behind an error. A list of indices could be kept from such a job, which had left out triangles, and the object then missed them
+until the end. In one run nine small objects were like that. A list is now only kept if the job was told to leave nothing out.
+
+**Tried and dropped:** the loop that compares the 16 texture units of a draw with those of the last one, and writes what differs. By hand it wrote the same
+10 million words as the program, but was no faster than the translated code: 10.95 ms with it and 10.77 without, taking turns in one run.
+
+**Drawing.** Commands for Vulkan are written by a thread of their own (`record.rs`), vertex constants are copied in two parts because nearly all changes are in the
+first 64, and vertex programs and constants that come again unchanged are noticed by comparing them as a block.
+
+**Far objects flickered**, in 13 of 90 pictures, also in earlier versions. The game draws a box around an object, counts its pixels, and draws the object only if there
+are some. The reports for that come from a ring of about 950 places. Our counts arrive a picture later, and until then the place held the
+count of another object. Now it gets a guess from a box at nearly the same place in the last pictures (`count.rs`). 0 of 176 pictures were wrong in two runs.
+
+| on the small cores | before | now |
+|---|---|---|
+| start of the first mission | 19.3 ms | 10.2 to 11.3 ms |
+| turned away | 8.4 ms | 5.4 to 5.8 ms |
+
+Separate runs differ by a tenth, depending on what else the computer does. For comparisons the control file has `turns <rounds> <seconds> [record]`, which
+switches the native parts (or the recording thread) off and on during one run; `native 0|1` and `record 0|1` do it by hand. The start is
+still limited by the one SPU that runs the graphics program.

@@ -115,6 +115,8 @@ pub(crate) enum Shape {
     /// Position of the indices, how many, and what is added to each.
     Short(u64, u32, i32),
     Long(u64, u32),
+    /// Like `Short`, but in a buffer of their own.
+    Kept(vk::Buffer, u64, u32, i32),
 }
 impl Shape {
     /// # Safety
@@ -126,6 +128,10 @@ impl Shape {
                 Shape::Direct(first, count) => d.cmd_draw(c, count, 1, first, 0),
                 Shape::Short(at, count, base) => {
                     d.cmd_bind_index_buffer(c, ring, at, vk::IndexType::UINT16);
+                    d.cmd_draw_indexed(c, count, 1, 0, base, 0);
+                }
+                Shape::Kept(buffer, at, count, base) => {
+                    d.cmd_bind_index_buffer(c, buffer, at, vk::IndexType::UINT16);
                     d.cmd_draw_indexed(c, count, 1, 0, base, 0);
                 }
                 Shape::Long(at, count) => {
@@ -152,9 +158,9 @@ pub(crate) struct Part {
 impl Renderer {
     /// The command buffer in work is complete. The commands from here on go to another one.
     pub(crate) fn begin_late(&mut self) -> Result<()> {
-        self.main()?;
+        self.ready()?;
         self.finish_pass()?;
-        let main = self.now().main;
+        let main = self.main()?;
         // SAFETY: it is recording, and no pass or query is open in it.
         unsafe { self.gpu.device.end_command_buffer(main)? };
         self.next_part(None)
@@ -166,6 +172,7 @@ impl Renderer {
         self.next_part(Some(Waiting { pipeline, shape, query }))
     }
     fn next_part(&mut self, waiting: Option<Waiting>) -> Result<()> {
+        self.recorder.finish();
         let f = &mut self.frames[self.frame as usize % crate::FRAMES];
         let d = &self.gpu.device;
         // SAFETY: the buffers in `free` are not in use, and the pool is this thread's.

@@ -158,7 +158,7 @@ impl Sample {
         }
         other.all().copy_from_slice(&self.memory);
         // In the middle of a region some registers are only right if something reads them.
-        let shape = Shape::new(pc, &other, false);
+        let shape = Shape::new(pc, &other, false, &[]);
         let needed = shape.live_at(s.pc, &shape.live());
         let mut differs = |b: &mut Registers| compare(b, &mut other, &s, &mut ls, needed).err().map(|e| e.to_string());
         let wrong = if check { differs(&mut self.state.clone()) } else { None };

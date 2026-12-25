@@ -1,9 +1,13 @@
 //! One running SPU: its channels, its copy commands, and its requests to the kernel.
 
+mod commands;
+mod geometry;
+
 use super::{EVENT_EXCEPTION, EVENT_USER, GROUP_WINDOW, Group, Spu, WINDOW_STEP};
 use crate::lv2::{EBUSY, ENOTCONN};
 use crate::{lv2, mem, stop, thread};
 use mech_spu::interp::{self, ASKED, ATOMIC, Environment, LS_SIZE, LocalStore, OPEN, Registers, Slots, TAGS};
+use mech_spu::place::Place;
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
@@ -67,6 +71,7 @@ struct Unit<'a> {
     /// Value written to the decrementer and the time base at that moment.
     decrementer: (u32, u64),
     pc: Cell<u32>,
+    asked: Option<geometry::Asked>,
 }
 struct Stalled {
     tag: u32,
@@ -126,6 +131,7 @@ pub fn run(me: &Spu, group: &Group, entry: u32, args: [u64; 4]) {
         events: 0,
         decrementer: (0, thread::timebase()),
         pc: Cell::new(entry),
+        asked: None,
     };
     LAST.set(Some(Last { spu: me.id, registers: &raw const s, slots: &raw const u.slots, code: &raw const u.code }));
     if *INTERPRET {
@@ -263,6 +269,9 @@ impl Unit<'_> {
                 ls.note(local, size);
             }
             return;
+        }
+        if put && *commands::CHECK {
+            geometry::written(ea, here);
         }
         let there = mem::bytes(ea, size);
         // Words are the units other processors may be looking at, so small aligned transfers are single stores.
@@ -544,6 +553,16 @@ static AWAKE: LazyLock<Duration> = LazyLock::new(|| {
 
 impl Environment for Unit<'_> {
     const ANSWERS: bool = true;
+    const PLACES: &'static [Place] = &[commands::PLACE, geometry::START, geometry::KNOWN, geometry::HANDED_OUT];
+    fn take_over(&mut self, place: usize, s: &mut Registers, ls: &mut LocalStore) -> bool {
+        super::NATIVE.load(Ordering::Relaxed)
+            && match place {
+                0 => self.take_commands(s, ls),
+                1 => geometry::start(s, ls, &mut self.asked),
+                2 => geometry::known(s, ls, &mut self.asked),
+                _ => geometry::ahead(s, ls),
+            }
+    }
     fn read_channel(&mut self, s: &mut Registers, _: &mut LocalStore, channel: u32) -> Option<u32> {
         self.pc.set(s.pc);
         let me = self.me;

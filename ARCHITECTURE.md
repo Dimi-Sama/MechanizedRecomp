@@ -54,7 +54,7 @@
 Settings for looking inside are environment variables: `MECH_STATS` (times per picture), `MECH_PROFILE=file` (where threads
 spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`,
 `MECH_FORGET` (neither read nor write the cache; with `MECH_PROFILE`, SPU instructions are only named for regions made in the
-same run), `MECH_SPU_WAIT` (SPU programs wait for their code). The control file can also find numbers in memory and hold them, for
+same run), `MECH_SPU_WAIT` (SPU programs wait for their code), `MECH_SPU_PLACES=check` (native parts of SPU programs, compared with the program). The control file can also find numbers in memory and hold them, for
 tests of what comes after a fight. A run that does so says it in its log.
 
 ## How correctness is checked

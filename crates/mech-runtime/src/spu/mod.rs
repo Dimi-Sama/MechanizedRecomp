@@ -10,6 +10,8 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 
 /// Local memory of the threads of a group, as their own copy commands address it.
+/// Whether [`unit`] takes over parts of known programs. Off only to compare.
+pub static NATIVE: AtomicBool = AtomicBool::new(true);
 const GROUP_WINDOW: u32 = 0xf000_0000;
 const WINDOW_STEP: u32 = 0x10_0000;
 

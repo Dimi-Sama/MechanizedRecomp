@@ -1,6 +1,7 @@
 //! The SPU: instruction set and a reference interpreter.
 
 pub mod interp;
+pub mod place;
 
 macro_rules! operations {
     ($($id:ident = $name:literal, $bits:literal, $code:literal;)*) => {

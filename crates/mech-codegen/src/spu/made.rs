@@ -171,6 +171,11 @@ impl Made {
             covers[part as usize / 64] |= 1 << (part % 64);
             *marks.entry(part / 8).or_insert(0) |= 0xff << (part % 8 * 8);
         }
+        let bytes = |at: u32, len: u32| {
+            let run = source.iter().find(|(s, b)| *s <= at && at + len <= s + b.len() as u32)?;
+            Some(&run.1[(at - run.0) as usize..][..len as usize])
+        };
+        let place = calls.places.iter().position(|p| p.is_at(self.what.pc, bytes)).map(|n| n as u8);
         Ok(Region {
             entry,
             code,
@@ -181,6 +186,7 @@ impl Made {
             assumed,
             surprises: AtomicU32::new(0),
             no_numbers: AtomicBool::new(false),
+            place,
             lines: self.lines.clone(),
         })
     }

@@ -1,13 +1,16 @@
 //! Drawing: from registers to pipelines, dynamic state and draw calls.
 
 use crate::gpu::{Gpu, Image};
+use crate::kept;
 use crate::late::{Makers, Module, Order, Promise, Shape};
-use crate::quick::{Code, Codes, Map};
+use crate::quick::{Code, Codes, Few, Map};
 use crate::recipe::{self, Made, Recipe};
+use crate::record::{Command, Deepen, Draw};
 use crate::shader::{Stage, compile};
 use crate::target::{DEPTH, Targets};
 use crate::texture::Description;
-use crate::{Renderer, State, Vertices, barrier, fragment, vertex, view};
+use crate::vertex::{self, CHANGING};
+use crate::{Renderer, State, Vertices, fragment, view};
 use anyhow::{Context, Result, anyhow};
 use ash::vk;
 use mech_cache::Log;
@@ -34,8 +37,8 @@ pub(crate) struct Fixed {
 }
 
 /// State that is set while recording. Kept to leave out what has not changed.
-#[derive(Clone, PartialEq, Default, Debug)]
-struct Dynamic {
+#[derive(Clone, Copy, PartialEq, Default, Debug)]
+pub(crate) struct Dynamic {
     size: [u32; 2],
     scissor: [u32; 4],
     cull: u32,
@@ -46,12 +49,86 @@ struct Dynamic {
     stencil: Option<[[u32; 7]; 2]>,
 }
 
+impl Dynamic {
+    /// Sets what is not the same in `old`.
+    ///
+    /// # Safety
+    /// The command buffer is recording, and nobody else uses it.
+    pub unsafe fn set(&self, d: &ash::Device, c: vk::CommandBuffer, old: Option<&Dynamic>) {
+        let (first, new, old) = (old.is_none(), self, old.unwrap_or(self));
+        // SAFETY: as the caller promises.
+        unsafe {
+            if first || old.size != new.size {
+                let v = vk::Viewport {
+                    width: new.size[0] as f32,
+                    height: new.size[1] as f32,
+                    max_depth: 1.0,
+                    ..Default::default()
+                };
+                d.cmd_set_viewport(c, 0, &[v]);
+            }
+            if first || old.scissor != new.scissor {
+                let [x, y, w, h] = new.scissor;
+                let r = vk::Rect2D {
+                    offset: vk::Offset2D { x: x as i32, y: y as i32 },
+                    extent: vk::Extent2D { width: w, height: h },
+                };
+                d.cmd_set_scissor(c, 0, &[r]);
+            }
+            if first || (old.cull, old.clockwise) != (new.cull, new.clockwise) {
+                d.cmd_set_cull_mode(
+                    c,
+                    match new.cull {
+                        0x404 => vk::CullModeFlags::FRONT,
+                        0x405 => vk::CullModeFlags::BACK,
+                        0x408 => vk::CullModeFlags::FRONT_AND_BACK,
+                        _ => vk::CullModeFlags::NONE,
+                    },
+                );
+                let cw = new.clockwise;
+                d.cmd_set_front_face(c, if cw { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE });
+            }
+            if first || old.depth != new.depth {
+                d.cmd_set_depth_test_enable(c, new.depth.0);
+                d.cmd_set_depth_write_enable(c, new.depth.1);
+                d.cmd_set_depth_compare_op(c, comparison(new.depth.2));
+            }
+            if first || old.bias != new.bias {
+                d.cmd_set_depth_bias_enable(c, new.bias.is_some());
+                let [scale, bias] = new.bias.unwrap_or_default().map(f32::from_bits);
+                d.cmd_set_depth_bias(c, bias, 0.0, scale);
+            }
+            if first || old.constants != new.constants {
+                let v = new.constants;
+                let part = |b: u32| (v >> b & 255) as f32 / 255.0;
+                d.cmd_set_blend_constants(c, &[part(16), part(8), part(0), part(24)]);
+            }
+            if first || old.stencil != new.stencil {
+                d.cmd_set_stencil_test_enable(c, new.stencil.is_some());
+                let sides = new.stencil.unwrap_or_default();
+                for (face, [func, reference, read, write, fail, zfail, zpass]) in
+                    [vk::StencilFaceFlags::FRONT, vk::StencilFaceFlags::BACK].into_iter().zip(sides)
+                {
+                    let ops = [fail, zpass, zfail].map(stencil_op);
+                    d.cmd_set_stencil_op(c, face, ops[0], ops[1], ops[2], comparison(func));
+                    d.cmd_set_stencil_reference(c, face, reference & 255);
+                    d.cmd_set_stencil_compare_mask(c, face, read & 255);
+                    d.cmd_set_stencil_write_mask(c, face, write & 255);
+                }
+            }
+        }
+    }
+}
+
 pub(crate) struct Pipelines {
-    layout: vk::PipelineLayout,
+    pub layout: vk::PipelineLayout,
     cache: vk::PipelineCache,
     vertex: Map<vertex::Key, Arc<Module>>,
     fragment: Map<fragment::Key, Arc<Module>>,
     all: Map<Fixed, Promise>,
+    /// The last draw's programs with their numbers, and its pipeline: the next one often has the same.
+    last: Option<(vertex::Key, fragment::Key, [u32; 2])>,
+    last_all: Option<(Fixed, Promise)>,
     /// Started when the first new pipeline is needed.
     makers: Option<Makers>,
     /// New ones since the last frame, and their records for the next start.
@@ -67,6 +144,8 @@ pub(crate) struct Pipelines {
     fragments: Map<u32, Program>,
     /// What each texture unit sampled last.
     units: [Option<Sampled>; 16],
+    /// What units sampled in this frame that has nothing to do with targets, by their registers.
+    sampled: Map<([u32; 8], u32), Sampled>,
     /// Stands in for units that are off.
     nothing: Option<(Image, vk::ImageView, vk::Sampler)>,
     modules: u32,
@@ -107,6 +186,7 @@ impl Pipelines {
             one(2, T::UNIFORM_BUFFER, v),
             one(3, T::UNIFORM_BUFFER, f),
             one(4, T::UNIFORM_BUFFER, f),
+            one(5, T::UNIFORM_BUFFER, v),
         ];
         bindings.extend((8..24).map(|n| one(n, T::COMBINED_IMAGE_SAMPLER, f)));
         // SAFETY: plain creation calls.
@@ -123,6 +203,8 @@ impl Pipelines {
                 vertex: Map::default(),
                 fragment: Map::default(),
                 all: Map::default(),
+                last: None,
+                last_all: None,
                 makers: None,
                 ordered: Vec::new(),
                 dynamic: Dynamic::default(),
@@ -135,6 +217,7 @@ impl Pipelines {
                 codes: Codes::default(),
                 fragments: Map::default(),
                 units: [None; 16],
+                sampled: Map::default(),
                 log: None,
                 prepared: None,
             })
@@ -421,13 +504,15 @@ struct Program {
     uploaded: Option<(u64, u64)>,
 }
 
-/// The answer for a texture unit, which holds as long as its registers, the frame and all targets stay the same.
+/// The answer for a texture unit, which holds as long as its registers, the frame and all targets stay the same. If the
+/// texture has nothing to do with targets, only a new one can change that.
 #[derive(Clone, Copy)]
 struct Sampled {
     registers: [u32; 8],
     control: u32,
     frame: u64,
     clock: u64,
+    apart: Option<u64>,
     texture: Texture,
     kind: fragment::Unit,
     size: [f32; 4],
@@ -461,7 +546,7 @@ impl Renderer {
     fn nothing(&mut self) -> Result<Texture> {
         let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
         if self.pipelines.nothing.is_none() {
-            self.main()?;
+            self.ready()?;
             let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
             let format = vk::Format::B8G8R8A8_UNORM;
             let mut i = self.gpu.image(vk::ImageType::TYPE_2D, format, [1, 1, 1], 1, false, usage)?;
@@ -516,57 +601,18 @@ impl Renderer {
                 *self.pipelines.deepen.insert(made)
             }
         };
-        let main = self.main()?;
+        self.ready()?;
         let (read, write) =
             (vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL);
         let c = self.surfaces.colors.get_mut(&place).unwrap();
-        barrier(&self.gpu, main, c.image.image, c.image.aspect, c.image.layout, read);
-        c.image.layout = read;
+        let (from, was) = ((c.image.image, c.image.aspect), std::mem::replace(&mut c.image.layout, read));
         let source = c.view;
         let d = self.surfaces.depths.get_mut(&place).unwrap();
-        barrier(&self.gpu, main, d.image.image, d.image.aspect, d.image.layout, write);
-        d.image.layout = write;
-        let to = vk::RenderingAttachmentInfo::default().image_view(d.view).image_layout(write);
-        let to = to.load_op(if d.is_new() { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD });
-        let far = vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 };
-        let to = to.clear_value(vk::ClearValue { depth_stencil: far });
-        let extent = vk::Extent2D { width: size[0], height: size[1] };
-        let area = vk::Rect2D { extent, ..Default::default() };
-        let info = vk::RenderingInfo::default().render_area(area).layer_count(1);
-        let info = info.depth_attachment(&to).stencil_attachment(&to);
-        let image = [vk::DescriptorImageInfo::default().image_view(source).sampler(sampler).image_layout(read)];
-        let kind = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
-        let unit = [vk::WriteDescriptorSet::default().dst_binding(8).descriptor_type(kind).image_info(&image)];
-        let (w, h) = (size[0] as f32, size[1] as f32);
-        let view = vk::Viewport { width: w, height: h, max_depth: 1.0, ..Default::default() };
-        let gpu = &self.gpu;
-        let point = vk::PipelineBindPoint::GRAPHICS;
-        // SAFETY: both images are in the named layouts and as big as the area, and every dynamic state is set.
-        unsafe {
-            let d = &gpu.device;
-            d.cmd_begin_rendering(main, &info);
-            d.cmd_bind_pipeline(main, point, pipeline);
-            d.cmd_set_viewport(main, 0, &[view]);
-            d.cmd_set_scissor(main, 0, &[area]);
-            d.cmd_set_cull_mode(main, vk::CullModeFlags::NONE);
-            d.cmd_set_front_face(main, vk::FrontFace::CLOCKWISE);
-            d.cmd_set_depth_test_enable(main, true);
-            d.cmd_set_depth_write_enable(main, true);
-            d.cmd_set_depth_compare_op(main, vk::CompareOp::ALWAYS);
-            d.cmd_set_depth_bias_enable(main, false);
-            d.cmd_set_depth_bias(main, 0.0, 0.0, 0.0);
-            d.cmd_set_blend_constants(main, &[0.0; 4]);
-            d.cmd_set_stencil_test_enable(main, false);
-            let both = vk::StencilFaceFlags::FRONT_AND_BACK;
-            let keep = vk::StencilOp::KEEP;
-            d.cmd_set_stencil_op(main, both, keep, keep, keep, vk::CompareOp::ALWAYS);
-            d.cmd_set_stencil_reference(main, both, 0);
-            d.cmd_set_stencil_compare_mask(main, both, 0);
-            d.cmd_set_stencil_write_mask(main, both, 0);
-            gpu.push.cmd_push_descriptor_set(main, point, self.pipelines.layout, 0, &unit);
-            d.cmd_draw(main, 3, 1, 0, 0);
-            d.cmd_end_rendering(main);
-        }
+        let (to, had) = ((d.image.image, d.image.aspect), std::mem::replace(&mut d.image.layout, write));
+        let (depth, clear) = (d.view, d.is_new());
+        self.later(Command::Barrier(from.0, from.1, was, read));
+        self.later(Command::Barrier(to.0, to.1, had, write));
+        self.later(Command::Deepen(Deepen { pipeline, source, sampler, depth, clear, size }));
         self.pipelines.forget_state();
         self.deepened(place);
         Ok(())
@@ -575,18 +621,34 @@ impl Renderer {
     /// What unit `n` samples, and how the shader has to treat it.
     fn texture(&mut self, s: &State, n: u32) -> Result<(Texture, fragment::Unit, [f32; 4])> {
         let (registers, control) = (Self::unit(s, n), s.get(0x1840 + n * 4));
-        self.main()?;
+        self.ready()?;
+        let (clock, frame, places) = (self.surfaces.clock, self.frame, self.surfaces.places);
+        let holds = |k: &Sampled| k.frame == frame && (k.clock == clock || k.apart == Some(places));
         if let Some(k) = &self.pipelines.units[n as usize]
-            && (k.clock, k.frame, k.control) == (self.surfaces.clock, self.frame, control)
+            && k.control == control
             && k.registers == registers
+            && holds(k)
         {
+            return Ok((k.texture, k.kind, k.size));
+        }
+        if let Some(k) = self.pipelines.sampled.get(&(registers, control)).filter(|k| holds(k)) {
+            self.pipelines.units[n as usize] = Some(*k);
             return Ok((k.texture, k.kind, k.size));
         }
         let start = std::time::Instant::now();
         let (texture, kind, size) = self.find_texture(s, n)?;
         crate::new_work(5, start, 0);
         let (clock, frame) = (self.surfaces.clock, self.frame);
-        self.pipelines.units[n as usize] = Some(Sampled { registers, control, frame, clock, texture, kind, size });
+        let place = Description::new(&registers, control).map(|t| t.place);
+        let apart = place.filter(|p| self.is_apart(*p)).map(|_| self.surfaces.places);
+        let new = Sampled { registers, control, frame, clock, apart, texture, kind, size };
+        self.pipelines.units[n as usize] = Some(new);
+        if apart.is_some() {
+            if self.pipelines.sampled.len() > 4096 {
+                self.pipelines.sampled.clear();
+            }
+            self.pipelines.sampled.insert((registers, control), new);
+        }
         Ok((texture, kind, size))
     }
 
@@ -747,6 +809,7 @@ impl Renderer {
         let mut short_base = 0;
         let mut strip = false;
         let mut direct = None;
+        let mut kept = None;
         let mut inline_data: (&[u32], u32) = (&[], 0);
         let (low, high) = match vertices {
             Vertices::Arrays(ranges) => {
@@ -767,6 +830,24 @@ impl Renderer {
                     }
                 }
                 (low, high)
+            }
+            Vertices::Indexed(ranges) if s.get(0x181c) >= kept::START && s.get(0x1820) & 15 == 0 => {
+                let (offset, base) = (s.get(0x181c), s.get(0x173c));
+                let mut count = 0;
+                let whole = ranges.iter().all(|r| {
+                    count += r.1;
+                    r.0 + r.1 == count
+                });
+                match self.kept.find(&self.gpu, offset)? {
+                    Some((buffer, l)) if whole && count == l.count && primitive == 5 && base <= 0xf_0000 => {
+                        kept = Some(Shape::Kept(buffer, l.at as u64, count / 3 * 3, base as i32));
+                        (base + l.reach.0 as u32, base + l.reach.1 as u32 + 1)
+                    }
+                    _ => {
+                        self.note(format!("kept indices at {offset:#x} are not what was put there"));
+                        return Ok(());
+                    }
+                }
             }
             Vertices::Indexed(ranges) => {
                 let (offset, kind) = (s.get(0x181c), s.get(0x1820));
@@ -840,7 +921,7 @@ impl Renderer {
                 (0, n)
             }
         };
-        if high <= low || (indices.is_empty() && short.is_empty() && direct.is_none()) {
+        if high <= low || (indices.is_empty() && short.is_empty() && direct.is_none() && kept.is_none()) {
             return Ok(());
         }
         if primitive == 1 {
@@ -849,6 +930,7 @@ impl Renderer {
 
         clock.lap(2);
         // Which bytes each attribute needs. Attributes that share an array are copied once.
+        #[derive(Clone, Copy, Default)]
         struct Array {
             main: bool,
             start: u32,
@@ -856,7 +938,7 @@ impl Renderer {
             stride: u32,
             first: u32,
         }
-        let mut arrays: Vec<Array> = Vec::new();
+        let mut arrays = Few::<Array, 16>::default();
         let mut place = [(0usize, 0u32); 16];
         if !inline {
             for (n, a) in vkey.attributes.iter().enumerate().filter(|(_, a)| a.kind != 0) {
@@ -889,7 +971,7 @@ impl Renderer {
         // Vertices in local memory are already there as a rule.
         let mut mirror = None;
         if arrays.iter().all(|a| !a.main) {
-            for a in &arrays {
+            for a in arrays.iter() {
                 mirror = self.mirrored(a.start, a.len)?;
                 if mirror.is_none() {
                     break;
@@ -903,8 +985,8 @@ impl Renderer {
         self.reserve(need)?;
 
         let mut d = DrawData::default();
-        let mut starts = Vec::new();
-        for a in copied {
+        let mut starts = Few::<u32, 16>::default();
+        for a in copied.iter() {
             let Some(data) = (self.fetch)(a.main, a.start, a.len) else {
                 self.note(format!("vertices outside of memory at {:#x}, {:#x} bytes", a.start, a.len));
                 return Ok(());
@@ -943,19 +1025,7 @@ impl Renderer {
         d.bits = [s.get(0x1ff8), s.get(0x1ee0), size[0], size[1]];
         let draw_at = self.upload(d.bytes(), 256)?;
 
-        let constants_at = match self.constants {
-            Some((at, version, had)) if version == s.constants_version && had.0 <= used.0 && used.1 <= had.1 => at,
-            _ => {
-                // Room for all of them, so that the shader finds each at its number, but only what it reads.
-                let part = used.0 as usize..used.1.max(used.0) as usize;
-                let raw = as_bytes(&s.constants[part]);
-                let (at, to) = self.room(0x2000, 256)?;
-                // SAFETY: `room` gave space for all 512.
-                unsafe { to.add(used.0 as usize * 16).copy_from_nonoverlapping(raw.as_ptr(), raw.len()) };
-                self.constants = Some((at, s.constants_version, used));
-                at
-            }
-        };
+        let constants_at = [self.constants_part(s, 0, used)?, self.constants_part(s, 1, used)?];
         let none = [[0u32; 4]];
         let k = if parsed.constants.is_empty() { &none[..] } else { &parsed.constants };
         let k_at = match parsed.uploaded {
@@ -994,7 +1064,7 @@ impl Renderer {
         };
         px[3..].copy_from_slice(&sizes);
         let px_at = self.upload(as_bytes(&px), 256)?;
-        let index_at = if direct.is_some() {
+        let index_at = if direct.is_some() || kept.is_some() {
             0
         } else if short.is_empty() {
             self.upload(as_bytes(&indices), 4)?
@@ -1007,7 +1077,7 @@ impl Renderer {
             && r.programs.insert((start, program))
         {
             let mut text = format!("attributes {attributes:x?}\nscale {:?} offset {:?}\n", d.scale, d.offset);
-            for a in &arrays {
+            for a in arrays.iter() {
                 let data = (self.fetch)(a.main, a.start, a.len.min(a.stride.max(16) * 4)).unwrap_or_default();
                 let words: Vec<String> =
                     data.chunks(4).map(|w| w.iter().map(|b| format!("{b:02x}")).collect()).collect();
@@ -1059,7 +1129,7 @@ impl Renderer {
         if pipeline.is_none() {
             self.begin_late()?;
         }
-        let c = self.begin_pass(&targets, s)?;
+        self.begin_pass(&targets, s)?;
         clock.lap(6);
         if self.recorded.is_some() {
             let g = |m: u32| s.get(m);
@@ -1072,55 +1142,34 @@ impl Renderer {
                 )
             });
         }
-        self.dynamic(c, s, &targets, primitive == 1)?;
-        self.begin_query();
+        self.dynamic(s, &targets, primitive == 1);
+        self.begin_query(&s.constants);
 
         let ring = self.now().ring.buffer;
-        let part = |at: u64, range: u64| [vk::DescriptorBufferInfo::default().buffer(ring).offset(at).range(range)];
         let buffers = [
-            [vk::DescriptorBufferInfo::default().buffer(mirror.unwrap_or(ring)).range(vk::WHOLE_SIZE)],
-            part(draw_at, size_of::<DrawData>() as u64),
-            part(constants_at, 0x2000),
-            part(k_at, k.len() as u64 * 16),
-            part(px_at, 19 * 16),
+            (mirror.unwrap_or(ring), 0, vk::WHOLE_SIZE),
+            (ring, draw_at, size_of::<DrawData>() as u64),
+            (ring, constants_at[0], CHANGING as u64 * 16),
+            (ring, k_at, k.len() as u64 * 16),
+            (ring, px_at, 19 * 16),
+            (ring, constants_at[1], (512 - CHANGING as u64) * 16),
         ];
-        let shape = if let Some((first, count)) = direct {
+        let shape = if let Some(shape) = kept {
+            shape
+        } else if let Some((first, count)) = direct {
             Shape::Direct(first, count / 3 * 3)
         } else if !short.is_empty() {
             Shape::Short(index_at, short.len() as u32, short_base as i32)
         } else {
             Shape::Long(index_at, indices.len() as u32)
         };
-        let images: Vec<(u32, [vk::DescriptorImageInfo; 1])> = textures
-            .iter()
-            .enumerate()
-            .filter_map(|(n, t)| t.as_ref().map(|t| (n as u32, t)))
-            .map(|(n, t)| {
-                let i = vk::DescriptorImageInfo::default().image_view(t.view).sampler(t.sampler).image_layout(t.layout);
-                (n, [i])
-            })
-            .collect();
-        let mut writes = Vec::with_capacity(21);
-        for (n, b) in buffers.iter().enumerate() {
-            let kind = if n == 0 { vk::DescriptorType::STORAGE_BUFFER } else { vk::DescriptorType::UNIFORM_BUFFER };
-            writes.push(vk::WriteDescriptorSet::default().dst_binding(n as u32).descriptor_type(kind).buffer_info(b));
-        }
-        for (n, i) in &images {
-            let kind = vk::DescriptorType::COMBINED_IMAGE_SAMPLER;
-            writes.push(vk::WriteDescriptorSet::default().dst_binding(8 + n).descriptor_type(kind).image_info(i));
-        }
-        // SAFETY: a pass is open, the pipeline fits its formats, and all buffers and views live until the frame ends.
-        unsafe {
-            let point = vk::PipelineBindPoint::GRAPHICS;
-            self.gpu.push.cmd_push_descriptor_set(c, point, self.pipelines.layout, 0, &writes);
-            if let Some(pipeline) = pipeline {
-                if self.pipelines.bound != Some(pipeline) {
-                    self.gpu.device.cmd_bind_pipeline(c, point, pipeline);
-                    self.pipelines.bound = Some(pipeline);
-                }
-                shape.draw(&self.gpu.device, c, ring);
-            }
-        }
+        let used = textures.iter().enumerate().filter_map(|(n, t)| Some((n as u32, t.as_ref()?)));
+        let images = used.map(|(n, t)| (n, t.view, t.sampler, t.layout)).collect();
+        let new = pipeline.filter(|p| self.pipelines.bound != Some(*p));
+        self.pipelines.bound = pipeline.or(self.pipelines.bound);
+        // A pass is open, the pipeline fits its formats, and all buffers and views live until the frame ends.
+        let shape_now = pipeline.map(|_| shape);
+        self.later(Command::Draw(Draw { pipeline: new, buffers, images, shape: shape_now, ring }));
         if pipeline.is_none() {
             self.end_late(promise, shape)?;
         }
@@ -1129,13 +1178,32 @@ impl Renderer {
         Ok(())
     }
 
+    /// Where the first or the second part of the vertex constants is, of which a program reads this range.
+    fn constants_part(&mut self, s: &State, part: usize, used: (u32, u32)) -> Result<u64> {
+        let (from, to) = [(0, CHANGING), (CHANGING, 512)][part];
+        let (low, high) = (used.0.clamp(from, to), used.1.clamp(from, to));
+        let version = s.constants_version[part];
+        if let Some((at, had, (first, end))) = self.constants[part]
+            && (low >= high || had == version && first <= low && high <= end)
+        {
+            return Ok(at);
+        }
+        // Room for all of them, so that the shader finds each at its number, but only what it reads.
+        let (at, room) = self.room((to - from) as u64 * 16, 256)?;
+        let raw = as_bytes(&s.constants[low as usize..high.max(low) as usize]);
+        // SAFETY: `room` gave space for all of the part, and the range lies in it.
+        unsafe { room.add((low - from) as usize * 16).copy_from_nonoverlapping(raw.as_ptr(), raw.len()) };
+        self.constants[part] = Some((at, version, (low, high)));
+        Ok(at)
+    }
+
     /// Makes sure that what one draw uploads ends up in one buffer.
     fn reserve(&mut self, bytes: u64) -> Result<()> {
-        self.main()?;
+        self.ready()?;
         let f = self.now();
         if f.used + bytes > f.ring.size {
             self.submit(None)?;
-            self.main()?;
+            self.ready()?;
         }
         Ok(())
     }
@@ -1150,24 +1218,31 @@ impl Renderer {
         topology: vk::PrimitiveTopology,
     ) -> Result<Promise> {
         let p = &mut self.pipelines;
-        if !p.vertex.contains_key(&vkey) || !p.fragment.contains_key(&fkey) {
-            p.take_prepared(usize::MAX);
-            let modules = &mut p.modules;
-            let mut new = || {
-                *modules += 1;
-                Module::new(*modules)
-            };
-            if !p.vertex.contains_key(&vkey) {
-                p.vertex.insert(vkey.clone(), new());
+        let [vertex, fragment] = match &p.last {
+            Some((v, f, numbers)) if *v == vkey && *f == fkey => *numbers,
+            _ => {
+                if !p.vertex.contains_key(&vkey) || !p.fragment.contains_key(&fkey) {
+                    p.take_prepared(usize::MAX);
+                    let modules = &mut p.modules;
+                    let mut new = || {
+                        *modules += 1;
+                        Module::new(*modules)
+                    };
+                    if !p.vertex.contains_key(&vkey) {
+                        p.vertex.insert(vkey.clone(), new());
+                    }
+                    if !p.fragment.contains_key(&fkey) {
+                        p.fragment.insert(fkey.clone(), new());
+                    }
+                }
+                let numbers = [p.vertex[&vkey].number, p.fragment[&fkey].number];
+                p.last = Some((vkey.clone(), fkey.clone(), numbers));
+                numbers
             }
-            if !p.fragment.contains_key(&fkey) {
-                p.fragment.insert(fkey.clone(), new());
-            }
-        }
-        let (v, f) = (&p.vertex[&vkey], &p.fragment[&fkey]);
+        };
         let mut fixed = Fixed {
-            vertex: v.number,
-            fragment: f.number,
+            vertex,
+            fragment,
             topology: topology.as_raw(),
             clamp: s.get(0x1d78) >> 4 & 1 != 0,
             formats: [vk::Format::UNDEFINED; 4],
@@ -1192,9 +1267,15 @@ impl Renderer {
                 Blend { mask: write, ..Default::default() }
             };
         }
-        if let Some(p) = p.all.get(&fixed) {
-            return Ok(p.clone());
+        if let Some((_, promise)) = p.last_all.as_ref().filter(|l| l.0 == fixed) {
+            return Ok(promise.clone());
         }
+        if let Some(promise) = p.all.get(&fixed) {
+            let promise = promise.clone();
+            p.last_all = Some((fixed, promise.clone()));
+            return Ok(promise);
+        }
+        let (v, f) = (&p.vertex[&vkey], &p.fragment[&fkey]);
         let to = Promise::default();
         p.all.insert(fixed.clone(), to.clone());
         let (vertex, fragment) = ((vkey.clone(), start, v.clone()), (fkey.clone(), f.clone()));
@@ -1209,7 +1290,7 @@ impl Renderer {
         Ok(to)
     }
 
-    fn dynamic(&mut self, c: vk::CommandBuffer, s: &State, t: &Targets, points: bool) -> Result<()> {
+    fn dynamic(&mut self, s: &State, t: &Targets, points: bool) {
         let size = [t.size[0] * t.samples[0], t.size[1] * t.samples[1]];
         let side = |back: u32| {
             let b = 0x20 * back;
@@ -1234,70 +1315,10 @@ impl Renderer {
             self.pipelines.frame = self.frame;
             self.pipelines.bound = None;
         }
-        let old = std::mem::replace(&mut self.pipelines.dynamic, new.clone());
-        let d = &self.gpu.device;
-        // SAFETY: the command buffer is recording.
-        unsafe {
-            if first || old.size != new.size {
-                let v = vk::Viewport {
-                    width: size[0] as f32,
-                    height: size[1] as f32,
-                    max_depth: 1.0,
-                    ..Default::default()
-                };
-                d.cmd_set_viewport(c, 0, &[v]);
-            }
-            if first || old.scissor != new.scissor {
-                let [x, y, w, h] = new.scissor;
-                let r = vk::Rect2D {
-                    offset: vk::Offset2D { x: x as i32, y: y as i32 },
-                    extent: vk::Extent2D { width: w, height: h },
-                };
-                d.cmd_set_scissor(c, 0, &[r]);
-            }
-            if first || (old.cull, old.clockwise) != (new.cull, new.clockwise) {
-                d.cmd_set_cull_mode(
-                    c,
-                    match new.cull {
-                        0x404 => vk::CullModeFlags::FRONT,
-                        0x405 => vk::CullModeFlags::BACK,
-                        0x408 => vk::CullModeFlags::FRONT_AND_BACK,
-                        _ => vk::CullModeFlags::NONE,
-                    },
-                );
-                let cw = new.clockwise;
-                d.cmd_set_front_face(c, if cw { vk::FrontFace::CLOCKWISE } else { vk::FrontFace::COUNTER_CLOCKWISE });
-            }
-            if first || old.depth != new.depth {
-                d.cmd_set_depth_test_enable(c, new.depth.0);
-                d.cmd_set_depth_write_enable(c, new.depth.1);
-                d.cmd_set_depth_compare_op(c, comparison(new.depth.2));
-            }
-            if first || old.bias != new.bias {
-                d.cmd_set_depth_bias_enable(c, new.bias.is_some());
-                let [scale, bias] = new.bias.unwrap_or_default().map(f32::from_bits);
-                d.cmd_set_depth_bias(c, bias, 0.0, scale);
-            }
-            if first || old.constants != new.constants {
-                let v = new.constants;
-                let part = |b: u32| (v >> b & 255) as f32 / 255.0;
-                d.cmd_set_blend_constants(c, &[part(16), part(8), part(0), part(24)]);
-            }
-            if first || old.stencil != new.stencil {
-                d.cmd_set_stencil_test_enable(c, new.stencil.is_some());
-                let sides = new.stencil.unwrap_or_default();
-                for (face, [func, reference, read, write, fail, zfail, zpass]) in
-                    [vk::StencilFaceFlags::FRONT, vk::StencilFaceFlags::BACK].into_iter().zip(sides)
-                {
-                    let ops = [fail, zpass, zfail].map(stencil_op);
-                    d.cmd_set_stencil_op(c, face, ops[0], ops[1], ops[2], comparison(func));
-                    d.cmd_set_stencil_reference(c, face, reference & 255);
-                    d.cmd_set_stencil_compare_mask(c, face, read & 255);
-                    d.cmd_set_stencil_write_mask(c, face, write & 255);
-                }
-            }
+        let old = std::mem::replace(&mut self.pipelines.dynamic, new);
+        if first || old != new {
+            self.later(Command::Dynamic(new, (!first).then_some(old)));
         }
-        Ok(())
     }
 
     /// Scissor and viewport rectangle, cut to the target.
@@ -1334,7 +1355,7 @@ impl Renderer {
         if r[2] == 0 || r[3] == 0 {
             return Ok(());
         }
-        let mut parts = Vec::new();
+        let mut parts = Few::<_, 5>::default();
         let colors = what >> 4 & 15;
         if colors != 0 {
             if colors != 15 {
@@ -1372,7 +1393,7 @@ impl Renderer {
         if parts.is_empty() {
             return Ok(());
         }
-        let c = self.begin_pass(&t, s)?;
+        self.begin_pass(&t, s)?;
         self.record(|| format!("clear {what:x} to {:x} and {:x}, {r:?}", s.get(0x1d90), s.get(0x1d8c)));
         let rect = vk::ClearRect {
             rect: vk::Rect2D {
@@ -1382,8 +1403,8 @@ impl Renderer {
             base_array_layer: 0,
             layer_count: 1,
         };
-        // SAFETY: a pass with these attachments is open, and the rectangle lies inside.
-        unsafe { self.gpu.device.cmd_clear_attachments(c, &parts, &[rect]) };
+        // A pass with these attachments is open, and the rectangle lies inside.
+        self.later(Command::Clear(parts, rect));
         Ok(())
     }
 }

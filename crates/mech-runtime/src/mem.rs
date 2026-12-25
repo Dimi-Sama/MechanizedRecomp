@@ -67,22 +67,27 @@ pub fn bytes<'a>(addr: u32, len: u32) -> &'a mut [u8] {
 
 /// Copies like an SPU does into memory that another processor reads from front to back while it is written.
 ///
-/// The console changes a line of 128 bytes at once. Here its first word changes last, so that a reader who waits for a
-/// word also finds what follows it in the line. `addr` and the length are multiples of 8.
+/// The console changes a line of 128 bytes at once. Here everything is written from back to front, so that a reader who
+/// waits for a word also finds what follows it. `addr` and the length are multiples of 8.
 pub fn write_lines(addr: u32, data: &[u8]) {
     assert!((addr as usize | data.len()) & 7 == 0 && addr as u64 + data.len() as u64 <= 1 << 32);
-    let mut n = 0;
-    while n < data.len() {
-        let end = data.len().min(n + 128 - (addr as usize + n) % 128);
-        for k in (n..end).step_by(8).rev() {
-            // SAFETY: `k` is a multiple of 8 below the length of both, which was checked above; the guest's side is
-            // aligned and inside the reservation.
-            unsafe {
-                let v = data.as_ptr().add(k).cast::<u64>().read_unaligned();
-                AtomicU64::from_ptr(base().add(addr as usize + k).cast()).store(v, Ordering::Release);
-            }
+    for k in (0..data.len()).step_by(8).rev() {
+        // SAFETY: `k` is a multiple of 8 below the length of both, which was checked above; the guest's side is aligned
+        // and inside the reservation.
+        unsafe {
+            let v = data.as_ptr().add(k).cast::<u64>().read_unaligned();
+            AtomicU64::from_ptr(base().add(addr as usize + k).cast()).store(v, Ordering::Release);
         }
-        n = end;
+    }
+}
+
+/// The same for numbers. Their count is even.
+pub fn write_words(addr: u32, words: &[u32]) {
+    assert!(addr.is_multiple_of(8) && words.len().is_multiple_of(2) && addr as u64 + words.len() as u64 * 4 <= 1 << 32);
+    for (k, two) in words.as_chunks::<2>().0.iter().enumerate().rev() {
+        let v = (two[0] as u64) << 32 | two[1] as u64;
+        // SAFETY: aligned, and inside the reservation, as was checked above.
+        unsafe { AtomicU64::from_ptr(base().add(addr as usize + k * 8).cast()).store(v.to_be(), Ordering::Release) };
     }
 }
 

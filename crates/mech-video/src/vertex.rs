@@ -113,6 +113,9 @@ pub fn inputs(code: &[[u32; 4]]) -> u16 {
     m
 }
 
+/// Constants that nearly every draw changes some of. The others are bound on their own, so that they are seldom copied.
+pub const CHANGING: u32 = 64;
+
 /// First constant that a program reads, and the one after the last.
 pub fn constants(code: &[[u32; 4]]) -> (u32, u32) {
     let (mut low, mut high) = (512, 0);
@@ -230,9 +233,12 @@ impl Writer<'_> {
             3 => {
                 let k = i.bits(1, 12, 10);
                 if i.bits(3, 1, 1) != 0 {
-                    format!("c[clamp({k} + {}, 0, 511)]", Self::address(i))
+                    format!("constant(clamp({k} + {}, 0, 511))", Self::address(i))
                 } else {
-                    format!("c[{}]", k.min(511))
+                    match k.min(511) {
+                        k if k < CHANGING => format!("c[{k}]"),
+                        k => format!("others[{}]", k - CHANGING),
+                    }
                 }
             }
             _ => "vec4f()".into(),
@@ -495,7 +501,12 @@ struct Draw {
 }
 @group(0) @binding(0) var<storage, read> vertices: array<u32>;
 @group(0) @binding(1) var<uniform> d: Draw;
-@group(0) @binding(2) var<uniform> c: array<vec4f, 512>;
+@group(0) @binding(2) var<uniform> c: array<vec4f, 64>;
+@group(0) @binding(5) var<uniform> others: array<vec4f, 448>;
+fn constant(n: i32) -> vec4f {
+    if n < 64 { return c[n]; }
+    return others[n - 64];
+}
 fn swapped(v: u32) -> u32 {
     return (v << 24u) | (v & 0xff00u) << 8u | (v >> 8u & 0xff00u) | (v >> 24u);
 }

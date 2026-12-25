@@ -11,7 +11,9 @@
 - Indices and vertices inside the command stream, clears of single colour channels and stencil values in packed depth are
   missing. Each prints a note the first time the game asks for it.
 - Pixel counts of occlusion reports arrive when the host's chip has finished the frame, up to a few pictures later than on the
-  console. Until then a report shows the last count written there. Counts of the console's early depth test stay 0.
+  console. Until then a report holds a guess: hidden if a box at nearly the same place was hidden in the last pictures, seen
+  otherwise. An object that comes out from behind another one can appear a few pictures late. Counts of the console's early
+  depth test stay 0.
 - The keyboard over the picture has the characters of ASCII. Others can be typed on the host's keyboard, and are shown as a box.
 - JPEG encoding, voice and most of the online libraries are missing. A library function that is missing stops the program and
   says its name. The lists for choosing and deleting saves are written but have not been seen in the game.

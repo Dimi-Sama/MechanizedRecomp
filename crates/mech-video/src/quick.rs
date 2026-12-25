@@ -88,9 +88,69 @@ impl Codes {
     }
 }
 
+/// A short list that needs no memory of its own.
+#[derive(Clone, Copy)]
+pub struct Few<T, const N: usize> {
+    list: [T; N],
+    len: usize,
+}
+impl<T: Copy + Default, const N: usize> Default for Few<T, N> {
+    fn default() -> Self {
+        Few { list: [T::default(); N], len: 0 }
+    }
+}
+impl<T, const N: usize> Few<T, N> {
+    /// Panics if it is full.
+    pub fn push(&mut self, v: T) {
+        self.list[self.len] = v;
+        self.len += 1;
+    }
+    pub fn clear(&mut self) {
+        self.len = 0;
+    }
+}
+impl<T, const N: usize> Deref for Few<T, N> {
+    type Target = [T];
+    fn deref(&self) -> &[T] {
+        &self.list[..self.len]
+    }
+}
+impl<T, const N: usize> std::ops::DerefMut for Few<T, N> {
+    fn deref_mut(&mut self) -> &mut [T] {
+        &mut self.list[..self.len]
+    }
+}
+impl<T: PartialEq, const N: usize> PartialEq for Few<T, N> {
+    fn eq(&self, other: &Self) -> bool {
+        **self == **other
+    }
+}
+impl<T: Eq, const N: usize> Eq for Few<T, N> {}
+impl<T: std::fmt::Debug, const N: usize> std::fmt::Debug for Few<T, N> {
+    fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
+        (**self).fmt(f)
+    }
+}
+impl<T: Copy + Default, const N: usize> FromIterator<T> for Few<T, N> {
+    fn from_iter<I: IntoIterator<Item = T>>(all: I) -> Self {
+        let mut few = Self::default();
+        all.into_iter().for_each(|v| few.push(v));
+        few
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_few_are_compared_by_what_is_there() {
+        let mut a: Few<u32, 3> = [1, 2, 3].into_iter().collect();
+        a.clear();
+        a.push(4);
+        assert_eq!(a, [4].into_iter().collect());
+        assert_eq!(a[..], [4]);
+    }
 
     #[test]
     fn equal_programs_are_one() {

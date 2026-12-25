@@ -45,6 +45,13 @@ pub trait Environment {
     }
     /// A `stop` with its code. `None` ends the program.
     fn stop(&mut self, spu: &mut Registers, ls: &mut LocalStore, code: u32) -> Option<()>;
+    /// Where [`take_over`](Self::take_over) may be asked. Compiled code goes there through the outside.
+    const PLACES: &'static [crate::place::Place] = &[];
+    /// Does what the program would do from the place with this number on, as far as it likes, and sets `pc` to where the
+    /// program goes on. False if nothing was done.
+    fn take_over(&mut self, _place: usize, _spu: &mut Registers, _ls: &mut LocalStore) -> bool {
+        false
+    }
     /// An instruction that cannot be executed, or a halt.
     fn fail(&mut self, spu: &Registers, word: u32, why: &str);
 }

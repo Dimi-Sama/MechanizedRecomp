@@ -1,7 +1,8 @@
 //! Render targets: which images stand for which guest memory, and the render pass in work.
 
 use crate::gpu::Image;
-use crate::quick::Map;
+use crate::quick::{Few, Map};
+use crate::record::{Attachment, Command};
 use crate::texture::{Description, Shape, digest, mapping};
 use crate::{Renderer, State, barrier, view};
 use anyhow::Result;
@@ -42,7 +43,7 @@ impl Surface {
 #[derive(Clone, PartialEq, Eq, Default, Debug)]
 pub struct Targets {
     /// Places of the colour targets that are on, in order.
-    pub colors: Vec<(u32, vk::Format)>,
+    pub colors: Few<(u32, vk::Format), 4>,
     pub depth: Option<u32>,
     pub size: [u32; 2],
     /// Samples across and down, which are drawn as pixels.
@@ -56,6 +57,8 @@ pub struct Surfaces {
     pub(crate) pass: Option<Targets>,
     /// Counts passes and copies.
     pub clock: u64,
+    /// Counts the surfaces that came to be somewhere.
+    pub places: u64,
     /// Something was drawn into main memory that the program cannot see there yet.
     unwritten: bool,
     /// Surfaces whose memory is used for another kind of target. Programs often change back in the next frame.
@@ -236,6 +239,7 @@ impl Renderer {
 
     /// Puts a surface in its place and keeps the one that was there for later.
     fn replace(&mut self, place: u32, deep: bool, s: Surface) -> Result<()> {
+        self.surfaces.places += 1;
         let map = if deep { &mut self.surfaces.depths } else { &mut self.surfaces.colors };
         let Some(old) = map.insert(place, s) else { return Ok(()) };
         self.surfaces.spare.push(old);
@@ -291,10 +295,10 @@ impl Renderer {
     }
 
     /// Starts drawing into these targets, or goes on if they are the current ones.
-    pub(crate) fn begin_pass(&mut self, t: &Targets, s: &State) -> Result<vk::CommandBuffer> {
-        let main = self.main()?;
+    pub(crate) fn begin_pass(&mut self, t: &Targets, s: &State) -> Result<()> {
+        self.ready()?;
         if self.surfaces.pass.as_ref() == Some(t) {
-            return Ok(main);
+            return Ok(());
         }
         self.finish_pass()?;
         self.record(|| format!("pass {t:x?}"));
@@ -307,46 +311,43 @@ impl Renderer {
             self.surface(d, DEPTH, size, s.get(0x22c))?;
             self.deepen(d)?;
         }
-        let main = self.main()?;
+        self.ready()?;
         let frame = self.frame;
         let colors = t.colors.iter().map(|c| (c.0, &self.surfaces.colors[&c.0]));
-        let marks: Vec<u64> = colors
+        let marks: Few<u64, 5> = colors
             .chain(t.depth.map(|d| (d, &self.surfaces.depths[&d])))
             .map(|(place, s)| self.mark(place, s.pitch * s.image.size[1]))
             .collect();
         self.surfaces.clock += 1;
         let clock = self.surfaces.clock;
-        let gpu = &self.gpu;
-        let start = |s: &mut Surface, layout: vk::ImageLayout, mark: u64| {
-            barrier(gpu, main, s.image.image, s.image.aspect, s.image.layout, layout);
+        let mut barriers = Few::<_, 5>::default();
+        let mut start = |s: &mut Surface, layout: vk::ImageLayout, mark: u64| {
+            barriers.push((s.image.image, s.image.aspect, s.image.layout, layout));
             s.image.layout = layout;
             (s.mark, s.used) = (mark, frame);
             s.checked.set(frame);
             s.version = clock;
-            let op = if s.fresh { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD };
+            let load = if s.fresh { vk::AttachmentLoadOp::CLEAR } else { vk::AttachmentLoadOp::LOAD };
             s.fresh = false;
-            vk::RenderingAttachmentInfo::default().image_view(s.view).image_layout(layout).load_op(op)
+            Attachment { view: s.view, layout, load }
         };
-        let mut colors = Vec::new();
+        let mut colors = Few::default();
         for (n, (place, _)) in t.colors.iter().enumerate() {
             let s = self.surfaces.colors.get_mut(place).unwrap();
             colors.push(start(s, vk::ImageLayout::COLOR_ATTACHMENT_OPTIMAL, marks[n]));
         }
         let depth = t.depth.map(|d| {
             let s = self.surfaces.depths.get_mut(&d).unwrap();
-            let clear = vk::ClearValue { depth_stencil: vk::ClearDepthStencilValue { depth: 1.0, stencil: 0 } };
-            start(s, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, *marks.last().unwrap()).clear_value(clear)
+            start(s, vk::ImageLayout::DEPTH_STENCIL_ATTACHMENT_OPTIMAL, *marks.last().unwrap())
         });
-        let area = vk::Rect2D { extent: vk::Extent2D { width: size[0], height: size[1] }, ..Default::default() };
-        let mut info = vk::RenderingInfo::default().render_area(area).layer_count(1).color_attachments(&colors);
-        if let Some(d) = &depth {
-            info = info.depth_attachment(d).stencil_attachment(d);
+        for (image, aspect, old, new) in barriers.iter().copied() {
+            self.later(Command::Barrier(image, aspect, old, new));
         }
-        // SAFETY: the views belong to images in the right layouts, all at least as big as the area.
-        unsafe { gpu.device.cmd_begin_rendering(main, &info) };
+        // The views belong to images in the right layouts, all at least as big as the area.
+        self.later(Command::Begin(size, colors, depth));
         self.surfaces.unwritten |= t.colors.iter().any(|c| c.0 >> 31 != 0);
         self.surfaces.pass = Some(t.clone());
-        Ok(main)
+        Ok(())
     }
     /// Ends the pass and keeps pictures of it if a record is made.
     pub(crate) fn finish_pass(&mut self) -> Result<()> {
@@ -360,9 +361,7 @@ impl Renderer {
     pub(crate) fn end_pass(&mut self) {
         self.end_query();
         if self.surfaces.pass.take().is_some() {
-            let main = self.now().main;
-            // SAFETY: a pass is open in this command buffer.
-            unsafe { self.gpu.device.cmd_end_rendering(main) };
+            self.later(Command::End);
         }
     }
 
@@ -416,6 +415,13 @@ impl Renderer {
         map.get_mut(&place).unwrap().image.layout = layout;
     }
 
+    /// Whether a texture starts outside of all surfaces, and so has nothing to do with them for as long as there is none
+    /// in a new place.
+    pub(crate) fn is_apart(&self, place: u32) -> bool {
+        let mut all = self.surfaces.colors.iter().chain(&self.surfaces.depths);
+        all.all(|(p, s)| place != *p && place.wrapping_sub(*p) >= s.pitch * s.image.size[1])
+    }
+
     /// If a texture lies in memory that was drawn into, the view to sample, and whether it holds depth.
     pub(crate) fn drawn(&mut self, t: &Description, remap: u32) -> Result<Option<(vk::ImageView, bool)>> {
         if t.shape != Shape::Flat || t.levels != 1 {
@@ -466,19 +472,23 @@ impl Renderer {
             if map[&place].image.layout != layout {
                 self.finish_pass()?;
             }
-            let main = self.main()?;
+            self.ready()?;
             let gpu = &self.gpu;
             let map = if deep { &mut self.surfaces.depths } else { &mut self.surfaces.colors };
             let s = map.get_mut(&place).unwrap();
-            if s.image.layout != layout {
-                barrier(gpu, main, s.image.image, s.image.aspect, s.image.layout, layout);
-                s.image.layout = layout;
+            let v = match s.remapped.get(&remap) {
+                Some(v) => *v,
+                None => *s
+                    .remapped
+                    .entry(remap)
+                    .insert_entry(view(gpu, &s.image, vk::ImageViewType::TYPE_2D, mapped, aspect)?)
+                    .get(),
+            };
+            let old = std::mem::replace(&mut s.image.layout, layout);
+            let (image, aspect) = (s.image.image, s.image.aspect);
+            if old != layout {
+                self.later(Command::Barrier(image, aspect, old, layout));
             }
-            if let Some(v) = s.remapped.get(&remap) {
-                return Ok(Some((*v, deep)));
-            }
-            let v = view(gpu, &s.image, vk::ImageViewType::TYPE_2D, mapped, aspect)?;
-            s.remapped.insert(remap, v);
             return Ok(Some((v, deep)));
         }
 
@@ -492,7 +502,7 @@ impl Renderer {
         let within = t.place - place;
         let (x, y) = (within.checked_rem(pitch).unwrap_or(0) / bytes, within.checked_div(pitch).unwrap_or(0));
         self.finish_pass()?;
-        let main = self.main()?;
+        self.ready()?;
         let usage = vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST;
         let map = if deep { &mut self.surfaces.depths } else { &mut self.surfaces.colors };
         let format = map[&place].image.format;
@@ -512,10 +522,10 @@ impl Renderer {
         };
         let s = map.get_mut(&place).unwrap();
         let (from, to) = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
-        barrier(&self.gpu, main, s.image.image, s.image.aspect, s.image.layout, from);
-        s.image.layout = from;
-        let source = s.image.image;
-        barrier(&self.gpu, main, copy.image, copy.aspect, copy.layout, to);
+        let (source, old) = (s.image.image, std::mem::replace(&mut s.image.layout, from));
+        self.later(Command::Barrier(source, copy.aspect, old, from));
+        self.later(Command::Barrier(copy.image, copy.aspect, copy.layout, to));
+        copy.layout = to;
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(copy.aspect).layer_count(1);
         let region = vk::ImageCopy::default()
             .src_subresource(layers)
@@ -532,12 +542,12 @@ impl Renderer {
             f.views.extend(views.into_values());
             return Ok(None);
         }
-        // SAFETY: the region lies in both images.
-        unsafe { self.gpu.device.cmd_copy_image(main, source, from, copy.image, to, &[region]) };
-        barrier(&self.gpu, main, copy.image, copy.aspect, to, layout);
+        // The region lies in both images.
+        self.later(Command::Copy(source, copy.image, region));
+        self.later(Command::Barrier(copy.image, copy.aspect, to, layout));
         copy.layout = layout;
         // Another unit may sample the whole of it.
-        barrier(&self.gpu, main, source, copy.aspect, from, layout);
+        self.later(Command::Barrier(source, copy.aspect, from, layout));
         self.surface_layout(deep, place, layout);
         let v = match views.get(&remap) {
             Some(v) => *v,

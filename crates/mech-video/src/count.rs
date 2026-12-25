@@ -1,17 +1,29 @@
 //! Counts of the pixels that pass the depth test. Programs draw a simple shape to learn how much of something is seen.
 //!
 //! The console writes a count when its chip gets there. Here the answer comes back when the host's chip has finished the
-//! frame. Until then the memory of the report keeps its last value, which is the same report of an earlier picture.
+//! frame, and the game may look earlier. It finds a guess then. What it counts are boxes around objects, so the answer for
+//! a box at nearly the same place in one of the last pictures is a good one. If there is none, the object counts as seen:
+//! one that is drawn for nothing does no harm, but one that is missing can be seen.
 
 use crate::Renderer;
+use crate::record::Command;
 use anyhow::Result;
 use ash::vk;
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 
 /// Queries a frame can hold. The game makes about 20 counts per picture.
 pub const QUERIES: u32 = 1024;
 
+/// Where a box is on the screen, as the vertex program's first constants have it: three edges and a corner.
+type Place = [[f32; 4]; 4];
+/// A guess for something that is seen.
+const SEEN: u32 = 0x1_0000;
+/// Pictures for which an answer is of use.
+const RECENT: u64 = 6;
+
 struct Report {
+    place: Place,
+    picture: u64,
     /// Where the runtime writes the count.
     address: u32,
     count: u64,
@@ -26,12 +38,34 @@ pub struct Counts {
     /// Results of the queries of each count, as far as they are known.
     parts: HashMap<u64, Vec<Option<u32>>>,
     reports: Vec<Report>,
+    /// Boxes of the last pictures, and whether anything of them was seen.
+    known: VecDeque<(u64, Place, bool)>,
+    /// The last box that was drawn while counting.
+    place: Place,
     /// The query that is open in the pass in work.
     open: Option<u32>,
     finished: Vec<(u32, u32)>,
 }
 
+/// Whether two boxes can be the same one, seen from places not far from each other.
+fn are_near(a: &Place, b: &Place) -> bool {
+    let near = |a: &[f32; 4], b: &[f32; 4]| {
+        let (mut size, mut between) = (0.0, 0.0);
+        for (a, b) in a.iter().zip(b) {
+            size += a * a;
+            between += (a - b) * (a - b);
+        }
+        between <= size * (0.05 * 0.05)
+    };
+    // The corner first: it differs for nearly all others.
+    near(&a[3], &b[3]) && a.iter().zip(b).all(|(a, b)| near(a, b))
+}
+
 impl Counts {
+    fn guess(&self, place: &Place) -> u32 {
+        let mut near = self.known.iter().filter(|k| are_near(place, &k.1)).peekable();
+        if near.peek().is_some() && near.all(|k| !k.2) { 0 } else { SEEN }
+    }
     /// The open query, which someone else ends.
     pub(crate) fn leave_open(&mut self) -> Option<u32> {
         self.open.take()
@@ -47,12 +81,15 @@ impl Renderer {
         self.end_query();
         self.counts.current += 1;
     }
-    /// The count so far belongs to this address. [`counted`](Self::counted) gives it after a later flip.
-    pub fn report(&mut self, address: u32) {
+    /// The count so far belongs to this address. [`counted`](Self::counted) gives it after a later flip. Returns a guess.
+    pub fn report(&mut self, address: u32) -> u32 {
         self.end_query();
         let count = self.counts.current;
         let parts = self.counts.parts.get(&count).map_or(0, Vec::len);
-        self.counts.reports.push(Report { address, count, parts });
+        let (place, picture) = (self.counts.place, self.flips);
+        self.counts.reports.push(Report { place, picture, address, count, parts });
+        // Without a draw there is nothing to be seen.
+        if parts == 0 { 0 } else { self.counts.guess(&place) }
     }
     /// Addresses of reports and their counts, each once.
     pub fn counted(&mut self) -> Vec<(u32, u32)> {
@@ -60,18 +97,21 @@ impl Renderer {
     }
 
     /// Before a draw, inside its pass.
-    pub(crate) fn begin_query(&mut self) {
-        if !self.counts.on || self.counts.open.is_some() {
+    pub(crate) fn begin_query(&mut self, constants: &[[u32; 4]; 512]) {
+        if !self.counts.on {
+            return;
+        }
+        self.counts.place = [0, 1, 2, 3].map(|n| constants[n].map(f32::from_bits));
+        if self.counts.open.is_some() {
             return;
         }
         let f = self.now();
-        let (n, main, pool) = (f.queries.len() as u32, f.main, f.query_pool);
+        let (n, pool) = (f.queries.len() as u32, f.query_pool);
         if n == QUERIES {
             return self.note("more counts of pixels than a frame can hold".into());
         }
-        let flags = vk::QueryControlFlags::PRECISE;
-        // SAFETY: the query was reset when the frame began and is used once in it; a pass is open, and ends after it.
-        unsafe { self.gpu.device.cmd_begin_query(main, pool, n, flags) };
+        // The query was reset when the frame began and is used once in it; a pass is open, and ends after it.
+        self.later(Command::BeginQuery(pool, n));
         let count = self.counts.current;
         let parts = self.counts.parts.entry(count).or_default();
         parts.push(None);
@@ -81,10 +121,9 @@ impl Renderer {
     }
     pub(crate) fn end_query(&mut self) {
         if let Some(n) = self.counts.open.take() {
-            let f = self.now();
-            let (main, pool) = (f.main, f.query_pool);
-            // SAFETY: this query was begun in the pass that is still open.
-            unsafe { self.gpu.device.cmd_end_query(main, pool, n) };
+            // It was begun in the pass that is still open.
+            let pool = self.now().query_pool;
+            self.later(Command::EndQuery(pool, n));
         }
     }
 
@@ -116,17 +155,50 @@ impl Renderer {
     }
     fn answer(&mut self) {
         let c = &mut self.counts;
-        let (parts, finished) = (&c.parts, &mut c.finished);
+        let (parts, finished, boxes) = (&c.parts, &mut c.finished, &mut c.known);
         c.reports.retain(|r| {
             let known = parts.get(&r.count).map_or(&[][..], |p| &p[..r.parts]);
             let sum = known.iter().try_fold(0u32, |a, p| p.map(|p| a.saturating_add(p)));
             if let Some(v) = sum {
                 finished.push((r.address, v));
+                if r.parts != 0 {
+                    boxes.push_back((r.picture, r.place, v != 0));
+                }
             }
             sum.is_none()
         });
+        let now = self.flips;
+        while c.known.front().is_some_and(|k| k.0 + RECENT < now) {
+            c.known.pop_front();
+        }
         // Counts are numbered in order, so nothing asks for those before the oldest report again.
         let oldest = c.reports.iter().map(|r| r.count).min().unwrap_or(c.current);
         c.parts.retain(|n, _| *n >= oldest);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_a_box_that_was_hidden_is_guessed_to_be() {
+        let at = |x: f32| -> Place {
+            [
+                [-35.0, -0.4, -59.0, -59.0],
+                [0.0, 98.0, -0.1, -0.1],
+                [81.0, -0.2, -26.0, -26.0],
+                [x, -59.0, 1654.0, 1655.0],
+            ]
+        };
+        let mut c = Counts::default();
+        assert_eq!(c.guess(&at(0.0)), SEEN);
+        c.known.push_back((1, at(0.0), false));
+        assert_eq!(c.guess(&at(30.0)), 0);
+        assert_eq!(c.guess(&at(300.0)), SEEN);
+        c.known.push_back((1, at(20.0), true));
+        assert_eq!(c.guess(&at(30.0)), SEEN);
+        let turned = [at(0.0)[2], at(0.0)[1], at(0.0)[0], at(0.0)[3]];
+        assert_eq!(c.guess(&turned), SEEN);
     }
 }

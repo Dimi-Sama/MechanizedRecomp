@@ -7,6 +7,7 @@
 mod count;
 pub mod fragment;
 mod gpu;
+pub mod kept;
 mod late;
 mod mirror;
 mod panel;
@@ -14,6 +15,7 @@ mod picture;
 mod pipeline;
 pub mod quick;
 mod recipe;
+pub mod record;
 pub mod shader;
 mod target;
 pub mod texture;
@@ -45,7 +47,8 @@ pub struct State {
     pub attributes: [[f32; 4]; 16],
     /// Counted up when the two memories change.
     pub program_version: u64,
-    pub constants_version: u64,
+    /// Counts changes of the first [`vertex::CHANGING`] constants and of the others.
+    pub constants_version: [u64; 2],
 }
 impl State {
     pub fn get(&self, method: u32) -> u32 {
@@ -117,15 +120,27 @@ impl Default for State {
             constants: vec![[0; 4]; 512].try_into().unwrap(),
             attributes: [[0.0, 0.0, 0.0, 1.0]; 16],
             program_version: 1,
-            constants_version: 1,
+            constants_version: [1; 2],
         }
     }
 }
 
 /// Where the time of the thread that draws goes, in nanoseconds, if anybody wants to know.
-pub static TIMES: [std::sync::atomic::AtomicU64; 10] = [const { std::sync::atomic::AtomicU64::new(0) }; 10];
-pub const TIME_NAMES: [&str; 10] =
-    ["program", "textures", "vertices", "upload", "constants", "pipeline", "pass", "commands", "submit", "gpu wait"];
+pub static TIMES: [std::sync::atomic::AtomicU64; 12] = [const { std::sync::atomic::AtomicU64::new(0) }; 12];
+pub const TIME_NAMES: [&str; 12] = [
+    "program",
+    "textures",
+    "vertices",
+    "upload",
+    "constants",
+    "pipeline",
+    "pass",
+    "commands",
+    "submit",
+    "gpu wait",
+    "recorder",
+    "window",
+];
 static TIMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
 /// Work that most draws do not need: how often, nanoseconds, and bytes.
 pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 8] =
@@ -194,7 +209,9 @@ pub(crate) const FRAMES: usize = 2;
 const RING: u64 = 96 << 20;
 
 struct Frame {
+    /// For all but `before`, which is written while the recording thread writes the others.
     pool: vk::CommandPool,
+    early_pool: vk::CommandPool,
     /// Uploads, which run before everything in `main`.
     before: vk::CommandBuffer,
     main: vk::CommandBuffer,
@@ -238,14 +255,16 @@ pub struct Renderer {
     window: Option<Swapchain>,
     has_window: bool,
     pipelines: Pipelines,
+    recorder: record::Recorder,
     surfaces: Surfaces,
     textures: Map<Description, Cached>,
     samplers: Map<[u32; 4], vk::Sampler>,
-    /// Where this frame's copy of the vertex constants is, which version, and which part of them is there.
-    constants: Option<(u64, u64, (u32, u32))>,
+    /// Where this frame's copies of the two parts of the vertex constants are, which version, and which of them are there.
+    constants: [Option<(u64, u64, (u32, u32))>; 2],
     /// Kept for its memory.
     indices: Vec<u32>,
     short_indices: Vec<u16>,
+    kept: kept::Kept,
     /// Made when first needed. `Some(None)` if that was not possible.
     mirror: Option<Option<mirror::Mirror>>,
     pictures: Option<PathBuf>,
@@ -273,13 +292,17 @@ impl Renderer {
             // SAFETY: plain creation calls on a live device.
             unsafe {
                 let info = vk::CommandPoolCreateInfo::default().queue_family_index(gpu.family);
-                let pool = gpu.device.create_command_pool(&info, None)?;
-                let info = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(2);
-                let c = gpu.device.allocate_command_buffers(&info)?;
+                let pools =
+                    [gpu.device.create_command_pool(&info, None)?, gpu.device.create_command_pool(&info, None)?];
+                let one = |pool| {
+                    let info = vk::CommandBufferAllocateInfo::default().command_pool(pool).command_buffer_count(1);
+                    gpu.device.allocate_command_buffers(&info).map(|c| c[0])
+                };
                 frames.push(Frame {
-                    pool,
-                    before: c[0],
-                    main: c[1],
+                    pool: pools[0],
+                    early_pool: pools[1],
+                    before: one(pools[1])?,
+                    main: one(pools[0])?,
                     parts: Vec::new(),
                     free: Vec::new(),
                     fence: gpu.device.create_fence(&vk::FenceCreateInfo::default(), None)?,
@@ -302,8 +325,10 @@ impl Renderer {
         }
         let chain = Swapchain::new(&gpu, None)?;
         let every = std::env::var("MECH_SHOT_EVERY").ok().and_then(|v| v.parse().ok()).unwrap_or(60);
+        let pipelines = Pipelines::new(&gpu)?;
         Ok(Renderer {
-            pipelines: Pipelines::new(&gpu)?,
+            recorder: record::Recorder::new(&gpu, pipelines.layout)?,
+            pipelines,
             gpu,
             fetch,
             version,
@@ -318,8 +343,9 @@ impl Renderer {
             samplers: Map::default(),
             indices: Vec::new(),
             short_indices: Vec::new(),
+            kept: Default::default(),
             mirror: None,
-            constants: None,
+            constants: [None; 2],
             pictures: std::env::var_os("MECH_SHOT").map(PathBuf::from),
             picture_every: every,
             recorded: None,
@@ -341,8 +367,23 @@ impl Renderer {
         &mut self.frames[self.frame as usize % FRAMES]
     }
 
-    /// The command buffer in work, started if there is none.
+    /// The command buffer in work, to record there right now. Not to be kept: whatever draws, or begins or ends a pass,
+    /// hands it back to the recording thread.
     fn main(&mut self) -> Result<vk::CommandBuffer> {
+        let main = self.ready()?;
+        self.recorder.finish();
+        Ok(main)
+    }
+    /// Puts a command into the queue for the command buffer in work.
+    fn later(&mut self, command: record::Command) {
+        let main = self.now().main;
+        // SAFETY: it is recording, as everyone calls `ready` first, and its pool is only used by `main` and what follows
+        // from it, after waiting for the queue. Commands are given in the order that makes them valid.
+        unsafe { self.recorder.put(main, command) };
+    }
+
+    /// Starts a frame if there is none, and gives its command buffer, which the recording thread may be writing.
+    fn ready(&mut self) -> Result<vk::CommandBuffer> {
         if !self.recording {
             self.reclaim(self.frame as usize % FRAMES)?;
             let f = &mut self.frames[self.frame as usize % FRAMES];
@@ -350,13 +391,15 @@ impl Renderer {
             let info = vk::CommandBufferBeginInfo::default().flags(vk::CommandBufferUsageFlags::ONE_TIME_SUBMIT);
             // SAFETY: `reclaim` waited for the last use of this frame.
             unsafe {
-                self.gpu.device.reset_command_pool(f.pool, vk::CommandPoolResetFlags::empty())?;
+                for pool in [f.pool, f.early_pool] {
+                    self.gpu.device.reset_command_pool(pool, vk::CommandPoolResetFlags::empty())?;
+                }
                 self.gpu.device.begin_command_buffer(f.before, &info)?;
                 self.gpu.device.begin_command_buffer(f.main, &info)?;
                 self.gpu.device.cmd_reset_query_pool(f.before, f.query_pool, 0, count::QUERIES);
             }
             self.recording = true;
-            self.constants = None;
+            self.constants = [None; 2];
         }
         Ok(self.now().main)
     }
@@ -398,8 +441,10 @@ impl Renderer {
         if !self.recording {
             return Ok(());
         }
-        self.finish_late()?;
         let mut clock = Clock::new();
+        self.recorder.finish();
+        self.finish_late()?;
+        clock.lap(10);
         let f = &mut self.frames[self.frame as usize % FRAMES];
         // SAFETY: both buffers are recording, and the fence is unsignalled.
         unsafe {
@@ -432,7 +477,7 @@ impl Renderer {
 
     /// Room in the frame's upload memory: position, and where to write.
     fn room(&mut self, size: u64, to: u64) -> Result<(u64, *mut u8)> {
-        self.main()?;
+        self.ready()?;
         let f = self.now();
         let at = align(f.used, to);
         if at + size > f.ring.size {
@@ -441,7 +486,7 @@ impl Renderer {
             }
             // More than one frame's worth of data: start over in the next buffer.
             self.submit(None)?;
-            self.main()?;
+            self.ready()?;
             let f = self.now();
             f.used = size;
             return Ok((0, f.ring.mapped));
@@ -510,7 +555,7 @@ impl Renderer {
         }
         let start = std::time::Instant::now();
         let Some(levels) = t.decode(data) else { return Ok(false) };
-        self.main()?;
+        self.ready()?;
         if let Some(old) = self.textures.remove(t) {
             self.retire(old);
         }
@@ -665,10 +710,12 @@ impl Renderer {
             self.window = Swapchain::new(&self.gpu, None)?;
         }
         let ready = self.now().ready;
+        let mut clock = Clock::new();
         let next = match &self.window {
             Some(w) => w.acquire(ready)?,
             None => return Ok(()),
         };
+        clock.lap(11);
         let Some(n) = next else { return self.remake() };
         let w = self.window.as_ref().unwrap();
         let (to, extent, done) = (w.images[n as usize], w.extent, w.done[n as usize]);
@@ -697,7 +744,10 @@ impl Renderer {
         }
         barrier(&self.gpu, main, to, vk::ImageAspectFlags::COLOR, to_l, vk::ImageLayout::PRESENT_SRC_KHR);
         self.submit(Some((ready, done)))?;
-        if !self.window.as_ref().unwrap().present(&self.gpu, n)? {
+        let mut clock = Clock::new();
+        let fits = self.window.as_ref().unwrap().present(&self.gpu, n)?;
+        clock.lap(11);
+        if !fits {
             self.remake()?;
         }
         Ok(())
@@ -761,6 +811,16 @@ fn barrier(
     from: vk::ImageLayout,
     to: vk::ImageLayout,
 ) {
+    barrier_in(&gpu.device, c, image, aspect, from, to)
+}
+fn barrier_in(
+    device: &ash::Device,
+    c: vk::CommandBuffer,
+    image: vk::Image,
+    aspect: vk::ImageAspectFlags,
+    from: vk::ImageLayout,
+    to: vk::ImageLayout,
+) {
     let all = vk::PipelineStageFlags2::ALL_COMMANDS;
     let range = vk::ImageSubresourceRange::default()
         .aspect_mask(aspect)
@@ -776,7 +836,7 @@ fn barrier(
         .image(image)
         .subresource_range(range)];
     // SAFETY: the command buffer is recording outside of a render pass.
-    unsafe { gpu.device.cmd_pipeline_barrier2(c, &vk::DependencyInfo::default().image_memory_barriers(&b)) };
+    unsafe { device.cmd_pipeline_barrier2(c, &vk::DependencyInfo::default().image_memory_barriers(&b)) };
 }
 impl Renderer {
     fn change(&self, c: vk::CommandBuffer, i: &mut Image, to: vk::ImageLayout) {

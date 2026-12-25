@@ -141,7 +141,8 @@ fn vertical_blank() {
             let asked = std::mem::take(&mut *ASKED.lock().unwrap());
             let between = asked.windows(2).map(|w| format!(" {:.1}", (w[1] - w[0]).as_secs_f64() * 1e3));
             eprintln!("  ms between flips:{}", between.collect::<String>());
-            static LAST: Mutex<([u64; 10], u64, u64)> = Mutex::new(([0; 10], 0, 0));
+            static LAST: Mutex<([u64; mech_video::TIME_NAMES.len()], u64, u64)> =
+                Mutex::new(([0; mech_video::TIME_NAMES.len()], 0, 0));
             let mut last = LAST.lock().unwrap();
             let now = (std::array::from_fn(|k| get(&mech_video::TIMES[k])), get(&rsx::IDLE), get(&FLIPS));
             let flips = (now.2 - last.2).max(1) as f64 * 1e6;

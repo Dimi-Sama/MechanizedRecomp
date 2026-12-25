@@ -209,6 +209,33 @@ fn follow(path: &str) {
                         eprintln!("MECH_CONTROL: {folder}: {e}");
                     }
                 }
+                // Rounds, seconds: takes turns with and without the parts of SPU programs that are done natively, or with
+                // `record` after that, the recording thread, and says how long a picture takes. Other programs on the
+                // computer disturb both alike.
+                ["turns", ..] => {
+                    use std::sync::atomic::Ordering;
+                    let record = words.get(3) == Some(&"record");
+                    let what = if record { &mech_video::record::APART } else { &crate::spu::NATIVE };
+                    let flips = || crate::hle::gcm::FLIPS.load(Ordering::Relaxed);
+                    let mut all = [(0.0, 0); 2];
+                    for n in 0..number(1, 8.0) as usize * 2 {
+                        // Neither is always the first of a pair.
+                        let native = n % 4 == 1 || n % 4 == 2;
+                        what.store(native, Ordering::Relaxed);
+                        std::thread::sleep(Duration::from_millis(200));
+                        let (start, before) = (std::time::Instant::now(), flips());
+                        std::thread::sleep(Duration::from_secs_f64(number(2, 1.0).clamp(0.1, 60.0)));
+                        all[native as usize].0 += start.elapsed().as_secs_f64() * 1e3;
+                        all[native as usize].1 += flips() - before;
+                    }
+                    what.store(true, Ordering::Relaxed);
+                    let [without, with] = all.map(|(ms, n)| ms / n.max(1) as f64);
+                    eprintln!("turns: {without:.2} ms a picture without, {with:.2} ms with");
+                }
+                ["native", on] => crate::spu::NATIVE.store(on != "0", std::sync::atomic::Ordering::Relaxed),
+                ["record", on] => {
+                    mech_video::record::APART.store(on != "0", std::sync::atomic::Ordering::Relaxed);
+                }
                 // Where every thread is, without stopping.
                 ["state"] => crate::hle::describe(),
                 ["find", "new"] => search::forget(),

@@ -33,6 +33,7 @@ use mech_cache::Log;
 use mech_spu::field::*;
 use mech_spu::interp::{self, Counting, Environment, LS_ROOM, LS_SIZE, LocalStore, MARKS, NOTED, Registers, SLOTS};
 use mech_spu::interp::{ASKED, ATOMIC, OPEN, TAGS};
+use mech_spu::place::Place;
 use mech_spu::{Op, operation};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
@@ -85,6 +86,7 @@ struct Calls {
     count: usize,
     /// See [`Environment::ANSWERS`].
     answers: bool,
+    places: &'static [Place],
 }
 impl Calls {
     fn new<E: Environment>() -> Calls {
@@ -93,6 +95,7 @@ impl Calls {
             write: write::<E> as *const () as usize,
             count: count::<E> as *const () as usize,
             answers: E::ANSWERS,
+            places: E::PLACES,
         }
     }
 }
@@ -114,6 +117,8 @@ pub struct Region {
     surprises: AtomicU32,
     /// Whether singles were too often not what they took them for.
     no_numbers: AtomicBool,
+    /// Which of [`Environment::PLACES`] this starts at.
+    place: Option<u8>,
     /// Where the host's instructions for each guest instruction start. Nothing if the region came from a file.
     lines: Vec<(u32, u32)>,
 }
@@ -206,6 +211,8 @@ struct Recent {
     /// Whether the other line has more of them.
     more: bool,
     assumes: bool,
+    /// See [`Region`].
+    place: Option<u8>,
     other_eights: [u8; FIRST],
     other_bits: [u64; FIRST],
 }
@@ -224,6 +231,7 @@ impl Recent {
             eights: eights(0),
             more: n > FIRST,
             assumes: !region.assumed.is_empty(),
+            place: region.place,
             other_eights: eights(FIRST),
             other_bits: bits(FIRST),
         }
@@ -647,8 +655,8 @@ fn run_regions<E: Environment>(
             latest.fill(None);
         }
         let last = &mut latest[(pc >> 2 ^ pc >> 11) as usize % LATEST];
-        let (entry, region) = match last {
-            Some(r) if r.fits(pc, s, ls, changes) => (r.entry, r.region),
+        let (entry, region, place) = match last {
+            Some(r) if r.fits(pc, s, ls, changes) => (r.entry, r.region, r.place),
             _ => {
                 let slot = &mut recent[pc as usize / 4];
                 if !slot.as_mut().is_some_and(|(r, seen)| r.assumes(s) && r.trusted() && changes.holds(r, seen, ls)) {
@@ -679,9 +687,12 @@ fn run_regions<E: Environment>(
                     Some(l) if l.pc == pc && l.region.0 == r.0 => l.seen = seen,
                     _ => *last = Some(Recent::new(pc, r, seen)),
                 }
-                (r.entry, r)
+                (r.entry, r, r.place)
             }
         };
+        if place.is_some_and(|n| env.take_over(n as usize, s, ls)) {
+            continue;
+        }
         sample::entered(&region, s, ls);
         let store = ls.pointer();
         let mut before = l.check.then(|| {
@@ -703,7 +714,7 @@ fn run_regions<E: Environment>(
         if let Some((b, c)) = before.as_mut().filter(|_| r & !(LS_MASK & !3) != NO_NUMBER) {
             let entry = b.pc;
             // Where a region is left in the middle, only registers that something still reads have to be right.
-            let shape = Shape::new(entry & LS_MASK & !3, c, true);
+            let shape = Shape::new(entry & LS_MASK & !3, c, true, &[]);
             let needed = shape.live_at(s.pc, &shape.live());
             if let Err(e) = compare(b, c, s, ls, needed) {
                 let code: Vec<_> = region
@@ -951,14 +962,22 @@ struct Shape {
     blocks: BTreeMap<u32, Vec<u32>>,
     /// Where a function may go back to, by the address of its last instruction.
     returns: BTreeMap<u32, BTreeSet<u32>>,
+    /// Instructions that have to be there although none of them is translated.
+    others: BTreeMap<u32, u32>,
 }
 impl Shape {
-    fn new(entry: u32, ls: &LocalStore, pure: bool) -> Shape {
+    fn new(entry: u32, ls: &LocalStore, pure: bool, places: &[Place]) -> Shape {
+        let bytes = |at: u32, len: u32| (at + len <= LS_SIZE).then(|| &*ls.bytes(at, len));
+        let place = |pc: u32| places.iter().find(|p| !pure && p.is_at(pc, bytes));
+        let areas = place(entry).into_iter().flat_map(|p| p.areas(entry).flatten());
+        let others = areas.flat_map(|(at, len)| (at..at + len).step_by(4)).map(|at| (at, ls.word(at))).collect();
         let mut words: BTreeMap<u32, u32> = BTreeMap::new();
         let mut starts = BTreeSet::from([entry]);
         let mut todo = vec![entry];
         while let Some(mut pc) = todo.pop() {
-            while words.len() < MOST && !words.contains_key(&pc) {
+            // Regions end before a place, so that whoever takes over there gets to see it.
+            let taken = |pc: u32| pc != entry && place(pc).is_some();
+            while !taken(pc) && words.len() < MOST && !words.contains_key(&pc) {
                 let w = ls.word(pc);
                 words.insert(pc, w);
                 let next = pc + 4 & LS_MASK;
@@ -996,7 +1015,7 @@ impl Shape {
             }
             blocks.insert(s, block);
         }
-        let mut shape = Shape { pure, blocks, returns: BTreeMap::new() };
+        let mut shape = Shape { pure, blocks, returns: BTreeMap::new(), others };
         shape.returns = shape.returns();
         // What follows a call is only of use if the function comes back inside the region.
         let mut seen = BTreeSet::from([entry]);
@@ -1292,12 +1311,15 @@ impl Shape {
         words.get(((pc - start) / 4) as usize).copied()
     }
     fn source(&self) -> Vec<(u32, Box<[u8]>)> {
-        let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+        let mut words = self.others.clone();
         for (at, b) in &self.blocks {
-            let raw = b.iter().flat_map(|w| w.to_be_bytes());
+            words.extend(b.iter().enumerate().map(|(n, w)| (at + n as u32 * 4, *w)));
+        }
+        let mut runs: Vec<(u32, Vec<u8>)> = Vec::new();
+        for (at, w) in words {
             match runs.last_mut() {
-                Some((s, r)) if *s + r.len() as u32 == *at => r.extend(raw),
-                _ => runs.push((*at, raw.collect())),
+                Some((s, r)) if *s + r.len() as u32 == at => r.extend(w.to_be_bytes()),
+                _ => runs.push((at, w.to_be_bytes().into())),
             }
         }
         runs.into_iter().map(|(s, r)| (s, r.into())).collect()
@@ -1421,7 +1443,7 @@ impl Compiler {
         calls: &Calls,
         trust: &Trust,
     ) -> Result<Made> {
-        let shape = Shape::new(entry, ls, pure);
+        let shape = Shape::new(entry, ls, pure, calls.places);
         let known = shape.known(entry, s, ls, trust);
         let assumed = known.assumed.iter().map(|(n, v)| (*n, *v)).collect();
         let constants = known.constants.values().copied().collect::<BTreeSet<_>>().into_iter().collect();

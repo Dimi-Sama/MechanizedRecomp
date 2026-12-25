@@ -4,6 +4,7 @@
 //! synchronisation: semaphores, references, reports, flips. Drawing is handed to a renderer.
 
 use crate::{hle::gcm, mem, once, stop, thread, window};
+use mech_video::vertex::CHANGING;
 use mech_video::{Area, Blit, Renderer, State, Vertices};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
@@ -72,6 +73,11 @@ fn census(m: u32, v: u32) {
     }
 }
 
+fn words(raw: &[u8; 16]) -> [u32; 4] {
+    let (words, _) = raw.as_chunks::<4>();
+    [0, 1, 2, 3].map(|n| u32::from_be_bytes(words[n]))
+}
+
 /// Host view of memory that the chip reads.
 fn fetch(main: bool, offset: u32, len: u32) -> Option<&'static [u8]> {
     let end = offset.checked_add(len)?;
@@ -102,7 +108,16 @@ struct Processor {
     indexed: Vec<(u32, u32)>,
     inline: Vec<u32>,
     get: u32,
+    /// How far the commands went when it was last looked at. The program writes that all the time, so looking at it for
+    /// each command would mostly wait for the other processor's cache.
+    put: u32,
+    /// Counts the changes of `get`.
+    steps: u32,
     back: Option<u32>,
+    /// The vertex program and its constants as they were in the command stream, 16 bytes for each. Most draws bring what
+    /// is there already, and comparing bytes is all that takes.
+    program: Box<[[u8; 16]; 512]>,
+    constants: Box<[[u8; 16]; 512]>,
 }
 
 /// File for what [`Renderer::remember`] keeps.
@@ -131,7 +146,11 @@ pub fn run() {
         indexed: Vec::new(),
         inline: Vec::new(),
         get: mem::load32(control + 4),
+        put: mem::load32(control + 4),
+        steps: 0,
         back: None,
+        program: Box::new([[0; 16]; 512]),
+        constants: Box::new([[0; 16]; 512]),
     };
     RUNNING.store(true, Ordering::Release);
     loop {
@@ -163,6 +182,8 @@ pub fn show(offset: u32, pitch: u32) {
     }
 }
 
+/// Commands after which the program hears how far they are read, unless there is something to wait for first.
+const STEPS: u32 = 64;
 /// How long to look again and again before sleeping.
 const PATIENCE: Duration = Duration::from_millis(1);
 /// Nanoseconds spent waiting.
@@ -223,7 +244,7 @@ pub fn waits() -> Vec<(String, u64, u64)> {
 /// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
 fn slow_picture() {
     use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
-    type Seen = (Instant, [u64; 10], [[u64; 3]; 8], [u64; 3]);
+    type Seen = (Instant, [u64; TIME_NAMES.len()], [[u64; 3]; 8], [u64; 3]);
     static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let spu = &crate::spu::LIBRARY;
@@ -253,7 +274,11 @@ fn slow_picture() {
 impl Processor {
     /// Waits, and serves threads that want to look at something in the meantime: what is waited for may come from them.
     fn wait(&mut self, what: impl Fn() -> bool, name: impl Fn() -> String) {
-        wait_until(what, || self.look(), name);
+        if !what() {
+            // What is waited for may depend on how far the commands are read.
+            mem::store32(CONTROL.load(Ordering::Relaxed) + 4, self.get);
+            wait_until(what, || self.look(), name);
+        }
     }
     /// Copies what a thread of the program wants to look at into guest memory.
     fn look(&mut self) {
@@ -269,16 +294,23 @@ impl Processor {
         SHOWN.notify_all();
     }
 
+    /// Goes on somewhere else. The program does not hear of every step: it reads the place all the time to see how much
+    /// room there is for commands, so each time it is written costs both sides more than most commands.
     fn move_to(&mut self, control: u32, get: u32) {
         self.get = get;
-        mem::store32(control + 4, get);
+        self.steps += 1;
+        if self.steps.is_multiple_of(STEPS) {
+            COMMANDS.fetch_add(STEPS as u64, Ordering::Relaxed);
+            mem::store32(control + 4, get);
+        }
     }
 
     fn step(&mut self, control: u32) {
         self.look();
         let get = self.get;
-        if mem::load32(control) == get {
+        if self.put == get {
             self.wait(|| mem::load32(control) != get, || "new commands".into());
+            self.put = mem::load32(control);
         }
         let Some(at) = io_address(get) else { stop(&format!("command stream at offset {get:#x}")) };
         let word = mem::load32(at);
@@ -309,12 +341,62 @@ impl Processor {
         }
         // The arguments may be written after the header became visible, but never after `put` passed them.
         let end = get + 4 + count * 4;
+        let fours = |count: u32| !fixed && count.is_multiple_of(4) && count <= 32 && is_mapped(at + 4 + count * 4);
+        if method == 0xb80 && fours(count) {
+            self.program_part(mem::bytes(at + 4, count * 4));
+            return self.done(control, end);
+        }
+        if method == 0x1efc && count > 1 && fours(count - 1) {
+            self.method(method, mem::load32(at + 4));
+            self.constants_part(mem::bytes(at + 8, count * 4 - 4));
+            return self.done(control, end);
+        }
+        if method == 0x100 && fixed {
+            // Fills room that is left, and its arguments mean nothing.
+            return self.done(control, end);
+        }
         for n in 0..count {
             let v = mem::load32(at + 4 + n * 4);
             self.method(if fixed { method } else { method + n * 4 }, v);
         }
-        COMMANDS.fetch_add(1, Ordering::Relaxed);
+        self.done(control, end);
+    }
+    fn done(&mut self, control: u32, end: u32) {
         self.move_to(control, end);
+    }
+
+    /// Instructions for the vertex program from the current place on, which moves on.
+    fn program_part(&mut self, raw: &[u8]) {
+        let at = self.state.get(0x1e9c);
+        self.state.r[0x1e9c / 4] = at + raw.len() as u32 / 16;
+        let (new, _) = raw.as_chunks::<16>();
+        let room = self.program.get_mut(at as usize..).unwrap_or_default();
+        let n = new.len().min(room.len());
+        if room[..n] != new[..n] {
+            room[..n].copy_from_slice(&new[..n]);
+            for (to, raw) in self.state.program[at as usize..].iter_mut().zip(&new[..n]) {
+                *to = words(raw);
+            }
+            self.state.program_version += 1;
+        }
+    }
+    /// The same for its constants, whose place stays.
+    fn constants_part(&mut self, raw: &[u8]) {
+        let at = self.state.get(0x1efc);
+        let (new, _) = raw.as_chunks::<16>();
+        let room = self.constants.get_mut(at as usize..).unwrap_or_default();
+        let n = new.len().min(room.len());
+        let split = (CHANGING.saturating_sub(at) as usize).min(n);
+        for (part, range) in [0..split, split..n].into_iter().enumerate() {
+            let (room, new) = (&mut room[range.clone()], &new[range.clone()]);
+            if room != new {
+                room.copy_from_slice(new);
+                for (to, raw) in self.state.constants[at as usize + range.start..].iter_mut().zip(new) {
+                    *to = words(raw);
+                }
+                self.state.constants_version[part] += 1;
+            }
+        }
     }
 
     /// A jump to itself is how the program parks the chip until it has written more.
@@ -384,8 +466,8 @@ impl Processor {
                 mem::w64(at, thread::since_boot().as_nanos() as u64);
                 mem::w32(at + 12, 0);
                 if v >> 24 == 1 {
-                    // The count itself follows when it is known.
-                    self.renderer.report(at);
+                    // The count itself follows when it is known, but the program may not wait that long.
+                    mem::w32(at + 8, self.renderer.report(at));
                 } else {
                     // What the chip's early depth test did. Games only measure themselves with these.
                     mem::w32(at + 8, 0);
@@ -399,6 +481,7 @@ impl Processor {
                 // Most programs are loaded again and again for every draw.
                 if at < 512 && self.state.program[at as usize][part as usize] != v {
                     self.state.program[at as usize][part as usize] = v;
+                    self.program[at as usize][part as usize * 4..][..4].copy_from_slice(&v.to_be_bytes());
                     self.state.program_version += 1;
                 }
                 if part == 3 {
@@ -409,7 +492,8 @@ impl Processor {
                 let (at, part) = (r(0x1efc) + (m - 0x1f00) / 16, m >> 2 & 3);
                 if at < 512 && self.state.constants[at as usize][part as usize] != v {
                     self.state.constants[at as usize][part as usize] = v;
-                    self.state.constants_version += 1;
+                    self.constants[at as usize][part as usize * 4..][..4].copy_from_slice(&v.to_be_bytes());
+                    self.state.constants_version[(at >= CHANGING) as usize] += 1;
                 }
             }
             // Attributes without an array.
