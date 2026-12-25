@@ -23,7 +23,7 @@ pub mod texture;
 mod transfer;
 pub mod vertex;
 
-pub use gpu::{Window, names as gpu_names, prefer};
+pub use gpu::{Window, names as gpu_names, prefer, window_size};
 pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
 pub use scale::{Quality, quality, set_quality};
@@ -716,6 +716,8 @@ impl Renderer {
         }
         if self.window.is_none() {
             self.window = Swapchain::new(&self.gpu, None)?;
+        } else if self.window.as_ref().is_some_and(|w| !w.fits()) {
+            self.remake()?;
         }
         let ready = self.now().ready;
         let mut clock = Clock::new();

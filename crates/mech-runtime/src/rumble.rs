@@ -14,11 +14,16 @@ struct State {
     told: Option<Instant>,
     /// The controller that the user has in the hands, which is the one touched last.
     held: Option<GamepadId>,
+    touched: Option<Instant>,
     all: Vec<(GamepadId, Motors)>,
 }
-static STATE: Mutex<State> = Mutex::new(State { asked: [0; 2], told: None, held: None, all: Vec::new() });
+static STATE: Mutex<State> =
+    Mutex::new(State { asked: [0; 2], told: None, held: None, touched: None, all: Vec::new() });
 /// Motors stop by themselves some time after they were told, so that none runs forever.
 const AGAIN: Duration = Duration::from_secs(1);
+/// Another controller only takes over when the first one rests this long. Steam shows some a second time, and both say
+/// the same.
+const RESTS: Duration = Duration::from_secs(1);
 
 impl State {
     fn tell(&mut self) {
@@ -42,10 +47,14 @@ pub fn set(asked: Strength) {
 /// The user touched this controller.
 pub fn held(g: &mut Gilrs, id: GamepadId) {
     let mut s = STATE.lock().unwrap();
-    if s.held == Some(id) {
+    let busy = s.touched.is_some_and(|t| t.elapsed() < RESTS);
+    if s.held == Some(id) || s.held.is_some() && busy {
+        if s.held == Some(id) {
+            s.touched = Some(Instant::now());
+        }
         return;
     }
-    s.held = Some(id);
+    (s.held, s.touched) = (Some(id), Some(Instant::now()));
     if !s.all.iter().any(|m| m.0 == id)
         && let Some(m) = Motors::of(g, id)
     {
@@ -58,6 +67,21 @@ pub fn gone(id: GamepadId) {
     s.all.retain(|m| m.0 != id);
     if s.held == Some(id) {
         s.held = None;
+    }
+}
+
+/// Before the process ends. On Linux closing the device is enough.
+pub fn end() {
+    // The program may end while another thread is in here.
+    if cfg!(windows)
+        && let Ok(mut s) = STATE.try_lock()
+        && s.asked != [0; 2]
+        && !s.all.is_empty()
+    {
+        s.asked = [0; 2];
+        s.tell();
+        // The thread that speaks to controllers looks every 50 ms.
+        std::thread::sleep(Duration::from_millis(120));
     }
 }
 

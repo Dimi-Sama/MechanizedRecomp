@@ -2,7 +2,7 @@
 
 use super::{Library, sysutil::error};
 use crate::{lv2, mem, thread};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -30,6 +30,8 @@ static STATE: Mutex<[Port; PORTS]> =
     Mutex::new([Port { open: false, running: false, channels: 0, blocks: 0, buffer: 0, played: 0, stamp: 0 }; PORTS]);
 static QUEUES: Mutex<Vec<(u64, Arc<lv2::EventQueue>)>> = Mutex::new(Vec::new());
 static RUNNING: AtomicBool = AtomicBool::new(false);
+/// Counts the starts, so that a thread from before ends even if the next one is already there.
+static STARTS: AtomicU32 = AtomicU32::new(0);
 /// Guest memory: one 64-bit read index per port, then the buffers.
 static INDICES: Mutex<u32> = Mutex::new(0);
 
@@ -42,13 +44,18 @@ fn indices() -> u32 {
 }
 
 /// Advances every running port by one block each 256 samples and tells the program.
-fn pump() {
+fn pump(start: u32) {
     let mut out = crate::sound::Output::new();
     let block = Duration::from_nanos(SAMPLES as u64 * 1_000_000_000 / RATE);
     let mut due = Instant::now();
     let mut pace = 1.0;
-    while RUNNING.load(Ordering::Relaxed) {
+    while RUNNING.load(Ordering::Relaxed) && STARTS.load(Ordering::Relaxed) == start {
         due += block.mul_f64(pace);
+        // The computer slept, or something held everything up. What was missed is not played in a rush.
+        let now = Instant::now();
+        if now.saturating_duration_since(due) > Duration::from_millis(500) {
+            due = now;
+        }
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
         let at = indices();
         for (i, p) in STATE.lock().unwrap().iter_mut().enumerate().filter(|p| p.1.running) {
@@ -87,7 +94,8 @@ fn port(n: u32) -> Option<Port> {
 pub const LIBRARY: Library = &[
     ("cellAudioInit", |_| {
         if !RUNNING.swap(true, Ordering::SeqCst) {
-            std::thread::Builder::new().name("audio".into()).spawn(pump).expect("audio thread");
+            let start = STARTS.fetch_add(1, Ordering::SeqCst) + 1;
+            std::thread::Builder::new().name("audio".into()).spawn(move || pump(start)).expect("audio thread");
         }
         0
     }),

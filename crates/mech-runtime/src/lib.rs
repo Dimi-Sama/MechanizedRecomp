@@ -81,6 +81,7 @@ const MODULES: [&str; 2] = ["libsre.prx", "libspurs_jq.prx"];
 const PROGRAM_PATH: &str = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
 
 pub fn exit_process(code: i32) -> ! {
+    rumble::end();
     eprintln!("the program ended with code {code} after {:.2?}", thread::since_boot());
     std::process::exit(code)
 }

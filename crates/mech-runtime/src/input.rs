@@ -31,11 +31,10 @@ const MIDDLE: Pad = Pad { buttons: 0, sticks: [128; 4] };
 /// Keyboard, gamepad, and `MECH_INPUT`.
 static SOURCES: Mutex<[Pad; 3]> = Mutex::new([MIDDLE; 3]);
 
-fn update(n: usize, change: impl FnOnce(&mut Pad)) {
-    let mut s = SOURCES.lock().unwrap();
-    change(&mut s[n]);
+/// All of them as one.
+fn merge<'a>(pads: impl IntoIterator<Item = &'a Pad>) -> Pad {
     let mut all = MIDDLE;
-    for p in s.iter() {
+    for p in pads {
         all.buttons |= p.buttons;
         for (a, v) in all.sticks.iter_mut().zip(p.sticks) {
             // The source that pushes a stick furthest wins.
@@ -44,6 +43,13 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
             }
         }
     }
+    all
+}
+
+fn update(n: usize, change: impl FnOnce(&mut Pad)) {
+    let mut s = SOURCES.lock().unwrap();
+    change(&mut s[n]);
+    let all = merge(s.iter());
     let leaving = leave::asking();
     let choosing = choose::open();
     let entry = match () {
@@ -275,6 +281,8 @@ fn gamepads() {
         Ok(g) => g,
         Err(e) => return eprintln!("note: no gamepads: {e}"),
     };
+    // Each by itself, so that one which lies on the table does not let go what is held on another.
+    let mut all: Vec<(gilrs::GamepadId, Pad)> = Vec::new();
     loop {
         let Some(e) = g.next_event_blocking(None) else { continue };
         use gilrs::{Axis, Button as B};
@@ -315,8 +323,17 @@ fn gamepads() {
         } else if touched {
             rumble::held(&mut g, e.id);
         }
-        update(1, |p| *p = if gone { MIDDLE } else { Pad { buttons, sticks } });
+        all.retain(|p| p.0 != e.id);
+        if !gone {
+            all.push((e.id, Pad { buttons, sticks }));
+        }
+        update(1, |p| *p = merge(all.iter().map(|p| &p.1)));
     }
+}
+
+/// No key is down any more.
+pub fn let_go() {
+    update(0, |p| *p = MIDDLE);
 }
 
 pub fn start() {
@@ -336,6 +353,17 @@ pub fn start() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_controller_at_rest_changes_nothing() {
+        let used = Pad { buttons: 0x40, sticks: [128, 128, 255, 20] };
+        let rests = Pad { buttons: 0, sticks: [129, 127, 128, 130] };
+        for both in [[used, rests], [rests, used]] {
+            let all = merge(&both);
+            assert_eq!((all.buttons, all.sticks[2], all.sticks[3]), (0x40, 255, 20));
+        }
+        assert_eq!(merge(&[]).sticks, MIDDLE.sticks);
+    }
 
     #[test]
     fn text_entry_takes_the_buttons() {

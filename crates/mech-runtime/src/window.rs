@@ -55,6 +55,7 @@ impl ApplicationHandler for App {
         let (Ok(display), Ok(window)) = (w.display_handle(), w.window_handle()) else {
             stop("a window without handles")
         };
+        mech_video::window_size(w.inner_size().into());
         let _ = HANDLES.set(Handles(mech_video::Window { display: display.as_raw(), window: window.as_raw() }));
         self.window = Some(w);
         awake::stay();
@@ -63,6 +64,9 @@ impl ApplicationHandler for App {
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {
         match event {
             WindowEvent::CloseRequested => exit_process(0),
+            WindowEvent::Resized(size) => mech_video::window_size(size.into()),
+            // Keys that are let go in another window are never heard of here.
+            WindowEvent::Focused(false) => input::let_go(),
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let down = event.state == ElementState::Pressed;

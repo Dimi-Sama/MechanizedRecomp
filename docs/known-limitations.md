@@ -58,6 +58,7 @@
 - C++ exceptions and `longjmp` of the guest are not supported.
 - "Add to Steam" has not been pressed with a real Steam yet. What it writes was compared with copies of real lists. Steam from Flatpak
   may not be allowed to see the launcher's folder. Gaming mode itself has not been tried, only the launcher's layout for it.
+- Of two controllers of the same kind, without Steam between, the wrong one may vibrate on Linux.
 - Vibration has been seen to arrive at a virtual controller on Linux. No real controller has been tried, and on Windows only the
   game's requests were seen.
 - Linux: run on one Steam Deck only, linked on Windows against that system's libraries. There are no reports of guest faults

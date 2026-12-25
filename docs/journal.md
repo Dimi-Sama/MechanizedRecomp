@@ -645,3 +645,17 @@ and when enemies hit the machine, in steps from 42 to 178 and back, but not for 
 `gilrs` only lets controllers vibrate that also know sine, square and triangle waves. Steam's virtual controller, the one games see on a Deck, only knows plain motors, so
 nothing would have been felt there. On Linux the runtime now speaks to the device itself. Three requests through a control file (light, half heavy, both) arrived at a
 virtual controller's motors as 0/65535, 32896/0 and 65535/65535.
+
+**A look for faults**, after the fourteenth commit. Found and corrected:
+- **No sound without `flashMP3.pic`.** The game gives up all sound when this firmware file is missing, and the launcher neither asked for it nor said anything. The folder
+  made for the launcher on the Deck lacked it, so every run through the launcher there was silent, also the fight at 58.7 pictures/s above. Now the launcher wants the file.
+- **A black border on Wayland.** Vulkan does not know a window's size there, and the runtime took 1280x720 for every window. On the Deck's desktop the full-screen picture
+  was 1152x720 instead of 1280x800. The window tells its size now; a picture of the screen is filled from edge to edge.
+- Two controllers: any noise from one let go the buttons held on the other.
+- Without any sound output at the start, or after losing the last one, sound never came back. The runtime looks for one every two seconds now. Tried on the Deck by giving ALSA
+  an empty configuration first.
+- After a long stop of the process, missed sound was played in a rush. Two sound threads could run if a program ended and started sound at once.
+- Two games with one data folder would write the same saves. The second one is refused.
+- Keys held while the window lost the focus stayed down. The list of trophies could be left half written.
+
+No fault found in: a window that is minimised or gets odd sizes, damaged cache files and settings, an installation stopped at 300 MB and started again, a process stopped for 12 seconds.

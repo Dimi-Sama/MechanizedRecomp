@@ -15,7 +15,7 @@ mod window;
 
 use anyhow::{Context, Result};
 use settings::Settings;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
 const USAGE: &str = "\
@@ -28,6 +28,8 @@ MechanizedRecomp --prepare       checks the files, without a window
 
 /// The files of the user are missing or wrong.
 const WRONG_FILES: u8 = 2;
+/// Another game with the same data folder is running.
+const RUNNING: u8 = 3;
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Mode {
@@ -108,6 +110,20 @@ fn prepare(s: &Settings) -> ExitCode {
     ExitCode::SUCCESS
 }
 
+/// Two games would write the same saves. False if another one is running; otherwise the folder is taken until this
+/// process ends.
+fn alone(data: &Path) -> std::io::Result<bool> {
+    std::fs::create_dir_all(data)?;
+    let file = std::fs::File::create(data.join("running.lock"))?;
+    match file.try_lock() {
+        Ok(()) => std::mem::forget(file),
+        Err(std::fs::TryLockError::WouldBlock) => return Ok(false),
+        // Some file systems have no locks.
+        Err(std::fs::TryLockError::Error(e)) => eprintln!("note: {}: {e}", data.display()),
+    }
+    Ok(true)
+}
+
 fn play(s: Settings, data: PathBuf) -> ExitCode {
     let found = files::check_disc(&s.disc).map_err(|why| format!("{}: {why}", s.disc.display()));
     let found =
@@ -141,6 +157,14 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
     ExitCode::FAILURE
 }
 
+/// What to tell the user about a game that did not end well.
+fn stopped(end: std::process::ExitStatus, data: &Path) -> String {
+    if end.code() == Some(RUNNING.into()) {
+        return "The game is already running.".into();
+    }
+    format!("The game stopped. {}", output::reason(data))
+}
+
 /// Shows the window until the user leaves, or a game that they started ends well.
 fn launcher(mut s: Settings, data: PathBuf) -> Result<()> {
     let mut trouble = None;
@@ -148,10 +172,11 @@ fn launcher(mut s: Settings, data: PathBuf) -> Result<()> {
         let (new, game) = window::show(s, &data, trouble.take())?;
         s = new;
         let Some(mut game) = game else { return Ok(()) };
-        if game.wait()?.success() {
+        let end = game.wait()?;
+        if end.success() {
             return Ok(());
         }
-        trouble = Some(format!("The game stopped. {}", output::reason(&data)));
+        trouble = Some(stopped(end, &data));
     }
 }
 
@@ -174,6 +199,11 @@ fn main() -> ExitCode {
         Ok(match a.mode {
             Mode::Prepare => prepare(&s),
             Mode::Play => {
+                // Before the log, which belongs to the other one.
+                if !alone(&data).with_context(|| format!("writing to {}", data.display()))? {
+                    eprintln!("Error: the game is already running");
+                    return Ok(ExitCode::from(RUNNING));
+                }
                 output::to_log(&data).with_context(|| format!("writing to {}", data.display()))?;
                 eprintln!("{}", output::first_line(std::process::id()));
                 play(s, data)
@@ -197,6 +227,15 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn one_game_at_a_time() {
+        let data = std::env::temp_dir().join(format!("mech-alone-{}", std::process::id()));
+        assert!(alone(&data).unwrap());
+        assert!(!alone(&data).unwrap());
+        // The first one holds the file until this process ends, so Windows may keep it.
+        let _ = std::fs::remove_dir_all(&data);
+    }
 
     #[test]
     fn arguments() {

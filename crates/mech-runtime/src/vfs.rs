@@ -64,10 +64,23 @@ pub fn resolve(path: &str) -> Option<Place> {
     match *parts.first()? {
         "dev_bdvd" => Some(Place::Disc(rest(1))),
         "app_home" => Some(Place::Disc("/PS3_GAME/USRDIR".to_string() + &rest(1))),
-        "dev_flash" => Some(Place::Flash(parts.iter().fold(files().firmware.clone(), |p, x| p.join(x)))),
+        "dev_flash" => Some(Place::Flash(flash(&files().firmware, &parts))),
         "dev_hdd0" | "dev_hdd1" => Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x)))),
         _ => None,
     }
+}
+
+/// A firmware file is where the console has it, or beside the modules.
+fn flash(firmware: &Path, parts: &[&str]) -> PathBuf {
+    let whole = parts.iter().fold(firmware.to_path_buf(), |p, x| p.join(x));
+    let beside = firmware.join(parts[parts.len() - 1]);
+    if whole.exists() {
+        return whole;
+    }
+    if !beside.is_file() {
+        eprintln!("note: the program looks for a firmware file that is not there: /{}", parts.join("/"));
+    }
+    beside
 }
 
 /// Disc names are upper case; the program asks for them in any case.

@@ -309,7 +309,7 @@ impl App {
         match g.try_wait() {
             Ok(None) if !output::drawing(&self.data, g.id()) => {}
             Ok(Some(end)) if !end.success() => {
-                self.trouble = Some(format!("The game stopped. {}", output::reason(&self.data)));
+                self.trouble = Some(crate::stopped(end, &self.data));
                 self.game = None;
             }
             _ => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
@@ -369,7 +369,7 @@ impl App {
             Item::Files => (
                 "Decrypted files",
                 short(&s.files, 38),
-                "A folder with EBOOT.elf, libsre.prx, libspurs_jq.prx, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
+                "A folder with EBOOT.elf, libsre.prx, libspurs_jq.prx, flashMP3.pic, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
             ),
             Item::Rate => (
                 "Frame rate",

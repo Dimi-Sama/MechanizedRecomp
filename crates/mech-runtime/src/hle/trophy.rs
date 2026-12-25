@@ -145,7 +145,11 @@ fn unlock(c: &mut Call) -> u64 {
         _ => None,
     };
     let text: String = all.iter().map(|n| format!("{n}\n")).collect();
-    let r = std::fs::create_dir_all(path.parent().unwrap()).and_then(|()| std::fs::write(&path, text));
+    // Never leaves half a list behind.
+    let new = path.with_extension("new");
+    let r = std::fs::create_dir_all(path.parent().unwrap())
+        .and_then(|()| std::fs::write(&new, text))
+        .and_then(|()| std::fs::rename(&new, &path));
     if let Err(e) = r {
         eprintln!("note: trophy {id} could not be saved: {e}");
     }

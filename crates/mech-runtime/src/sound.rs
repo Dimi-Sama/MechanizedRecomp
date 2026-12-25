@@ -6,18 +6,21 @@
 //!
 //! `MECH_SOUND=file.wav` writes the sound to a file. With `MECH_HEADLESS` nothing is played.
 
-use crate::once;
 use cpal::traits::{DeviceTrait, HostTrait, StreamTrait};
-use cpal::{FromSample, SampleFormat, SizedSample};
+use cpal::{ErrorKind, FromSample, SampleFormat, SizedSample};
 use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{Seek, SeekFrom, Write};
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 const RATE: u32 = 48_000;
 /// Stereo frames that should wait for the device: 40 ms.
 const WANTED: usize = 1920;
 const MOST: usize = 3 * WANTED;
+/// How long to wait before looking for a device again, when there is none.
+const LOOK: Duration = Duration::from_secs(2);
 
 #[derive(Default)]
 struct Queue {
@@ -25,12 +28,15 @@ struct Queue {
     /// False until the queue has filled up, at the start and after it ran empty.
     going: bool,
 }
-type Shared = Arc<Mutex<Queue>>;
+/// The queue, and whether the device is gone.
+type Shared = Arc<(Mutex<Queue>, AtomicBool)>;
 
 pub struct Output {
     mix: Vec<[f32; 2]>,
     limiter: Limiter,
     device: Option<(cpal::Stream, Shared)>,
+    /// When to look for a device again. `None` if nothing should be played.
+    look: Option<Instant>,
     file: Option<(File, u32)>,
 }
 
@@ -40,12 +46,24 @@ impl Output {
             let f = File::create(&p).and_then(|mut f| f.write_all(&wav_head(0)).map(|()| f));
             f.map_err(|e| eprintln!("{}: {e}", p.display())).ok()
         });
-        let device = if std::env::var_os("MECH_HEADLESS").is_some() {
-            None
-        } else {
-            open().map_err(|e| eprintln!("no sound: {e}")).ok()
-        };
-        Output { mix: Vec::new(), limiter: Limiter::new(), device, file: file.map(|f| (f, 0)) }
+        let silent = std::env::var_os("MECH_HEADLESS").is_some();
+        let device = if silent { None } else { open().map_err(|e| eprintln!("no sound: {e}")).ok() };
+        let look = (!silent).then(Instant::now);
+        Output { mix: Vec::new(), limiter: Limiter::new(), device, look, file: file.map(|f| (f, 0)) }
+    }
+
+    /// Headphones can be pulled out, and the system's sound can start later than the program.
+    fn look_again(&mut self) {
+        let lost = self.device.as_ref().is_none_or(|d| d.1.1.load(Relaxed));
+        if !lost || self.look.is_none_or(|l| l.elapsed() < LOOK) {
+            return;
+        }
+        self.device = None;
+        if let Ok(d) = open() {
+            eprintln!("note: there is a sound output again");
+            self.device = Some(d);
+        }
+        self.look = Some(Instant::now());
     }
 
     /// Adds one block of big-endian 32-bit float samples, interleaved.
@@ -77,9 +95,10 @@ impl Output {
                 self.file = None;
             }
         }
+        self.look_again();
         let mut pace = 1.0;
         if let Some((_, q)) = &self.device {
-            let mut q = q.lock().unwrap();
+            let mut q = q.0.lock().unwrap();
             let loud = (100 - crate::options().quieter.min(100)) as f32 / 100.0;
             q.frames.extend(self.mix.iter().map(|f| f.map(|v| v * loud)));
             let level = q.frames.len();
@@ -180,8 +199,9 @@ fn start<T: SizedSample + FromSample<f32>>(
     let step = RATE as f64 / c.sample_rate as f64;
     // Position between the two frames that are being played.
     let (mut last, mut next, mut at) = ([0.0f32; 2], [0.0f32; 2], 0.0f64);
+    let state = q.clone();
     let fill = move |out: &mut [T], _: &cpal::OutputCallbackInfo| {
-        let mut q = q.lock().unwrap();
+        let mut q = q.0.lock().unwrap();
         q.going |= q.frames.len() >= WANTED;
         for frame in out.chunks_exact_mut(channels) {
             at += step;
@@ -202,7 +222,15 @@ fn start<T: SizedSample + FromSample<f32>>(
             }
         }
     };
-    let failed = |e: cpal::Error| once!("sound output: {e}");
+    let failed = move |e: cpal::Error| match e.kind() {
+        // It goes on by itself.
+        ErrorKind::DeviceChanged | ErrorKind::RealtimeDenied | ErrorKind::Xrun => {}
+        _ => {
+            if !state.1.swap(true, Relaxed) {
+                eprintln!("note: sound output: {e}");
+            }
+        }
+    };
     Ok(d.build_output_stream(c, fill, failed, None)?)
 }
 

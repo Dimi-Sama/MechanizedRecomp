@@ -7,6 +7,13 @@ use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::sync::Mutex;
 
+/// The size of the window as its system told the program, for systems where Vulkan cannot say it, like Wayland.
+static TOLD: Mutex<[u32; 2]> = Mutex::new([1280, 720]);
+/// Call it with the window's first size and whenever that changes.
+pub fn window_size(size: [u32; 2]) {
+    *TOLD.lock().unwrap() = size;
+}
+
 pub struct Window {
     pub display: RawDisplayHandle,
     pub window: RawWindowHandle,
@@ -357,6 +364,8 @@ pub struct Swapchain {
     /// Signalled when drawing into the image is done; one for each, because presenting holds on to it.
     pub done: Vec<vk::Semaphore>,
     pub extent: vk::Extent2D,
+    /// The size that was told when this was made, where that is the only way to know it.
+    told: Option<[u32; 2]>,
 }
 impl Swapchain {
     /// `None` while the window has no size.
@@ -370,8 +379,12 @@ impl Swapchain {
             let device = khr::swapchain::Device::new(&gpu.instance, &gpu.device);
             let previous = old.as_ref().map_or(vk::SwapchainKHR::null(), |o| o.chain);
             let mut extent = caps.current_extent;
-            if extent.width == u32::MAX {
-                extent = vk::Extent2D { width: 1280, height: 720 };
+            let told = (extent.width == u32::MAX).then(|| *TOLD.lock().unwrap());
+            if let Some([w, h]) = told {
+                let (least, most) = (caps.min_image_extent, caps.max_image_extent);
+                let fit = |n: u32, least: u32, most: u32| if n == 0 { 0 } else { n.max(least).min(most) };
+                extent.width = fit(w, least.width, most.width);
+                extent.height = fit(h, least.height, most.height);
             }
             let format = formats
                 .iter()
@@ -412,8 +425,13 @@ impl Swapchain {
             let images = device.get_swapchain_images(chain)?;
             let make = |_| gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
             let done = (0..images.len()).map(make).collect::<Result<_, _>>()?;
-            Ok(Some(Swapchain { loader: device, chain, images, done, extent }))
+            Ok(Some(Swapchain { loader: device, chain, images, done, extent, told }))
         }
+    }
+
+    /// False if the window has another size now, and only its system knows.
+    pub fn fits(&self) -> bool {
+        self.told.is_none_or(|t| t == *TOLD.lock().unwrap())
     }
 
     /// The next image, or `None` if the window changed.

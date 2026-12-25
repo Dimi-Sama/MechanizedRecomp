@@ -26,7 +26,8 @@ Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
     cargo test --release        # needs no game data
 
 `MechanizedRecomp` is the program for players: a launcher that asks for the disc image and one folder with the decrypted files,
-checks them, and has the settings. `--play` starts the game without it, `--prepare` only checks the files. Everything it writes
+checks them, and has the settings. The folder needs `EBOOT.elf`, `libsre.prx`, `libspurs_jq.prx`, `flashMP3.pic` (without it there is no
+sound), `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat`. `--play` starts the game without it, `--prepare` only checks the files. Everything it writes
 goes to the user's data folder, to `data` beside the program if there is a `portable.txt`, or to `--data=<folder>`. On Windows,
 `play.cmd` opens it with the files from `Iso/` and `work/`. Select and Start, held together, leave the game.
 
