@@ -210,14 +210,14 @@ fn follow(path: &str) {
                     }
                 }
                 // Rounds, seconds: takes turns with and without the parts of SPU programs that are done natively, or with
-                // `record` after that, the recording thread, and says how long a picture takes. Other programs on the
-                // computer disturb both alike.
+                // `record` after that, the recording thread, and says how long a picture takes: the middle one of all
+                // rounds, and between which times half of them are. Other programs disturb some rounds.
                 ["turns", ..] => {
                     use std::sync::atomic::Ordering;
                     let record = words.get(3) == Some(&"record");
                     let what = if record { &mech_video::record::APART } else { &crate::spu::NATIVE };
                     let flips = || crate::hle::gcm::FLIPS.load(Ordering::Relaxed);
-                    let mut all = [(0.0, 0); 2];
+                    let mut all = [const { Vec::new() }; 2];
                     for n in 0..number(1, 8.0) as usize * 2 {
                         // Neither is always the first of a pair.
                         let native = n % 4 == 1 || n % 4 == 2;
@@ -225,12 +225,16 @@ fn follow(path: &str) {
                         std::thread::sleep(Duration::from_millis(200));
                         let (start, before) = (std::time::Instant::now(), flips());
                         std::thread::sleep(Duration::from_secs_f64(number(2, 1.0).clamp(0.1, 60.0)));
-                        all[native as usize].0 += start.elapsed().as_secs_f64() * 1e3;
-                        all[native as usize].1 += flips() - before;
+                        let time = start.elapsed().as_secs_f64() * 1e3;
+                        all[native as usize].push(time / (flips() - before).max(1) as f64);
                     }
                     what.store(true, Ordering::Relaxed);
-                    let [without, with] = all.map(|(ms, n)| ms / n.max(1) as f64);
-                    eprintln!("turns: {without:.2} ms a picture without, {with:.2} ms with");
+                    let [without, with] = all.map(|mut ms: Vec<f64>| {
+                        ms.sort_by(f64::total_cmp);
+                        let part = |n: usize| ms.get(ms.len() * n / 4).copied().unwrap_or_default();
+                        format!("{:.2} ms ({:.2} to {:.2})", part(2), part(1), part(3))
+                    });
+                    eprintln!("turns: a picture takes {without} without, {with} with");
                 }
                 ["native", on] => crate::spu::NATIVE.store(on != "0", std::sync::atomic::Ordering::Relaxed),
                 ["record", on] => {

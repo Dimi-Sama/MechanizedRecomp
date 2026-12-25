@@ -517,3 +517,44 @@ count of another object. Now it gets a guess from a box at nearly the same place
 Separate runs differ by a tenth, depending on what else the computer does. For comparisons the control file has `turns <rounds> <seconds> [record]`, which
 switches the native parts (or the recording thread) off and on during one run; `native 0|1` and `record 0|1` do it by hand. The start is
 still limited by the one SPU that runs the graphics program.
+
+### Later that day: only one SPU counts, and code that writes less
+
+**What holds the start back** was found out by slowing threads on purpose. One millisecond more per picture for the SPU with the graphics program
+makes the picture one millisecond longer (10.64 to 11.64 ms). The same for the thread that draws changes nothing (10.22 and 10.20). So at that view all work
+on drawing is in vain for now.
+
+**Vertex inputs** (`spu/unit/inputs.rs`, a fifth place). For each draw the graphics program goes through the 16 inputs of the vertex programs and writes commands for what changed.
+That is a loop with eight ways through it, and the translated code left its region about three times per draw. With `MECH_SPU_PLACES=check`,
+more than 300,000 draws had no difference in the whole local store.
+
+**Translated SPU code kept values too long.** What a program writes to its registers went back to memory only where paths meet or the region ends. With 128 registers on a
+host with 16, nearly all of it went to the stack in between, came back from there, and was then written to its place; and each way out of a region had code to
+write up to 60 registers. About 70 % of the instructions in the busiest regions only moved values. Now a value is written as soon as it is certain that
+all ways on need it, and what nothing near reads is loaded again later. Loops stay as they were: there it was slower.
+
+States from the running mission (3,789 of them, from all programs) replayed outside of the game all give what the interpreter gives. The code of the busiest regions is
+about a third smaller.
+
+Start of the first mission on the small cores, median time per picture, versions taking turns, two runs each:
+
+| | first | second |
+|---|---|---|
+| last commit | 10.53 ms | 9.76 ms |
+| with the vertex inputs, before the change to the translator | 8.50 ms | 8.55 ms |
+| with both | 6.91 ms | 7.88 ms |
+
+The middle row is from a separate series, where the same code with both had 6.91 and 7.88 ms too. The aim of 7.7 ms is reached in some runs and just missed in others, and
+only a run on the Deck can tell what it is worth there.
+
+Of 90 pictures none misses an object. The check reported one, which was drifting dust that lowered the contrast.
+
+**Tried and dropped:**
+- fetching the next region's entry, the data of the next object or the next lines of the output into the cache ahead of time. The first made no difference (8.94 and 8.94 ms), the others were
+  slower (7.0 and 7.8 ms without, 8.3 and 8.3 with);
+- one large region for the function that prepares a draw, instead of leaving it for each function it calls: 10.34 and 10.30 ms.
+
+The reports of `MECH_SPU_PLACES=check` about results written ahead (568 and 812 in two runs) all come from the first two seconds of the mission, while code is being
+made. None of the 1.2 to 1.7 million after that differs.
+
+`turns` now prints the median and the quartiles of the time per picture.

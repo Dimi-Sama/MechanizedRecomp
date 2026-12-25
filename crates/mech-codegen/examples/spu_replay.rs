@@ -58,6 +58,7 @@ fn main() -> anyhow::Result<()> {
         rest + p.1 > 0.0
     });
     let mut sums: BTreeMap<u32, Sum> = BTreeMap::new();
+    let mut sizes: BTreeMap<u32, usize> = BTreeMap::new();
     for f in &files {
         let n = number(f).unwrap_or(0);
         if parts.iter().any(|p| p.0 == n) {
@@ -68,6 +69,7 @@ fn main() -> anyhow::Result<()> {
                 let text: String = path.iter().map(|(pc, n)| format!("{pc:05x} {n}\n")).collect();
                 std::fs::write(std::path::Path::new(&to).join(format!("{:05x}-{n:04}.path", m.pc)), text)?;
             }
+            sizes.insert(n, m.code.len());
             let s = sums.entry(n).or_default();
             (s.pc, s.size, s.ticks, s.states) = (m.pc, m.instructions, s.ticks + m.ticks, s.states + 1);
         }
@@ -86,6 +88,8 @@ fn main() -> anyhow::Result<()> {
             ticks * 100.0 / all
         );
     }
+    let bytes: usize = sizes.values().sum();
+    println!("{bytes} host bytes in the measured regions");
     let entries: f64 = counts.values().sum();
     println!(
         "{} states, {} regions, {entries} entries, {:.0} million ticks, {wrong} wrong",

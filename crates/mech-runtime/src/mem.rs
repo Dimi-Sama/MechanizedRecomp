@@ -5,7 +5,7 @@
 
 use anyhow::Result;
 use mech_memory::GuestMemory;
-use std::sync::atomic::{AtomicPtr, AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicPtr, AtomicU16, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 
 static BASE: AtomicPtr<u8> = AtomicPtr::new(std::ptr::null_mut());
@@ -233,20 +233,23 @@ pub fn read_line(addr: u32, to: &mut Line) {
 /// SPUs that sleep until their reserved line changes. Conditional stores of either processor wake them.
 #[repr(align(128))]
 pub struct LineWait {
-    pub sleepers: AtomicU32,
     pub gate: Mutex<()>,
     pub signal: std::sync::Condvar,
 }
 static LINE_WAITS: [LineWait; LINES] =
-    [const { LineWait { sleepers: AtomicU32::new(0), gate: Mutex::new(()), signal: std::sync::Condvar::new() } };
-        LINES];
+    [const { LineWait { gate: Mutex::new(()), signal: std::sync::Condvar::new() } }; LINES];
 pub fn line_wait(addr: u32) -> &'static LineWait {
     &LINE_WAITS[(addr >> 7) as usize % LINES]
 }
+/// How many sleep at each of them. Every copy of a line looks here, so they are close together.
+static SLEEPERS: [AtomicU16; LINES] = [const { AtomicU16::new(0) }; LINES];
+pub fn sleepers(addr: u32) -> &'static AtomicU16 {
+    &SLEEPERS[(addr >> 7) as usize % LINES]
+}
 /// Tells sleeping SPUs that a line was written.
 pub fn line_changed(addr: u32) {
-    let w = line_wait(addr);
-    if w.sleepers.load(Ordering::SeqCst) != 0 {
+    if sleepers(addr).load(Ordering::SeqCst) != 0 {
+        let w = line_wait(addr);
         let _g = w.gate.lock().unwrap();
         w.signal.notify_all();
     }

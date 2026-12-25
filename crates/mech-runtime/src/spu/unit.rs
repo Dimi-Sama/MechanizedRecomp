@@ -2,6 +2,7 @@
 
 mod commands;
 mod geometry;
+mod inputs;
 
 use super::{EVENT_EXCEPTION, EVENT_USER, GROUP_WINDOW, Group, Spu, WINDOW_STEP};
 use crate::lv2::{EBUSY, ENOTCONN};
@@ -237,13 +238,13 @@ impl Unit<'_> {
             match self.line {
                 // Conditional stores wake us at once; plain stores are found when the time is over.
                 Some(at) if self.event_mask & LINE_LOST != 0 => {
-                    let w = mem::line_wait(at);
-                    w.sleepers.fetch_add(1, Ordering::SeqCst);
+                    let (w, sleepers) = (mem::line_wait(at), mem::sleepers(at));
+                    sleepers.fetch_add(1, Ordering::SeqCst);
                     let g = w.gate.lock().unwrap();
                     if !self.line_is_lost() {
                         drop(w.signal.wait_timeout(g, limit).unwrap());
                     }
-                    w.sleepers.fetch_sub(1, Ordering::SeqCst);
+                    sleepers.fetch_sub(1, Ordering::SeqCst);
                 }
                 _ => {
                     let g = self.me.gate.lock().unwrap();
@@ -553,14 +554,16 @@ static AWAKE: LazyLock<Duration> = LazyLock::new(|| {
 
 impl Environment for Unit<'_> {
     const ANSWERS: bool = true;
-    const PLACES: &'static [Place] = &[commands::PLACE, geometry::START, geometry::KNOWN, geometry::HANDED_OUT];
+    const PLACES: &'static [Place] =
+        &[commands::PLACE, geometry::START, geometry::KNOWN, geometry::HANDED_OUT, inputs::PLACE];
     fn take_over(&mut self, place: usize, s: &mut Registers, ls: &mut LocalStore) -> bool {
         super::NATIVE.load(Ordering::Relaxed)
             && match place {
                 0 => self.take_commands(s, ls),
                 1 => geometry::start(s, ls, &mut self.asked),
                 2 => geometry::known(s, ls, &mut self.asked),
-                _ => geometry::ahead(s, ls),
+                3 => geometry::ahead(s, ls),
+                _ => inputs::take(s, ls),
             }
     }
     fn read_channel(&mut self, s: &mut Registers, _: &mut LocalStore, channel: u32) -> Option<u32> {

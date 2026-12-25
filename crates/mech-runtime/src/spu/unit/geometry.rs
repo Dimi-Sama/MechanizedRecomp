@@ -172,35 +172,63 @@ impl Job {
 /// Whether all vertices are on the wrong side of one edge of the picture, from the job's inputs: the start of the
 /// vertices' description, the bones, the start of the vertices, and the start of the view.
 fn outside(kind: [u32; 2], bones: &[u8], vertices: &[u8], view: &[u8]) -> bool {
-    let four = |b: &[u8], at: usize| -> [f32; 4] {
-        [0, 4, 8, 12].map(|n| f32::from_be_bytes(b[at + n..at + n + 4].try_into().unwrap()))
-    };
+    /// One number for each edge, and some that nobody asks for.
+    type Edges = [f32; 8];
+    const EDGES: usize = 5;
+    #[inline(always)]
+    fn each(f: impl Fn(usize) -> f32) -> Edges {
+        let mut all = [0.0; 8];
+        for (n, v) in all.iter_mut().enumerate() {
+            *v = f(n);
+        }
+        all
+    }
+    #[inline(always)]
+    fn numbers<const N: usize>(b: &[u8]) -> [f32; N] {
+        let mut all = [0.0; N];
+        for (v, raw) in all.iter_mut().zip(b.as_chunks().0) {
+            *v = f32::from_bits(u32::from_be_bytes(*raw));
+        }
+        all
+    }
     // Positions are three numbers of 16 bits, with a factor and an offset for each: that gives the box they are in.
     let packed = kind[0] & 0xffff == 0xfeff && kind[1] == 0xffff_3500;
     if !packed || bones.is_empty() || !bones.len().is_multiple_of(0x30) {
         return false;
     }
-    let (factor, offset) = (four(vertices, 0), four(vertices, 16));
-    let half = [0, 1, 2].map(|k| factor[k] * 32767.5);
-    let middle = [0, 1, 2].map(|k| offset[k] + half[k]);
-    let [x, y, w] = [16, 32, 64].map(|n| four(view, n));
-    let add = |a: [f32; 4], f: f32| [0, 1, 2, 3].map(|k| w[k] + a[k] * f);
-    let edges = [add(x, 1.0), add(x, -1.0), add(y, 1.0), add(y, -1.0), w];
+    let place: [f32; 8] = numbers(&vertices[..32]);
+    // The view's rows for x and y, and the one they are compared with.
+    let (xy, w): ([f32; 8], [f32; 4]) = (numbers(&view[16..48]), numbers(&view[64..80]));
+    // Right, left, top, bottom, and in front of the eye.
+    let mut e = [[0.0; 8]; 4];
+    for (k, e) in e.iter_mut().enumerate() {
+        let (x, y, w) = (xy[k], xy[4 + k], w[k]);
+        *e = [w + x, w - x, w + y, w - y, w, w, w, w];
+    }
     // Every vertex is between where its bones take it.
-    edges.iter().any(|e| {
-        bones.chunks_exact(0x30).all(|bone| {
-            let rows = [0, 16, 32].map(|r| four(bone, r));
-            let along = |k: usize| e[0] * rows[0][k] + e[1] * rows[1][k] + e[2] * rows[2][k];
-            let (mut far, mut size) = (along(3) + e[3], e[3].abs());
-            for k in 0..3 {
-                let n = along(k);
-                far += n * middle[k] + (n * half[k]).abs();
-                size += (e[k] * rows[k][3]).abs() + (n * middle[k]).abs() + (n * half[k]).abs();
-            }
-            // A little less than nothing, for what is lost in rounding. Not true if one is no number.
-            far < size * -1e-5
-        })
-    })
+    let mut out = (1u32 << EDGES) - 1;
+    for bone in bones.as_chunks::<0x30>().0 {
+        let r: [f32; 12] = numbers(bone);
+        let along = |k: usize| each(|n| e[0][n] * r[k] + e[1][n] * r[4 + k] + e[2][n] * r[8 + k]);
+        let last = along(3);
+        let mut far = each(|n| last[n] + e[3][n]);
+        let mut size = each(|n| e[3][n].abs());
+        for k in 0..3 {
+            let half = place[k] * 32767.5;
+            let middle = place[4 + k] + half;
+            let turned = along(k);
+            far = each(|n| far[n] + (turned[n] * middle + (turned[n] * half).abs()));
+            size = each(|n| {
+                size[n] + ((e[k][n] * r[4 * k + 3]).abs() + (turned[n] * middle).abs() + (turned[n] * half).abs())
+            });
+        }
+        // A little less than nothing, for what is lost in rounding. Not true if one is no number.
+        out &= (0..EDGES).fold(0, |all, n| all | ((far[n] < size[n] * -1e-5) as u32) << n);
+        if out == 0 {
+            return false;
+        }
+    }
+    true
 }
 
 /// The list of this name, if it is still made from the same.
@@ -449,5 +477,57 @@ fn compare(name: &Name, packed: &[u8], outside: bool, indices: &[u16]) {
         eprintln!(
             "geometry: {n} jobs compared, {known} with a list, {wrong} differ; {outside} outside, {empty} without triangles"
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// One edge and one bone after the other.
+    fn plain(bones: &[u8], vertices: &[u8], view: &[u8]) -> bool {
+        let four = |b: &[u8], at: usize| -> [f32; 4] {
+            [0, 4, 8, 12].map(|n| f32::from_be_bytes(b[at + n..at + n + 4].try_into().unwrap()))
+        };
+        let (factor, offset) = (four(vertices, 0), four(vertices, 16));
+        let [x, y, w] = [16, 32, 64].map(|n| four(view, n));
+        let add = |a: [f32; 4], f: f32| [0, 1, 2, 3].map(|k| w[k] + a[k] * f);
+        [add(x, 1.0), add(x, -1.0), add(y, 1.0), add(y, -1.0), w].iter().any(|e| {
+            bones.chunks_exact(0x30).all(|bone| {
+                let rows = [0, 16, 32].map(|r| four(bone, r));
+                let along = |k: usize| e[0] * rows[0][k] + e[1] * rows[1][k] + e[2] * rows[2][k];
+                let (mut far, mut size) = (along(3) + e[3], e[3].abs());
+                for k in 0..3 {
+                    let half = factor[k] * 32767.5;
+                    let (n, middle) = (along(k), offset[k] + half);
+                    far += n * middle + (n * half).abs();
+                    size += (e[k] * rows[k][3]).abs() + (n * middle).abs() + (n * half).abs();
+                }
+                far < size * -1e-5
+            })
+        })
+    }
+
+    #[test]
+    fn all_edges_at_once_give_the_same() {
+        let mut seed = 1u32;
+        let mut next = |size: f32| {
+            seed = seed.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+            ((seed >> 8) as f32 / (1 << 23) as f32 - 1.0) * size
+        };
+        let mut raw = |n: usize, size: f32| -> Vec<u8> { (0..n).flat_map(|_| next(size).to_be_bytes()).collect() };
+        let mut found = [0; 2];
+        for n in 0..20_000 {
+            let mut vertices = raw(4, 1e-4);
+            vertices.extend(raw(4, 3.0));
+            let (mut bones, view) = (raw(12 * (n % 4 + 1), 2.0), raw(20, 1.0));
+            if n % 100 == 0 {
+                bones[4..8].copy_from_slice(&f32::NAN.to_be_bytes());
+            }
+            let is = outside([0xfeff, 0xffff_3500], &bones, &vertices, &view);
+            assert_eq!(is, plain(&bones, &vertices, &view), "{n}");
+            found[is as usize] += 1;
+        }
+        assert!(found[0] > 1000 && found[1] > 1000, "{found:?}");
     }
 }

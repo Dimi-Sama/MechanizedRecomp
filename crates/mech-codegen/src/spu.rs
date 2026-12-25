@@ -196,9 +196,9 @@ impl std::ops::Deref for Kept {
 const EIGHTS: usize = 8;
 const FIRST: usize = EIGHTS / 2;
 /// A region that was entered lately, with all that is needed to see that nothing changed and to run it. For most regions
-/// that is in the first of the two cache lines.
+/// that is in the first of the four cache lines.
 #[derive(Clone, Copy)]
-#[repr(C, align(128))]
+#[repr(C, align(256))]
 struct Recent {
     /// No address if this cannot be used.
     pc: u32,
@@ -210,18 +210,25 @@ struct Recent {
     eights: [u8; FIRST],
     /// Whether the other line has more of them.
     more: bool,
-    assumes: bool,
+    /// How many registers have to hold a value.
+    assumes: u8,
     /// See [`Region`].
     place: Option<u8>,
     other_eights: [u8; FIRST],
     other_bits: [u64; FIRST],
+    /// The registers and values, if there is room for them.
+    registers: [u8; ASSUMED],
+    values: [u128; ASSUMED],
 }
+/// Room for registers with a value in [`Recent`].
+const ASSUMED: usize = 7;
 impl Recent {
     fn new(pc: u32, region: Kept, seen: u32) -> Recent {
         let n = region.marks.len();
         let mark = |k: usize| region.marks.get(k.min(n.max(1) - 1)).copied().unwrap_or_default();
         let bits = |from: usize| std::array::from_fn(|k| mark(from + k).1);
         let eights = |from: usize| std::array::from_fn(|k| mark(from + k).0 as u8);
+        let assumed = |k: usize| region.assumed.get(k).copied().unwrap_or_default();
         Recent {
             pc: if (1..=EIGHTS).contains(&n) { pc } else { u32::MAX },
             seen,
@@ -230,10 +237,20 @@ impl Recent {
             bits: bits(0),
             eights: eights(0),
             more: n > FIRST,
-            assumes: !region.assumed.is_empty(),
+            assumes: region.assumed.len().min(ASSUMED + 1) as u8,
             place: region.place,
             other_eights: eights(FIRST),
             other_bits: bits(FIRST),
+            registers: std::array::from_fn(|k| assumed(k).0 as u8),
+            values: std::array::from_fn(|k| assumed(k).1),
+        }
+    }
+    #[inline]
+    fn assumes(&self, s: &Registers) -> bool {
+        match self.assumes as usize {
+            0 => true,
+            n @ 1..=ASSUMED => (0..n).all(|k| s.r[self.registers[k] as usize % 128] == self.values[k]),
+            _ => self.region.assumes(s),
         }
     }
     /// Whether this is the region at an address, memory still holds it, and registers are as it assumes.
@@ -248,7 +265,7 @@ impl Recent {
         self.pc == pc
             && same(&self.eights, &self.bits)
             && (!self.more || same(&self.other_eights, &self.other_bits))
-            && (!self.assumes || self.region.assumes(s))
+            && self.assumes(s)
     }
 }
 
@@ -1484,6 +1501,7 @@ impl Compiler {
             fixed: vec![State::default(); loops.len()],
             ways_in: vec![None; loops.len()],
             around: None,
+            clock: 0,
             loops,
             now: State::default(),
             at: u32::MAX,
@@ -1540,9 +1558,13 @@ type Origin = (Option<Value>, i32);
 
 /// What is known between two instructions.
 ///
-/// Registers stay at their place in memory. A block loads what it reads, once, and what it writes goes back when paths
-/// meet or the region ends. A block with only one way to it goes on with everything the block before it knew. An SPU has
-/// eight times as many registers as the host, so host registers cannot hold them for long in any case.
+/// Registers stay at their place in memory. A block loads what it reads and writes back what others need. A block with
+/// only one way to it goes on with what the block before it knew.
+///
+/// An SPU has eight times as many registers as the host. A value that is held for long goes to the stack and comes back
+/// from there, and if it is not in memory yet, every way out of the region needs code to bring it there. So a value goes
+/// to memory as soon as it is certain that somebody needs it, and is not held if nothing near reads it. Only loops keep
+/// all of it until paths meet, as most of what they write is written again in the next round.
 #[derive(Clone)]
 struct State {
     /// Registers that a host value holds.
@@ -1567,6 +1589,8 @@ struct State {
     sums: BTreeMap<(Value, Value), Value>,
     /// Constants that were loaded on the way into a loop.
     constants: BTreeMap<u128, Value>,
+    /// When each register was last used, by [`Translate::clock`].
+    used: [u32; 128],
 }
 impl Default for State {
     fn default() -> State {
@@ -1582,6 +1606,7 @@ impl Default for State {
             sums: BTreeMap::new(),
             singles: BTreeMap::new(),
             constants: BTreeMap::new(),
+            used: [0; 128],
         }
     }
 }
@@ -1632,6 +1657,8 @@ struct Translate<'a> {
     /// The outermost loop around the current block.
     around: Option<usize>,
     now: State,
+    /// Instructions translated so far.
+    clock: u32,
     /// The current instruction, or no address on the way into the region.
     at: u32,
     /// Blocks that are reached and not translated yet, with what is known there.
@@ -1659,6 +1686,10 @@ struct Translate<'a> {
     uses: BTreeMap<u32, u128>,
 }
 
+/// So many registers stay in the host's where ways part.
+const KEPT: usize = 6;
+/// Host registers only hold what one of so many next instructions reads.
+const NEAR: usize = 16;
 const LITTLE: MemFlags = MemFlags::new().with_endianness(Endianness::Little);
 
 impl Translate<'_> {
@@ -1680,6 +1711,7 @@ impl Translate<'_> {
     }
     /// Register as words, where a zero may be negative.
     fn raw(&mut self, n: usize) -> Value {
+        self.now.used[n] = self.clock;
         if let Some(v) = self.now.held[n] {
             return v;
         }
@@ -1759,6 +1791,7 @@ impl Translate<'_> {
     fn set(&mut self, n: usize, v: Value) {
         let v = self.cast(I32X4, v);
         self.now.held[n] = Some(v);
+        self.now.used[n] = self.clock;
         self.now.first[n] = None;
         self.now.loose &= !(1 << n);
         self.now.finite &= !(1 << n);
@@ -1982,6 +2015,10 @@ impl Translate<'_> {
         self.b.ins().return_(&[to]);
     }
     fn leave_to(&mut self, pc: u32, how: u32) {
+        if how != 0 {
+            let block = self.b.current_block().unwrap();
+            self.b.set_cold_block(block);
+        }
         let v = self.constant(pc & LS_MASK | how);
         // The program goes on there, and writes the others before anything reads them. To compare, all have to be right.
         let needed = if self.pure { !0 } else { self.shape.live_at(pc & LS_MASK, &self.live) };
@@ -2056,6 +2093,36 @@ impl Translate<'_> {
             }
         }
     }
+    /// Forgets the host values of registers that memory has too, but for some. What was made of a value stays with it.
+    fn forget(&mut self, but: u128) {
+        let State { held, singles, dirty, .. } = &mut self.now;
+        for n in (0..128).filter(|n| (but | *dirty) >> n & 1 == 0) {
+            held[n] = held[n].filter(|v| singles.contains_key(v));
+        }
+    }
+    /// The registers that every way on from an instruction needs, if it is the last of a block.
+    fn needed_after(&self, pc: u32, w: u32) -> u128 {
+        let needed = |pc: u32| self.shape.live_at(pc & LS_MASK, &self.live);
+        match flow(pc, w, self.pure) {
+            _ if self.pure => !0,
+            Flow::Next => needed(pc + 4),
+            Flow::To(t) | Flow::Call(t) => needed(t),
+            Flow::Either(t) => needed(t) & needed(pc + 4),
+            Flow::Back | Flow::Out => !0,
+        }
+    }
+    /// Before two ways part: what both of them need goes to memory, and only what was used last stays in host registers.
+    fn part(&mut self, pc: u32, w: u32) {
+        if self.around.is_some() {
+            return;
+        }
+        self.settle();
+        self.save(self.needed_after(pc, w));
+        let held = |n: &usize| self.now.dirty >> n & 1 == 0 && self.now.held[*n].is_some();
+        let mut held: Vec<usize> = (0..128).filter(held).collect();
+        held.sort_by_key(|n| std::cmp::Reverse(self.now.used[*n]));
+        self.forget(held.iter().take(KEPT).fold(0, |m, n| m | 1 << n));
+    }
     /// Splits off a path that is taken if `c` is set, and goes on where it is not. Both start with the same state.
     fn branch(&mut self, c: Value, taken: impl FnOnce(&mut Self)) {
         self.settle();
@@ -2112,13 +2179,29 @@ impl Translate<'_> {
             let differs = self.b.ins().vany_true(differs);
             self.branch(differs, |s| s.leave_to(start, SURPRISE));
         }
-        for w in words {
+        // Where guesses may turn out wrong, or in loops, nothing goes to memory before the end.
+        let early = !self.guesses && !self.pure && self.around.is_none();
+        let needed = words.last().map_or(0, |w| self.needed_after(start + words.len() as u32 * 4 - 4, *w));
+        // Registers that are written after each instruction, and those that one of the next few reads.
+        let mut again = vec![0u128; words.len()];
+        for n in (1..words.len()).rev() {
+            again[n - 1] = again[n] | writes(words[n]).map_or(0, |r| 1 << r);
+        }
+        let near = |n: usize| words[n..].iter().take(NEAR).flat_map(|w| reads(*w)).fold(0, |m, r| m | 1u128 << r);
+        for (n, w) in words.iter().enumerate() {
+            if early {
+                self.forget(near(n));
+            }
             self.b.set_srcloc(ir::SourceLoc::new(pc));
             self.at = pc;
+            self.clock += 1;
             if self.instruction(pc, *w) {
                 return;
             }
             self.known.step(pc, *w, &mut self.state, self.ls);
+            if early {
+                self.save(writes(*w).map_or(0, |r| 1 << r) & needed & !again[n]);
+            }
             pc += 4;
         }
         self.go(pc - 4, pc & LS_MASK);
@@ -2859,7 +2942,9 @@ impl Translate<'_> {
                 }
                 let cc = if matches!(op, Brz | Brhz | Biz | Bihz) { IntCC::Equal } else { IntCC::NotEqual };
                 let c = self.b.ins().icmp_imm_u(cc, c, 0);
-                if matches!(op, Brz | Brnz | Brhz | Brhnz) {
+                let direct = matches!(op, Brz | Brnz | Brhz | Brhnz);
+                self.part(pc, w);
+                if direct {
                     self.branch(c, |s| s.go(pc, near));
                     self.go(pc, next);
                     return true;

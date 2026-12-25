@@ -269,13 +269,13 @@ pub(super) static CHECK: LazyLock<bool> =
     LazyLock::new(|| std::env::var("MECH_SPU_PLACES").is_ok_and(|v| v == "check"));
 
 /// The state before, to go on from in the interpreter.
-struct Before {
+pub(super) struct Before {
     s: Registers,
     /// Room for a local store, which starts at a multiple of 128.
     memory: Vec<u128>,
 }
 impl Before {
-    fn new(s: &Registers, ls: &LocalStore) -> Before {
+    pub(super) fn new(s: &Registers, ls: &LocalStore) -> Before {
         let mut b = Before { s: s.clone(), memory: vec![0; interp::LS_ROOM as usize / 16 + 8] };
         b.store().all().copy_from_slice(ls.all());
         b
@@ -285,6 +285,17 @@ impl Before {
         // SAFETY: there is room for a local store after moving to the next multiple of 128, and only the interpreter uses
         // it, while this exists.
         unsafe { LocalStore::new(at.add(at.align_offset(128))) }
+    }
+    /// The local store when the program gets to an address, if it needs nobody else for that.
+    pub(super) fn run_to(&mut self, pc: u32) -> Option<LocalStore> {
+        let (mut ls, mut env) = (self.store(), Again { slots: [0; 7] });
+        for _ in 0..100_000 {
+            interp::step(&mut self.s, &mut ls, &mut env)?;
+            if self.s.pc == pc {
+                return Some(ls);
+            }
+        }
+        None
     }
     fn compare(&mut self, s: &Registers, ls: &LocalStore, slots: &[u32]) {
         static TIMES: AtomicU32 = AtomicU32::new(0);
