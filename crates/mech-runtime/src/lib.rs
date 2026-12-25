@@ -3,6 +3,7 @@
 //! What is missing stops the program and is named. Nothing pretends to have worked.
 
 mod aspect;
+mod awake;
 mod canvas;
 mod fault;
 mod hle;
@@ -18,6 +19,7 @@ mod profile;
 mod rate;
 mod room;
 mod rsx;
+mod rumble;
 mod screen;
 pub use screen::parse_size;
 mod search;

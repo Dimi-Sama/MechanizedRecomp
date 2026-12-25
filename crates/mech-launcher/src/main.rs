@@ -4,10 +4,13 @@
 
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
+mod browse;
 mod files;
 mod look;
 mod output;
+mod pad;
 mod settings;
+mod steam;
 mod window;
 
 use anyhow::{Context, Result};
@@ -83,6 +86,11 @@ fn big_picture() -> bool {
     std::env::var("RECOMPLAUNCHER_MODE").is_ok_and(|m| m == "bigpicture")
 }
 
+/// Played on a couch or a handheld: windows fill the screen, and nobody may have a mouse.
+fn couch() -> bool {
+    big_picture() || steam::gaming_mode()
+}
+
 fn prepare(s: &Settings) -> ExitCode {
     let wrong = |input: &str, why: String| {
         println!("wrong-input {input} {why}");
@@ -114,7 +122,7 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
     let options = mech_runtime::Options {
         // 30 is the console's own way, which is not a limit but a wait for its display.
         rate: (s.rate > 30).then_some(s.rate),
-        fullscreen: s.fullscreen || big_picture(),
+        fullscreen: s.fullscreen || couch(),
         quieter: 100 - s.volume,
         gpu: s.gpu,
         picture: Some(s.size),

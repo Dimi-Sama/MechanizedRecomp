@@ -2,7 +2,7 @@
 
 use super::Library;
 use super::sysutil::error;
-use crate::mem;
+use crate::{mem, rumble};
 use std::sync::Mutex;
 
 /// Buttons as in `CellPadData`: the select group in the high byte, the action group in the low one.
@@ -24,7 +24,14 @@ pub const LIBRARY: Library = &[
         *PRESSURE.lock().unwrap() = c.arg(1) & 2 != 0;
         0
     }),
-    ("cellPadSetActDirect", |_| 0),
+    ("cellPadSetActDirect", |c| {
+        if c.arg(0) != 0 {
+            return error(NO_DEVICE);
+        }
+        let m = mem::bytes(c.arg(1), 2);
+        rumble::set([m[0], m[1]]);
+        0
+    }),
     ("cellPadGetInfo2", |c| {
         // Lists of seven ports: status, setting, capability, type. One controller, on the first port.
         let i = c.arg(0);

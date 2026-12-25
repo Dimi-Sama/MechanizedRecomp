@@ -1,9 +1,10 @@
 //! The launcher's window: one list that a mouse, a keyboard or a controller moves through.
 
+use crate::browse::{Browser, Entry, Want};
 use crate::files::{Decrypted, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
-use crate::output;
 use crate::settings::{FILTERS, RATES, SHADOWS, SIZES, Settings};
+use crate::{output, pad, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -25,9 +26,10 @@ enum Item {
     Volume,
     Gpu,
     Folder,
+    Steam,
     Leave,
 }
-const ITEMS: [Item; 12] = [
+const ITEMS: [Item; 13] = [
     Item::Play,
     Item::Disc,
     Item::Files,
@@ -39,12 +41,15 @@ const ITEMS: [Item; 12] = [
     Item::Volume,
     Item::Gpu,
     Item::Folder,
+    Item::Steam,
     Item::Leave,
 ];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
-enum Action {
+pub enum Action {
     Move(isize),
+    /// Many rows at once.
+    Page(isize),
     Change(isize),
     Use,
     Leave,
@@ -88,9 +93,26 @@ impl<T: Send + 'static> Check<T> {
     }
 }
 
+/// Whether the program is in the user's Steam library.
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum InSteam {
+    No,
+    /// Steam was asked, and when.
+    Asked(f64),
+    /// It has not answered for a while.
+    Silent,
+    /// It is in Steam's list, which Steam reads when it starts.
+    Restart,
+    Yes,
+}
+
 struct App {
     settings: Settings,
     data: PathBuf,
+    items: Vec<Item>,
+    /// Open while the user looks for a file.
+    browser: Option<Browser>,
+    steam: InSteam,
     at: usize,
     disc: Check<Art>,
     back: Option<TextureHandle>,
@@ -111,44 +133,39 @@ fn check_disc_with_art(p: &Path) -> Result<Art, String> {
     check_disc(p).map(|()| Art::load(p))
 }
 
-/// Tells what buttons of any controller mean here, as long as somebody listens.
+/// What any controller asks for, as long as somebody listens.
 fn listen(ctx: egui::Context) -> Receiver<Action> {
-    use gilrs::{Axis, Button as B, EventType::*};
     let (to, from) = channel();
     std::thread::spawn(move || {
-        let Ok(mut g) = gilrs::Gilrs::new() else { return };
-        let mut pushed = false;
-        loop {
-            let action = match g.next_event_blocking(None).map(|e| e.event) {
-                Some(ButtonPressed(b, _)) => match b {
-                    B::DPadUp => Action::Move(-1),
-                    B::DPadDown => Action::Move(1),
-                    B::DPadLeft => Action::Change(-1),
-                    B::DPadRight => Action::Change(1),
-                    B::South | B::Start => Action::Use,
-                    B::East => Action::Leave,
-                    _ => continue,
-                },
-                // Once for each push of the stick.
-                Some(AxisChanged(a @ (Axis::LeftStickX | Axis::LeftStickY), v, _)) => {
-                    if v.abs() < 0.3 {
-                        pushed = false;
-                    }
-                    if v.abs() < 0.7 || std::mem::replace(&mut pushed, true) {
-                        continue;
-                    }
-                    let way = v.signum() as isize;
-                    if a == Axis::LeftStickX { Action::Change(way) } else { Action::Move(-way) }
-                }
-                _ => continue,
-            };
-            if to.send(action).is_err() {
-                return;
-            }
+        pad::listen(|action| {
+            let heard = to.send(action).is_ok();
             ctx.request_repaint();
-        }
+            heard
+        });
     });
     from
+}
+
+/// The rows of the menu: all, but without Steam where there is none.
+fn items(steam: bool) -> Vec<Item> {
+    ITEMS.into_iter().filter(|i| steam || *i != Item::Steam).collect()
+}
+/// Where each row begins, and how high it is.
+fn places(items: &[Item]) -> Vec<(f32, f32)> {
+    let mut y = 212.0;
+    let small = if items.len() > 12 { 26.0 } else { 28.0 };
+    let place = |item: &Item| {
+        let h = match item {
+            Item::Play => 44.0,
+            Item::Disc | Item::Files => 46.0,
+            _ => small,
+        };
+        let here = (y, h);
+        // A little more room between the groups.
+        y += h + if matches!(item, Item::Play | Item::Files | Item::Gpu) { 8.0 } else { 1.5 };
+        here
+    };
+    items.iter().map(place).collect()
 }
 
 /// The next one of `all`, without going around.
@@ -186,6 +203,9 @@ impl App {
             files: Check::start(ctx, &settings.files, check_decrypted),
             pad: listen(ctx.clone()),
             data: data.into(),
+            items: items(steam::possible()),
+            browser: None,
+            steam: if std::env::current_exe().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
             at: 0,
             gpus,
             trouble,
@@ -219,6 +239,70 @@ impl App {
         }
     }
 
+    /// Asks Steam to take this program into its library.
+    fn add_to_steam(&mut self, now: f64) {
+        let program = std::env::current_exe().map_err(|e| e.to_string());
+        let done = program.and_then(|program| {
+            let usual = crate::data_folder(None).is_ok_and(|d| d == self.data);
+            steam::add(&program, &self.data.join("steam"), (!usual).then_some(&*self.data))
+        });
+        match done {
+            Ok(steam::Added::Asked) => self.steam = InSteam::Asked(now),
+            Ok(steam::Added::AfterRestart) => self.steam = InSteam::Restart,
+            Err(e) => self.trouble = Some(format!("Steam did not get the game: {e}")),
+        }
+    }
+    /// Looks whether Steam did it. It writes its list a moment later.
+    fn follow_steam(&mut self, now: f64) {
+        if let InSteam::Asked(since) = self.steam {
+            if std::env::current_exe().is_ok_and(|p| steam::has(&p)) {
+                self.steam = InSteam::Yes;
+            } else if now - since > 20.0 {
+                self.steam = InSteam::Silent;
+            }
+        }
+    }
+
+    /// Dialogs of the system are for the mouse, and only where there are any.
+    fn choose(&mut self, ctx: &egui::Context, want: Want, mouse: bool) {
+        let now = if want == Want::Disc { &self.settings.disc } else { &self.settings.files };
+        if !mouse || crate::couch() {
+            self.browser = Some(Browser::open(want, now));
+            return;
+        }
+        let d = rfd::FileDialog::new();
+        let chosen = match want {
+            Want::Disc => d.set_title("Your disc image").add_filter("Disc image", &["iso", "ISO"]).pick_file(),
+            Want::Folder => d.set_title("The folder with your decrypted files").pick_folder(),
+        };
+        if let Some(p) = chosen {
+            self.chosen(ctx, want, p);
+        }
+    }
+    fn chosen(&mut self, ctx: &egui::Context, want: Want, p: PathBuf) {
+        match want {
+            Want::Disc => self.choose_disc(ctx, p),
+            Want::Folder => self.choose_files(ctx, p),
+        }
+    }
+    fn browse(&mut self, ctx: &egui::Context, action: Action) {
+        let Some(b) = &mut self.browser else { return };
+        match action {
+            Action::Move(by) => b.step(by),
+            Action::Page(by) => b.step(by * SHOWN as isize),
+            Action::Change(by) if by < 0 => b.up(),
+            Action::Change(_) => b.enter(),
+            Action::Leave => self.browser = None,
+            Action::Use => {
+                let want = b.want;
+                if let Some(p) = b.take() {
+                    self.browser = None;
+                    self.chosen(ctx, want, p);
+                }
+            }
+        }
+    }
+
     /// Waits for the game to have its window, or to stop before.
     fn follow(&mut self, ctx: &egui::Context) {
         let Some((g, _)) = &mut self.game else { return };
@@ -232,27 +316,25 @@ impl App {
         }
     }
 
-    fn act(&mut self, ctx: &egui::Context, action: Action) {
+    fn act(&mut self, ctx: &egui::Context, action: Action, mouse: bool) {
+        if self.browser.is_some() {
+            return self.browse(ctx, action);
+        }
+        let item = self.items[self.at];
         let s = &mut self.settings;
         let by = match action {
-            Action::Move(by) => return self.at = self.at.saturating_add_signed(by).min(ITEMS.len() - 1),
+            Action::Move(by) => return self.at = self.at.saturating_add_signed(by).min(self.items.len() - 1),
+            Action::Page(_) => return,
             Action::Leave => return ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             Action::Change(by) => Some(by),
             Action::Use => None,
         };
-        match (ITEMS[self.at], by) {
+        match (item, by) {
             (Item::Play, None) if self.disc.good() && self.files.good() => self.start(ctx.input(|i| i.time)),
-            (Item::Disc, None) => {
-                let d = rfd::FileDialog::new().set_title("Your disc image").add_filter("Disc image", &["iso", "ISO"]);
-                if let Some(p) = d.pick_file() {
-                    self.choose_disc(ctx, p);
-                }
-            }
-            (Item::Files, None) => {
-                if let Some(p) = rfd::FileDialog::new().set_title("The folder with your decrypted files").pick_folder()
-                {
-                    self.choose_files(ctx, p);
-                }
+            (Item::Disc, None) => self.choose(ctx, Want::Disc, mouse),
+            (Item::Files, None) => self.choose(ctx, Want::Folder, mouse),
+            (Item::Steam, None) if matches!(self.steam, InSteam::No | InSteam::Silent) => {
+                self.add_to_steam(ctx.input(|i| i.time));
             }
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
             (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
@@ -325,12 +407,24 @@ impl App {
                 "Which one draws the game. It needs Vulkan 1.3.",
             ),
             Item::Folder => ("Open data folder", String::new(), "Saves, settings and logs of the game."),
+            Item::Steam => (
+                "Add to Steam",
+                match self.steam {
+                    InSteam::No => "",
+                    InSteam::Asked(_) => "Asking Steam…",
+                    InSteam::Silent => "No answer yet. Look in your library.",
+                    InSteam::Restart => "Added. Now restart Steam.",
+                    InSteam::Yes => "In your library",
+                }
+                .into(),
+                "Puts the game into your Steam library: for Big Picture, and the gaming mode of a Steam Deck.",
+            ),
             Item::Leave => ("Close", String::new(), "Leaves the launcher."),
         }
     }
 
     fn row(&self, l: &Look, r: Rect, n: usize) {
-        let item = ITEMS[n];
+        let item = self.items[n];
         let (name, value, _) = self.describe(item);
         let here = n == self.at;
         let ready = self.disc.good() && self.files.good();
@@ -366,6 +460,9 @@ impl App {
         if let Some((say, color)) = status {
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 13.0, LIGHT);
             l.lines(pos2(left + 14.0 * unit, r.top() + r.height() * 0.74), &say, 13.0, color, 470.0);
+        } else if item == Item::Steam {
+            let color = if matches!(self.steam, InSteam::Yes | InSteam::Restart) { GREEN } else { YELLOW };
+            l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, color);
         } else if !value.is_empty() {
             // Between two arrows at fixed places, so that they stay below the pointer.
             let [a, b] = arrows(r, unit);
@@ -407,6 +504,9 @@ fn arrows(r: Rect, unit: f32) -> [Rect; 2] {
 
 /// Where the machine hangs in the picture of the disc.
 const MACHINE: Vec2 = vec2(0.208, 0.51);
+/// How many files are shown at once, and how high each is.
+const SHOWN: usize = 14;
+const LINE: f32 = 31.0;
 /// The menu's left edge and width.
 const MENU: (f32, f32) = (690.0, 530.0);
 
@@ -427,16 +527,23 @@ impl App {
         self.follow(&ctx);
 
         let mut actions: Vec<Action> = self.pad.try_iter().collect();
+        let mut clicks = Vec::new();
         let (now, focused, dropped, moved) = ctx.input(|i| {
             let keys = [
                 (Key::ArrowUp, Action::Move(-1)),
                 (Key::ArrowDown, Action::Move(1)),
                 (Key::ArrowLeft, Action::Change(-1)),
                 (Key::ArrowRight, Action::Change(1)),
+                (Key::PageUp, Action::Page(-1)),
+                (Key::PageDown, Action::Page(1)),
                 (Key::Enter, Action::Use),
                 (Key::Space, Action::Use),
                 (Key::Escape, Action::Leave),
             ];
+            // On a desktop, a controller may be playing something else right now.
+            if !i.focused && !crate::couch() {
+                actions.clear();
+            }
             actions.extend(keys.iter().filter(|(k, _)| i.key_pressed(*k)).map(|(_, a)| *a));
             (i.time, i.focused, i.raw.dropped_files.clone(), i.pointer.delta() != Vec2::ZERO)
         });
@@ -447,19 +554,12 @@ impl App {
         let painter = ui.painter().clone();
         let l = Look::new(&painter, ui.max_rect());
         let unit = l.rect(0.0, 0.0, 1.0, 1.0).width();
-        let mut y = 212.0;
-        let mut rows = Vec::new();
-        for item in ITEMS {
-            let h = match item {
-                Item::Play => 44.0,
-                Item::Disc | Item::Files => 46.0,
-                _ => 28.0,
-            };
-            rows.push(l.rect(MENU.0, y, MENU.1, h));
-            // A little more room between the groups.
-            y += h + if matches!(item, Item::Play | Item::Files | Item::Gpu) { 8.0 } else { 1.5 };
+        let rows: Vec<Rect> = places(&self.items).into_iter().map(|(y, h)| l.rect(MENU.0, y, MENU.1, h)).collect();
+        self.follow_steam(now);
+        if self.browser.is_some() {
+            clicks.extend(self.point(ui, &l));
         }
-        for (n, r) in rows.iter().enumerate() {
+        for (n, r) in rows.iter().enumerate().filter(|_| self.browser.is_none()) {
             let hit = ui.interact(*r, ui.scope_id().with(n), Sense::click());
             // A pointer that rests somewhere does not hold a controller back.
             if hit.hovered() && moved {
@@ -469,19 +569,23 @@ impl App {
                 self.at = n;
                 let left = arrows(*r, unit)[0].right();
                 let back = hit.interact_pointer_pos().is_some_and(|p: Pos2| p.x < left);
-                let choices = !matches!(ITEMS[n], Item::Play | Item::Disc | Item::Files | Item::Folder | Item::Leave);
-                actions.push(match (choices, back) {
+                let choices = !matches!(
+                    self.items[n],
+                    Item::Play | Item::Disc | Item::Files | Item::Folder | Item::Steam | Item::Leave
+                );
+                clicks.push(match (choices, back) {
                     (true, true) => Action::Change(-1),
                     (true, false) => Action::Change(1),
                     (false, _) => Action::Use,
                 });
             }
         }
-        for a in actions {
+        let all = actions.into_iter().map(|a| (a, false)).chain(clicks.into_iter().map(|a| (a, true)));
+        for (a, mouse) in all {
             // Once the game starts, buttons are not for the launcher any more.
             if self.game.is_none() {
                 self.trouble = None;
-                self.act(&ctx, a);
+                self.act(&ctx, a, mouse);
             }
         }
 
@@ -510,22 +614,96 @@ impl App {
             self.row(&l, *r, n);
         }
 
+        // The bar with the buttons stays bright.
+        if let Some(b) = &self.browser {
+            files(&l, b);
+        }
         l.fill(bar(664.0, 40.0), Color32::from_black_alpha(190));
         let (text, color) = match &self.trouble {
             Some(t) => (t.as_str(), RED),
-            None => (self.describe(ITEMS[self.at]).2, YELLOW),
+            None => match &self.browser {
+                Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso) of the USA version.", YELLOW),
+                Some(_) => (self.describe(Item::Files).2, YELLOW),
+                None => (self.describe(self.items[self.at]).2, YELLOW),
+            },
         };
-        l.lines(l.at(60.0, 684.0), text, 14.0, color, 800.0);
-        l.text(l.at(1220.0, 684.0), Align2::RIGHT_CENTER, "Enter / A: choose    Esc / B: close", 13.0, LIGHT);
+        l.lines(l.at(60.0, 684.0), text, 14.0, color, 780.0);
+        let keys = if self.browser.is_some() {
+            "Enter / A: open    Left: up    Esc / B: cancel"
+        } else {
+            "Enter / A: choose    Esc / B: close"
+        };
+        l.text(l.at(1220.0, 684.0), Align2::RIGHT_CENTER, keys, 13.0, LIGHT);
 
         if let Some((_, since)) = &self.game {
             l.engaged(((now - since) / 0.25).clamp(0.0, 1.0) as f32, now);
         }
         // Nothing moves in the background.
-        if focused || self.game.is_some() || closing < 1.0 {
+        let busy = self.game.is_some() || matches!(self.steam, InSteam::Asked(_));
+        if focused || busy || closing < 1.0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(if closing < 1.0 { 0 } else { 33 }));
         }
         self.out.borrow_mut().0 = self.settings.clone();
+    }
+}
+
+/// The first of the files that are shown, so that the cursor is among them.
+fn first(b: &Browser) -> usize {
+    (b.at.saturating_sub(SHOWN / 2)).min(b.entries.len().saturating_sub(SHOWN))
+}
+fn line(l: &Look, n: usize) -> Rect {
+    l.rect(256.0, 170.0 + n as f32 * LINE, 768.0, LINE - 2.0)
+}
+/// The list of files over the menu.
+fn files(l: &Look, b: &Browser) {
+    l.fill(l.all, Color32::from_black_alpha(120));
+    let r = l.rect(240.0, 96.0, 800.0, 522.0);
+    l.fill(r, Color32::from_rgb(0x10, 0x14, 0x16));
+    l.frame(r, ORANGE);
+    let title = if b.want == Want::Disc { "DISC IMAGE" } else { "DECRYPTED FILES" };
+    l.wide(l.at(264.0, 122.0), Align2::LEFT_CENTER, title, 18.0, Color32::WHITE);
+    let place = b.folder.as_ref().map_or("Where are they?".into(), |f| short(f, 80));
+    l.text(l.at(264.0, 150.0), Align2::LEFT_CENTER, &place, 13.0, LIGHT);
+    let from = first(b);
+    for (n, e) in b.entries.iter().enumerate().skip(from).take(SHOWN) {
+        let r = line(l, n - from);
+        let here = n == b.at;
+        if here {
+            l.fade(r, ORANGE.gamma_multiply(0.55), ORANGE.gamma_multiply(0.04));
+        }
+        let color = match e {
+            _ if here => Color32::WHITE,
+            Entry::Here | Entry::File(_) => GREEN,
+            _ => ORANGE,
+        };
+        let name = b.name(e);
+        let name = if matches!(e, Entry::Folder(_)) && b.folder.is_some() { name + "/" } else { name };
+        l.text(r.left_center() + (l.at(12.0, 0.0) - l.at(0.0, 0.0)), Align2::LEFT_CENTER, &name, 16.0, color);
+    }
+    if b.entries.len() > SHOWN {
+        let count = format!("{} / {}", b.at + 1, b.entries.len());
+        l.text(l.at(1016.0, 122.0), Align2::RIGHT_CENTER, &count, 13.0, DIM);
+    }
+}
+impl App {
+    /// The mouse in the list of files.
+    fn point(&mut self, ui: &mut egui::Ui, l: &Look) -> Option<Action> {
+        let b = self.browser.as_mut()?;
+        let from = first(b);
+        let wheel = |e: &egui::Event| if let egui::Event::MouseWheel { delta, .. } = e { delta.y } else { 0.0 };
+        let turned: f32 = ui.ctx().input(|i| i.events.iter().map(wheel).sum());
+        if turned != 0.0 {
+            return Some(Action::Move(if turned > 0.0 { -1 } else { 1 }));
+        }
+        for n in from..b.entries.len().min(from + SHOWN) {
+            let hit = ui.interact(line(l, n - from), ui.scope_id().with(("file", n)), Sense::click());
+            // Only a click moves the cursor, because the list moves with it.
+            if hit.clicked() {
+                b.at = n;
+                return Some(Action::Use);
+            }
+        }
+        None
     }
 }
 
@@ -550,7 +728,7 @@ pub fn show(settings: Settings, data: &Path, trouble: Option<String>) -> Result<
         .with_title("Mechanized Recomp")
         .with_inner_size(SIZE)
         .with_min_inner_size(SIZE * 0.5)
-        .with_fullscreen(crate::big_picture())
+        .with_fullscreen(crate::couch())
         .with_icon(icon());
     let options = eframe::NativeOptions { viewport, renderer: eframe::Renderer::Glow, ..Default::default() };
     let out = Rc::new(RefCell::new((settings.clone(), None)));
@@ -578,6 +756,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(look::fonts());
         let mut app = App::new(&ctx, Settings::default(), Path::new("unused"), None);
+        app.items = items(false);
         let frame = |app: &mut App, events: Vec<egui::Event>| {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, SIZE));
             let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
@@ -598,9 +777,9 @@ mod tests {
         let middle = |app: &mut App, x: f32, item: Item| {
             // The places of the rows, as they are drawn.
             let y = [234.0, 287.0, 334.5, 379.5, 409.0, 438.5, 468.0, 497.5, 527.0, 556.5, 592.5, 622.0]
-                [ITEMS.iter().position(|i| *i == item).unwrap()];
+                [app.items.iter().position(|i| *i == item).unwrap()];
             click(app, x, y);
-            assert_eq!(ITEMS[app.at], item);
+            assert_eq!(app.items[app.at], item);
         };
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 1200.0, Item::Rate);
@@ -615,6 +794,44 @@ mod tests {
         assert_eq!((app.settings.rate, app.settings.fullscreen, app.settings.volume), (60, true, 95));
         assert_eq!((app.settings.size, app.settings.shadows, app.settings.filter), ([1280, 800], 50, 2));
         assert!(app.game.is_none());
+    }
+
+    #[test]
+    fn everything_with_a_controller() {
+        let ctx = egui::Context::default();
+        let top = std::env::temp_dir().join(format!("mech-pad-{}", std::process::id()));
+        std::fs::create_dir_all(top.join("disc")).unwrap();
+        std::fs::write(top.join("disc/game.iso"), b"not one").unwrap();
+        let settings = Settings { disc: top.join("gone.iso"), files: top.clone(), ..Settings::default() };
+        let mut app = App::new(&ctx, settings, Path::new("unused"), None);
+        app.items = items(true);
+        let go = |app: &mut App, all: &[Action]| all.iter().for_each(|a| app.act(&ctx, *a, false));
+        use Action::*;
+        // Down to the disc, into the folder, past ".." to the file.
+        go(&mut app, &[Move(1), Use, Move(1), Use]);
+        assert!(app.browser.is_some());
+        go(&mut app, &[Move(1), Use]);
+        assert!(app.browser.is_none());
+        assert_eq!((app.items[app.at], &app.settings.disc), (Item::Disc, &top.join("disc/game.iso")));
+        // The first line takes the folder that is shown; B changes nothing.
+        go(&mut app, &[Move(1), Use, Page(1), Change(1), Use]);
+        assert_eq!(app.settings.files, top.join("disc"));
+        go(&mut app, &[Use, Change(-1), Leave]);
+        assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
+        go(&mut app, &[Move(1), Change(1), Move(1), Change(1), Move(99)]);
+        assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
+        assert_eq!(app.items[app.at], Item::Leave);
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn all_rows_fit_into_the_menu() {
+        for steam in [false, true] {
+            let all = places(&items(steam));
+            assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
+            let (y, h) = all[all.len() - 1];
+            assert!(y + h < 650.0, "{}", y + h);
+        }
     }
 
     #[test]

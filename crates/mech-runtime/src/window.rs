@@ -1,7 +1,7 @@
 //! The host window. Its event loop has the process's first thread, which some systems demand.
 
 use crate::hle::osk;
-use crate::{exit_process, icon, input, stop};
+use crate::{awake, exit_process, icon, input, stop};
 use std::sync::OnceLock;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
@@ -57,6 +57,7 @@ impl ApplicationHandler for App {
         };
         let _ = HANDLES.set(Handles(mech_video::Window { display: display.as_raw(), window: window.as_raw() }));
         self.window = Some(w);
+        awake::stay();
     }
 
     fn window_event(&mut self, _: &ActiveEventLoop, _: WindowId, event: WindowEvent) {

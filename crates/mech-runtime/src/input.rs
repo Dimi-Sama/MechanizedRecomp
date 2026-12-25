@@ -2,7 +2,7 @@
 
 use crate::hle::io::{PAD, Pad};
 use crate::hle::{choose, osk};
-use crate::{leave, search, thread};
+use crate::{leave, rumble, search, thread};
 use std::sync::Mutex;
 use std::time::Duration;
 use winit::keyboard::KeyCode;
@@ -260,6 +260,7 @@ fn follow(path: &str) {
                 ["find", n] => search::find(n.parse().unwrap_or(0)),
                 ["hold", "nothing"] => search::let_go(),
                 ["hold", n] => search::hold(n.parse().unwrap_or(0)),
+                ["rumble", light, heavy] => rumble::set([light, heavy].map(|n| n.parse().unwrap_or(0))),
                 ["quit"] => crate::exit_process(0),
                 _ => eprintln!("MECH_CONTROL: {line}"),
             }
@@ -308,6 +309,12 @@ fn gamepads() {
             axis(Axis::LeftStickY, -1.0),
         ];
         let gone = !pad.is_connected();
+        let touched = buttons != 0 || sticks.iter().any(|v| v.abs_diff(128) > 40);
+        if gone {
+            rumble::gone(e.id);
+        } else if touched {
+            rumble::held(&mut g, e.id);
+        }
         update(1, |p| *p = if gone { MIDDLE } else { Pad { buttons, sticks } });
     }
 }

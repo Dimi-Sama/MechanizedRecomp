@@ -59,7 +59,12 @@ edges smoother.
 | L3, R3 | F, G | Direction pad | Arrows |
 | Start | Enter | Select | Backspace |
 
-F11 switches to full screen. Gamepads work without setup.
+F11 switches to full screen. Gamepads work without setup, in the launcher too, and vibrate as the game asks (its option is
+"Vibration Function"). The screen stays on while the game runs.
+
+"Add to Steam" in the launcher puts it into Steam's library, for the gaming mode of a Steam Deck among others. Where Steam cannot
+be asked to do it (Windows, and Steam from Flatpak or Snap), the launcher writes to Steam's list of other games, keeps the old
+list beside it, and Steam has to be started again. In gaming mode the launcher and the game take the full screen.
 
 ## Read more
 

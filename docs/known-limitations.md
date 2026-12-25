@@ -56,6 +56,10 @@
 - Known differences from the console: `vrefp`/`vrsqrtefp` are exact instead of estimates; denormals are not flushed; FPSCR status
   bits are not set; NaN bits can differ; `stfs` rounds a value that is not a single, where the console truncates.
 - C++ exceptions and `longjmp` of the guest are not supported.
+- "Add to Steam" has not been pressed with a real Steam yet. What it writes was compared with copies of real lists. Steam from Flatpak
+  may not be allowed to see the launcher's folder. Gaming mode itself has not been tried, only the launcher's layout for it.
+- Vibration has been seen to arrive at a virtual controller on Linux. No real controller has been tried, and on Windows only the
+  game's requests were seen.
 - Linux: run on one Steam Deck only, linked on Windows against that system's libraries. There are no reports of guest faults
   there, and `MECH_PROFILE` only names generated code for `perf`.
 - Function pairs between regions are matched on instructions only, not on the data they refer to.

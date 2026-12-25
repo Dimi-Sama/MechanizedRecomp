@@ -628,3 +628,20 @@ Vulkan's validation layer had nothing to say about a test fight that went throug
 
 On 2026-12-24 the same view took 26.8 ms. In a UNAC's test fight at 1280x800 it was 13.9, 13.7 and 13.5 ms in three runs (72 to 74 pictures/s), and 16.4 ms (61/s) in
 one stretch at 854x480. The resolution hardly matters: the drawing thread waits for the game for 5 of those 14 ms, so the game's own work sets the limit in fights. 90 there needs 11.1 ms.
+
+## 2026-12-25, night: controller, Steam, vibration
+
+**The launcher with a controller.** Everything in it can be reached, with a file browser of its own because the system's dialogs do not know controllers. Tried on the
+Deck with a virtual Xbox controller, up to buttons in the game.
+
+**Add to Steam** (`steam.rs`), see the README. Not pressed with a real Steam yet.
+
+**The screen went dark** on the Deck while the game ran, because nothing told the system that somebody was playing. The game does now (`awake.rs`). The Deck's speeds
+in this journal up to here were measured without a look at whether its screen was on. With the screen on, a UNAC's test fight held 58.7 pictures/s at a limit of 60.
+
+**Vibration** (`rumble.rs`). `cellPadSetActDirect` did nothing and reported success. The game calls it for every picture. It asked for vibration when its slider was moved
+and when enemies hit the machine, in steps from 42 to 178 and back, but not for shots, jumps or walls in the AC test.
+
+`gilrs` only lets controllers vibrate that also know sine, square and triangle waves. Steam's virtual controller, the one games see on a Deck, only knows plain motors, so
+nothing would have been felt there. On Linux the runtime now speaks to the device itself. Three requests through a control file (light, half heavy, both) arrived at a
+virtual controller's motors as 0/65535, 32896/0 and 65535/65535.
