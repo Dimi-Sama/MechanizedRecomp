@@ -1,6 +1,6 @@
 //! The 2D engines: copies between memory areas, which may stand for something that was drawn.
 
-use crate::{Renderer, barrier};
+use crate::{Renderer, barrier, scale};
 use anyhow::Result;
 use ash::vk;
 
@@ -82,7 +82,9 @@ impl Renderer {
         let (to, tx, ty) = match self.surface_at(t.place(), t.pitch, 4) {
             Some(s) => s,
             None => {
-                self.surface(t.place(), vk::Format::B8G8R8A8_UNORM, [t.pitch / 4, t.height], t.pitch)?;
+                let size = [t.pitch / 4, t.height];
+                let scale = scale::of(&scale::quality(), size, false);
+                self.surface(t.place(), vk::Format::B8G8R8A8_UNORM, size, t.pitch, scale)?;
                 (t.place(), 0, 0)
             }
         };
@@ -97,21 +99,23 @@ impl Renderer {
             let s = self.surfaces.colors.get_mut(&place).unwrap();
             barrier(&self.gpu, main, s.image.image, s.image.aspect, s.image.layout, layout);
             s.image.layout = layout;
-            (s.image.image, s.image.size)
+            (s.image.image, s.image.size, s.scale)
         };
-        let (a, a_size) = find(source, from_l);
-        let (c, c_size) = find(to, to_l);
+        let (a, a_size, a_scale) = find(source, from_l);
+        let (c, c_size, c_scale) = find(to, to_l);
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
-        let corners = |x: u32, y: u32, w: u32, h: u32, size: [u32; 3]| {
+        let corners = |r: [u32; 4], size: [u32; 3], scale| {
+            let [x, y, w, h] = scale::rectangle(r, scale);
             let p = |x: u32, y: u32, z| vk::Offset3D { x: x.min(size[0]) as i32, y: y.min(size[1]) as i32, z };
             [p(x, y, 0), p(x + w, y + h, 1)]
         };
         let region = vk::ImageBlit::default()
             .src_subresource(layers)
-            .src_offsets(corners(x, y, f.width, f.height, a_size))
+            .src_offsets(corners([x, y, f.width, f.height], a_size, a_scale))
             .dst_subresource(layers)
-            .dst_offsets(corners(tx, ty, t.width, t.height, c_size));
-        let filter = if b.linear { vk::Filter::LINEAR } else { vk::Filter::NEAREST };
+            .dst_offsets(corners([tx, ty, t.width, t.height], c_size, c_scale));
+        // A copy without a change of size would drop pixels between targets of different scales.
+        let filter = if b.linear || a_scale != c_scale { vk::Filter::LINEAR } else { vk::Filter::NEAREST };
         // SAFETY: both images are in the named layouts, and the rectangles are cut to their sizes.
         unsafe { self.gpu.device.cmd_blit_image(main, a, from_l, c, to_l, &[region], filter) };
         self.mark_drawn(to);
@@ -123,19 +127,45 @@ impl Renderer {
 
     /// Main memory is where programs look at pixels themselves, so what goes there has to arrive.
     pub(crate) fn write_back(&mut self, t: &Area, image: vk::Image, [x, y]: [u32; 2]) -> Result<()> {
+        let start = std::time::Instant::now();
         let size = (t.width * t.height * 4) as u64;
         let b = self.gpu.buffer(size, vk::BufferUsageFlags::TRANSFER_DST, true)?;
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
-        let copy = vk::BufferImageCopy::default()
-            .image_subresource(layers)
-            .image_offset(vk::Offset3D { x: x as i32, y: y as i32, z: 0 })
-            .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 });
         let main = self.main()?;
         let from = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
         let to = self.surface_at(t.place(), t.pitch, 4).unwrap().0;
         let s = self.surfaces.colors.get_mut(&to).unwrap();
         barrier(&self.gpu, main, image, s.image.aspect, s.image.layout, from);
         s.image.layout = from;
+        let (aspect, all, scale) = (s.image.aspect, s.image.size, s.scale);
+        let (mut image, mut corner) = (image, [x as i32, y as i32]);
+        if scale != [1.0; 2] {
+            // The program wants its own number of pixels.
+            let usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+            let format = vk::Format::B8G8R8A8_UNORM;
+            let small = self.gpu.image(vk::ImageType::TYPE_2D, format, [t.width, t.height, 1], 1, false, usage)?;
+            let to = vk::ImageLayout::TRANSFER_DST_OPTIMAL;
+            let [x, y, w, h] = scale::rectangle([x, y, t.width, t.height], scale);
+            let end = |x: u32, y: u32| vk::Offset3D { x: x.min(all[0]) as i32, y: y.min(all[1]) as i32, z: 1 };
+            let region = vk::ImageBlit::default()
+                .src_subresource(layers)
+                .src_offsets([vk::Offset3D { z: 0, ..end(x, y) }, end(x + w, y + h)])
+                .dst_subresource(layers)
+                .dst_offsets([vk::Offset3D::default(), vk::Offset3D { x: t.width as i32, y: t.height as i32, z: 1 }]);
+            barrier(&self.gpu, main, small.image, aspect, vk::ImageLayout::UNDEFINED, to);
+            // SAFETY: both images are in these layouts, and the rectangles are inside them.
+            unsafe {
+                let linear = vk::Filter::LINEAR;
+                self.gpu.device.cmd_blit_image(main, image, from, small.image, to, &[region], linear);
+            }
+            barrier(&self.gpu, main, small.image, aspect, to, from);
+            (image, corner) = (small.image, [0, 0]);
+            self.now().images.push(small);
+        }
+        let copy = vk::BufferImageCopy::default()
+            .image_subresource(layers)
+            .image_offset(vk::Offset3D { x: corner[0], y: corner[1], z: 0 })
+            .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 });
         // SAFETY: the image is in this layout and holds the rectangle; the buffer is read after the GPU is done.
         let pixels = unsafe {
             self.gpu.device.cmd_copy_image_to_buffer(main, image, from, b.buffer, &[copy]);
@@ -150,6 +180,7 @@ impl Renderer {
         }
         self.mark_drawn(to);
         self.is_written(to);
+        crate::new_work(9, start, size);
         Ok(())
     }
 }

@@ -16,6 +16,7 @@ mod pipeline;
 pub mod quick;
 mod recipe;
 pub mod record;
+mod scale;
 pub mod shader;
 mod target;
 pub mod texture;
@@ -25,6 +26,8 @@ pub mod vertex;
 pub use gpu::{Window, names as gpu_names, prefer};
 pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
+pub use scale::{Quality, quality, set_quality};
+pub use target::COPIES_LAST;
 pub use transfer::{Area, Blit};
 
 use anyhow::{Result, bail};
@@ -143,9 +146,9 @@ pub const TIME_NAMES: [&str; 12] = [
 ];
 static TIMED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
 /// Work that most draws do not need: how often, nanoseconds, and bytes.
-pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 8] =
-    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 8];
-pub const NEW_NAMES: [&str; 8] = [
+pub static NEW: [[std::sync::atomic::AtomicU64; 3]; 10] =
+    [const { [const { std::sync::atomic::AtomicU64::new(0) }; 3] }; 10];
+pub const NEW_NAMES: [&str; 10] = [
     "new shaders",
     "new pipelines",
     "new textures",
@@ -154,6 +157,8 @@ pub const NEW_NAMES: [&str; 8] = [
     "texture units looked up",
     "blocks of vertices copied",
     "waits for new pipelines",
+    "copies of targets",
+    "targets copied to memory",
 ];
 pub(crate) fn new_work(kind: usize, since: std::time::Instant, bytes: u64) {
     for (a, v) in NEW[kind].iter().zip([1, since.elapsed().as_nanos() as u64, bytes]) {
@@ -229,7 +234,7 @@ struct Frame {
     buffers: Vec<Buffer>,
     query_pool: vk::QueryPool,
     /// What each query used so far belongs to: a count, and which part of it.
-    queries: Vec<(u64, usize)>,
+    queries: Vec<(u64, usize, f32)>,
 }
 
 struct Cached {
@@ -582,7 +587,7 @@ impl Renderer {
             // SAFETY: the levels' sizes add up to `total`.
             unsafe { to.add(at as usize).copy_from_nonoverlapping(l.data.as_ptr(), l.data.len()) };
             let layers = vk::ImageSubresourceLayers::default()
-                .aspect_mask(vk::ImageAspectFlags::COLOR)
+                .aspect_mask(image.aspect)
                 .mip_level(l.level)
                 .base_array_layer(l.face)
                 .layer_count(1);
@@ -616,8 +621,9 @@ impl Renderer {
             Shape::Volume => vk::ImageViewType::TYPE_3D,
             Shape::Cube => vk::ImageViewType::CUBE,
         };
-        let map = mapping(remap, t.host().unwrap().1);
-        let v = view(&self.gpu, &c.image, kind, map, vk::ImageAspectFlags::COLOR)?;
+        // Shaders put the channels of depth together themselves.
+        let map = if t.is_depth() { Default::default() } else { mapping(remap, t.host().unwrap().1) };
+        let v = view(&self.gpu, &c.image, kind, map, c.image.aspect)?;
         c.view.insert(remap, v);
         Ok(v)
     }
@@ -643,7 +649,9 @@ impl Renderer {
         let lod = |v: u32| (v & 0xfff) as f32 / 256.0;
         // Signed, 8 bits behind the point.
         let bias = ((filter & 0x1fff) << 19) as i32 as f32 / (1 << 19) as f32 / 256.0;
-        let aniso = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0][(control >> 4 & 7) as usize];
+        let aniso: f32 = [1.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 16.0][(control >> 4 & 7) as usize];
+        let least = quality().anisotropy as f32;
+        let aniso = if mips && matches!(min, 4 | 6) { aniso.max(least) } else { aniso };
         let compares = [
             vk::CompareOp::NEVER,
             // The chip compares the texture with the coordinate; Vulkan the other way round.

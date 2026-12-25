@@ -11,7 +11,8 @@ use std::time::{Duration, Instant};
 
 /// Local memory as the program sees it.
 pub const LOCAL: u32 = 0xc000_0000;
-pub const LOCAL_SIZE: u32 = 0x0f90_0000;
+/// The console gives 249 MB. The rest is for [`crate::room`].
+pub const LOCAL_SIZE: u32 = 0x0ff0_0000;
 /// Main memory the chip can read: offset 0 is this guest address.
 pub static IO_BASE: AtomicU32 = AtomicU32::new(0);
 pub static IO_SIZE: AtomicU32 = AtomicU32::new(0);
@@ -244,7 +245,7 @@ pub fn waits() -> Vec<(String, u64, u64)> {
 /// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
 fn slow_picture() {
     use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
-    type Seen = (Instant, [u64; TIME_NAMES.len()], [[u64; 3]; 8], [u64; 3]);
+    type Seen = (Instant, [u64; TIME_NAMES.len()], [[u64; 3]; NEW_NAMES.len()], [u64; 3]);
     static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let spu = &crate::spu::LIBRARY;

@@ -44,6 +44,52 @@
       "defaults": { "rate": "30" }
     },
     {
+      "id": "resolution",
+      "label": "Resolution",
+      "help": "What the game is drawn with. Wide pictures show more of the world to the sides.",
+      "choices": [
+        { "label": "854x480", "set": { "resolution": "854x480" } },
+        { "label": "1280x720, as on the console", "set": { "resolution": "1280x720" } },
+        { "label": "1280x800, Steam Deck", "set": { "resolution": "1280x800" } },
+        { "label": "1600x900", "set": { "resolution": "1600x900" } },
+        { "label": "1920x1080", "set": { "resolution": "1920x1080" } },
+        { "label": "1920x1200", "set": { "resolution": "1920x1200" } },
+        { "label": "2560x1080, 21:9", "set": { "resolution": "2560x1080" } },
+        { "label": "2560x1440", "set": { "resolution": "2560x1440" } },
+        { "label": "3840x1080, 32:9", "set": { "resolution": "3840x1080" } },
+        { "label": "3440x1440, 21:9", "set": { "resolution": "3440x1440" } },
+        { "label": "5120x1440, 32:9", "set": { "resolution": "5120x1440" } },
+        { "label": "3840x2160, 4K", "set": { "resolution": "3840x2160" } }
+      ],
+      "defaults": { "resolution": "1280x720" }
+    },
+    {
+      "id": "shadows",
+      "label": "Shadows",
+      "help": "How sharp shadows are, in percent of the console's.",
+      "choices": [
+        { "label": "50 %", "set": { "shadows": "50" } },
+        { "label": "100 %, as on the console", "set": { "shadows": "100" } },
+        { "label": "150 %", "set": { "shadows": "150" } },
+        { "label": "200 %", "set": { "shadows": "200" } },
+        { "label": "300 %", "set": { "shadows": "300" } }
+      ],
+      "defaults": { "shadows": "100" }
+    },
+    {
+      "id": "filtering",
+      "label": "Texture filter",
+      "help": "Sharper ground in the distance.",
+      "choices": [
+        { "label": "Off, as on the console", "set": { "filtering": "1" } },
+        { "label": "2x", "set": { "filtering": "2" } },
+        { "label": "4x", "set": { "filtering": "4" } },
+        { "label": "8x", "set": { "filtering": "8" } },
+        { "label": "16x", "set": { "filtering": "16" } }
+      ],
+      "defaults": { "filtering": "1" }
+    },
+    {
       "id": "window",
       "label": "Window",
       "help": "F11 changes it in the game too. Big Picture mode always starts in full screen.",

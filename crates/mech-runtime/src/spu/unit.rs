@@ -483,6 +483,7 @@ impl Unit<'_> {
                 Some(q) => q.send([EVENT_USER, self.me.id as u64, (port as u64) << 32 | low as u64, data as u64]),
                 None => Err(ENOTCONN),
             };
+            log(self.me.id, || format!("sends to port {port}: {r:x?}"));
             // Ports from 64 on are for senders that do not want to know.
             if code < 64 {
                 self.answer(&[r.err().unwrap_or(0)]);

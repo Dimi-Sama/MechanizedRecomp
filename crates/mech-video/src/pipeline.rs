@@ -10,7 +10,7 @@ use crate::shader::{Stage, compile};
 use crate::target::{DEPTH, Targets};
 use crate::texture::Description;
 use crate::vertex::{self, CHANGING};
-use crate::{Renderer, State, Vertices, fragment, view};
+use crate::{Renderer, State, Vertices, fragment, scale, view};
 use anyhow::{Context, Result, anyhow};
 use ash::vk;
 use mech_cache::Log;
@@ -685,14 +685,15 @@ impl Renderer {
         };
         let size = [1.0 / t.width as f32, 1.0 / t.height as f32, 1.0, 1.0];
         let layout = vk::ImageLayout::SHADER_READ_ONLY_OPTIMAL;
-        let is_depth = matches!(t.format, 0x90..=0x93);
+        let is_depth = t.is_depth();
+        let compared = is_depth && !matches!(r[2] >> 28 & 7, 0 | 7);
         // Depth formats read what was drawn; the size of their elements is all that has to fit.
         let like = if is_depth { Description { format: 0x85, ..t } } else { t };
         if is_depth {
             self.deepen(t.place)?;
         }
         if let Some((view, deep)) = self.drawn(&like, r[4])? {
-            let shadow = deep && is_depth && !matches!(r[2] >> 28 & 7, 0 | 7);
+            let shadow = deep && compared;
             let sampler = self.sampler(&r, 1, shadow)?;
             let kind = match (deep, shadow) {
                 (_, true) => Unit::Shadow,
@@ -701,15 +702,22 @@ impl Renderer {
             };
             return Ok((Texture { view, sampler, layout }, kind, size));
         }
-        if !self.assemble(&t)? && !self.load(&t)? {
+        // Depth that nothing drew, or not any more, is read from memory like any other texture.
+        if is_depth && t.shape != crate::Shape::Flat {
+            self.note(format!("texture format {:#x} in the shape {:?}", t.format, t.shape));
+            return Ok((self.nothing()?, Unit::Flat, one));
+        }
+        if (is_depth || !self.assemble(&t)?) && !self.load(&t)? {
             return Ok((self.nothing()?, Unit::Flat, one));
         }
         let kind = match t.shape {
+            _ if compared => Unit::Shadow,
+            _ if is_depth => Unit::DepthAsColor,
             crate::Shape::Flat => Unit::Flat,
             crate::Shape::Volume => Unit::Volume,
             crate::Shape::Cube => Unit::Cube,
         };
-        let sampler = self.sampler(&r, t.levels, false)?;
+        let sampler = self.sampler(&r, t.levels, compared)?;
         Ok((Texture { view: self.view(&t, r[4])?, sampler, layout }, kind, size))
     }
 
@@ -741,6 +749,7 @@ impl Renderer {
         let (inputs, units) = (parsed.inputs, parsed.units);
         let colored = s.get(0x324) != 0 || s.get(0x370) != 0;
         let Some(targets) = self.targets(s, colored, s.get(0xa74) != 0 || s.get(0x328) != 0) else { return Ok(()) };
+        self.intend(&targets)?;
         clock.lap(0);
         // Textures first: loading many of them can start a new frame's memory.
         let mut key = fragment::Key { code: parsed.code.clone(), control: s.get(0x1d60) & 0x4e, ..Default::default() };
@@ -1018,10 +1027,35 @@ impl Renderer {
         clock.lap(3);
         d.fixed = s.attributes;
         let size = targets.size;
+        let middle = scale::middle();
+        let mut fit = [[1.0, 0.0]; 2];
+        if middle != [1.0; 2] && (is_inset(s, &targets) || self.is_movie(s, &targets)) {
+            fit = middle.map(|m| [m, 0.0]);
+        } else if middle != [1.0; 2] && is_flat(s, &targets, used) {
+            // The first attribute is the place.
+            let (k, start) = place[0];
+            let reach = match arrays.get(k) {
+                Some(a) if !inline && vkey.attributes[0].kind == 2 => {
+                    self.reach(s, a.main, start, a.stride, high - low)
+                }
+                _ => None,
+            };
+            // Texts and pictures keep their proportions, but plain areas, patterns and what was drawn before need not.
+            let drawn = |n: usize| textures[n].is_some() && self.is_drawn(s, n as u32);
+            let plain = |n: usize| textures[n].is_none() || Self::unit(s, n as u32)[2] & 15 == REPEATS;
+            let stretch = (0..16).all(plain) || (0..16).any(drawn);
+            fit = [0, 1].map(|n| scale::fit(reach.map(|r| r[n]), middle[n], stretch));
+            self.record(|| format!("  flat, reaches {reach:?}, stretch {stretch}, fit {fit:?}"));
+        }
         let f = |m: u32, n: u32| s.float(m + n * 4);
         let half = [size[0] as f32 / 2.0, size[1] as f32 / 2.0];
-        d.scale = [f(0xa30, 0) / half[0], f(0xa30, 1) / half[1], f(0xa30, 2), 0.0];
-        d.offset = [f(0xa20, 0) / half[0] - 1.0, f(0xa20, 1) / half[1] - 1.0, f(0xa20, 2), 0.0];
+        let scale = |n: u32| f(0xa30, n) / half[n as usize] * fit[n as usize][0];
+        let offset = |n: u32| {
+            let [factor, more] = fit[n as usize];
+            (f(0xa20, n) / half[n as usize] - 1.0) * factor + more * f(0xa30, n).signum()
+        };
+        d.scale = [scale(0), scale(1), f(0xa30, 2), 0.0];
+        d.offset = [offset(0), offset(1), f(0xa20, 2), 0.0];
         d.bits = [s.get(0x1ff8), s.get(0x1ee0), size[0], size[1]];
         let draw_at = self.upload(d.bytes(), 256)?;
 
@@ -1055,12 +1089,14 @@ impl Renderer {
         });
         px[1][0] = if wide { s.float(0x30c) } else { (s.get(0x30c) & 255) as f32 / 255.0 };
         let window = s.get(0x1d88);
-        let samples = targets.samples.map(|n| n as f32);
+        // What one of the host's pixels is of the program's.
+        let real = targets.real(self.scale(&targets, s));
+        let one = [0, 1].map(|n| targets.size[n] as f32 / real[n] as f32);
         let center = if window >> 16 & 1 != 0 { -0.5 } else { 0.0 };
         px[2] = if window >> 12 & 1 != 0 {
-            [1.0 / samples[0], -1.0 / samples[1], center, (window & 0xfff) as f32 + center]
+            [one[0], -one[1], center, (window & 0xfff) as f32 + center]
         } else {
-            [1.0 / samples[0], 1.0 / samples[1], center, center]
+            [one[0], one[1], center, center]
         };
         px[3..].copy_from_slice(&sizes);
         let px_at = self.upload(as_bytes(&px), 256)?;
@@ -1130,8 +1166,25 @@ impl Renderer {
             self.begin_late()?;
         }
         self.begin_pass(&targets, s)?;
+        if s.get(0xa74) != 0 && s.get(0xa70) != 0 {
+            self.depth_changes(&targets);
+        }
         clock.lap(6);
         if self.recorded.is_some() {
+            let a = attributes[0];
+            if a.kind == 2 && !inline {
+                let (k, start) = place[0];
+                let r = &arrays[k];
+                let mut b = [[f32::MAX, f32::MIN]; 3];
+                for i in 0..high - low {
+                    let raw = (self.fetch)(r.main, start + i * r.stride, a.size as u32 * 4).unwrap_or_default();
+                    for (b, w) in b.iter_mut().zip(raw.chunks_exact(4)) {
+                        let v = f32::from_be_bytes(w.try_into().unwrap());
+                        *b = [b[0].min(v), b[1].max(v)];
+                    }
+                }
+                self.record(|| format!("  box {b:?} constants {used:?} of {} vertices", high - low));
+            }
             let g = |m: u32| s.get(m);
             let n = direct.map_or(indices.len() + short.len(), |d| d.1 as usize);
             self.record(|| {
@@ -1142,7 +1195,7 @@ impl Renderer {
                 )
             });
         }
-        self.dynamic(s, &targets, primitive == 1);
+        self.dynamic(s, &targets, primitive == 1, fit);
         self.begin_query(&s.constants);
 
         let ring = self.now().ring.buffer;
@@ -1290,15 +1343,15 @@ impl Renderer {
         Ok(to)
     }
 
-    fn dynamic(&mut self, s: &State, t: &Targets, points: bool) {
-        let size = [t.size[0] * t.samples[0], t.size[1] * t.samples[1]];
+    fn dynamic(&mut self, s: &State, t: &Targets, points: bool, fit: [[f32; 2]; 2]) {
+        let size = t.real(self.scale(t, s));
         let side = |back: u32| {
             let b = 0x20 * back;
             [0x330, 0x334, 0x338, 0x32c, 0x33c, 0x340, 0x344].map(|m| s.get(m + b))
         };
         let new = Dynamic {
             size,
-            scissor: self.scissor(s, t),
+            scissor: self.scissor(s, t, fit),
             // Points have no back.
             cull: if s.get(0x183c) == 0 || points { 0 } else { s.get(0x1830) },
             clockwise: s.get(0x1834) != 0x901,
@@ -1322,7 +1375,7 @@ impl Renderer {
     }
 
     /// Scissor and viewport rectangle, cut to the target.
-    fn scissor(&self, s: &State, t: &Targets) -> [u32; 4] {
+    fn scissor(&self, s: &State, t: &Targets, fit: [[f32; 2]; 2]) -> [u32; 4] {
         let mut r = [0, 0, t.size[0], t.size[1]];
         for m in [0x8c0, 0xa00] {
             for k in 0..2 {
@@ -1336,7 +1389,48 @@ impl Renderer {
                 r[k + 2] = end.saturating_sub(r[k]);
             }
         }
-        [r[0] * t.samples[0], r[1] * t.samples[1], r[2] * t.samples[0], r[3] * t.samples[1]]
+        // It moves with what is drawn. Down is the other way round there.
+        self.real_rectangle(s, t, fitted(r, t.size, [fit[0], [fit[1][0], -fit[1][1]]]))
+    }
+
+    /// From where to where the vertices go across and down, from -1 to 1 for the whole picture. The program
+    /// moves them with its first four constants.
+    fn reach(&self, s: &State, main: bool, start: u32, stride: u32, count: u32) -> Option<[[f32; 2]; 2]> {
+        // The longest text has a few hundred.
+        if !(1..=4096).contains(&count) || stride < 8 {
+            return None;
+        }
+        let data = (self.fetch)(main, start, (count - 1) * stride + 8)?;
+        let k = [0, 1, 3].map(|n| s.constants[n].map(f32::from_bits));
+        let mut reach = [[f32::MAX, f32::MIN]; 2];
+        for raw in data.chunks(stride as usize) {
+            let [x, y] = [0, 4].map(|b| f32::from_be_bytes([raw[b], raw[b + 1], raw[b + 2], raw[b + 3]]));
+            for (n, r) in reach.iter_mut().enumerate() {
+                let v = x * k[0][n] + y * k[1][n] + k[2][n];
+                *r = [r[0].min(v), r[1].max(v)];
+            }
+        }
+        Some(reach)
+    }
+    /// Whether this unit samples something that was drawn as a picture.
+    fn is_drawn(&self, s: &State, n: u32) -> bool {
+        let t = Description::new(&Self::unit(s, n), s.get(0x1840 + n * 4));
+        t.is_some_and(|t| !self.is_apart(t.place))
+    }
+    /// Whether this puts a picture of a movie on the whole target. The program decodes them into memory itself, with the
+    /// channels the other way round than in everything that it draws.
+    fn is_movie(&self, s: &State, t: &Targets) -> bool {
+        const TURNED: u32 = 0xa993;
+        let unit = Self::unit(s, 0);
+        t.size == PICTURE
+            && unit[4] & 0xffff == TURNED
+            && Description::new(&unit, s.get(0x1840))
+                .is_some_and(|d| d.linear && [d.width, d.height] == PICTURE && self.is_apart(d.place))
+    }
+    /// In the host's pixels.
+    fn real_rectangle(&self, s: &State, t: &Targets, r: [u32; 4]) -> [u32; 4] {
+        let [across, down] = t.samples;
+        scale::rectangle([r[0] * across, r[1] * down, r[2] * across, r[3] * down], self.scale(t, s))
     }
 
     /// Clears parts of the current targets.
@@ -1354,6 +1448,9 @@ impl Renderer {
         }
         if r[2] == 0 || r[3] == 0 {
             return Ok(());
+        }
+        if t.size == PICTURE {
+            r = fitted(r, t.size, scale::middle().map(|m| [m, 0.0]));
         }
         let mut parts = Few::<_, 5>::default();
         let colors = what >> 4 & 15;
@@ -1394,11 +1491,18 @@ impl Renderer {
             return Ok(());
         }
         self.begin_pass(&t, s)?;
+        if what & 1 != 0 {
+            self.depth_changes(&t);
+        }
         self.record(|| format!("clear {what:x} to {:x} and {:x}, {r:?}", s.get(0x1d90), s.get(0x1d8c)));
+        let [x, y, width, height] = self.real_rectangle(s, &t, r);
+        if width == 0 || height == 0 {
+            return Ok(());
+        }
         let rect = vk::ClearRect {
             rect: vk::Rect2D {
-                offset: vk::Offset2D { x: (r[0] * t.samples[0]) as i32, y: (r[1] * t.samples[1]) as i32 },
-                extent: vk::Extent2D { width: r[2] * t.samples[0], height: r[3] * t.samples[1] },
+                offset: vk::Offset2D { x: x as i32, y: y as i32 },
+                extent: vk::Extent2D { width, height },
             },
             base_array_layer: 0,
             layer_count: 1,
@@ -1407,6 +1511,36 @@ impl Renderer {
         self.later(Command::Clear(parts, rect));
         Ok(())
     }
+}
+
+/// How a texture goes on outside of itself.
+const REPEATS: u32 = 1;
+const PICTURE: [u32; 2] = [1280, 720];
+/// Whether the program draws into a part of the picture only, like the machine in a frame of the workshop.
+fn is_inset(s: &State, t: &Targets) -> bool {
+    let len = |n: u32| s.get(0xa00 + 4 * n) >> 16;
+    t.size == PICTURE && (0..2).any(|n| len(n) != 0 && len(n) < PICTURE[n as usize])
+}
+/// A rectangle of the program's pixels after [`scale::fit`] in both directions. The whole picture stays.
+fn fitted(mut r: [u32; 4], size: [u32; 2], fit: [[f32; 2]; 2]) -> [u32; 4] {
+    for n in (0..2).filter(|n| fit[*n] != [1.0, 0.0]) {
+        if r[n + 2] == size[n] {
+            continue;
+        }
+        let half = size[n] as f32 / 2.0;
+        let new = |v: u32| (half + (v as f32 - half) * fit[n][0] + half * fit[n][1]).round().max(0.0) as u32;
+        let end = new(r[n] + r[n + 2]).min(size[n]);
+        r[n] = new(r[n]);
+        r[n + 2] = end.saturating_sub(r[n]);
+    }
+    r
+}
+/// Whether this is a menu, a text or the like, which the program puts on top of a finished picture in pixels and without
+/// depth. Its matrix then has nothing to do with distance.
+fn is_flat(s: &State, t: &Targets, used: (u32, u32)) -> bool {
+    let whole = t.size == PICTURE && t.colors.len() == 1 && t.colors[0].1 == vk::Format::B8G8R8A8_UNORM;
+    let last = |n: usize| f32::from_bits(s.constants[n][3]);
+    whole && s.get(0xa74) == 0 && used.0 == 0 && used.1 >= 4 && [0, 1, 2, 3].map(last) == [0.0, 0.0, 0.0, 1.0]
 }
 
 #[repr(C)]

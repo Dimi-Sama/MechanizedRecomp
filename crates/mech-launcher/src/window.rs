@@ -3,7 +3,7 @@
 use crate::files::{Decrypted, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
 use crate::output;
-use crate::settings::{RATES, Settings};
+use crate::settings::{FILTERS, RATES, SHADOWS, SIZES, Settings};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use std::cell::RefCell;
@@ -18,14 +18,29 @@ enum Item {
     Disc,
     Files,
     Rate,
+    Size,
+    Shadows,
+    Filter,
     Screen,
     Volume,
     Gpu,
     Folder,
     Leave,
 }
-const ITEMS: [Item; 9] =
-    [Item::Play, Item::Disc, Item::Files, Item::Rate, Item::Screen, Item::Volume, Item::Gpu, Item::Folder, Item::Leave];
+const ITEMS: [Item; 12] = [
+    Item::Play,
+    Item::Disc,
+    Item::Files,
+    Item::Size,
+    Item::Rate,
+    Item::Shadows,
+    Item::Filter,
+    Item::Screen,
+    Item::Volume,
+    Item::Gpu,
+    Item::Folder,
+    Item::Leave,
+];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Action {
@@ -142,6 +157,18 @@ fn step<T: PartialEq + Clone>(all: &[T], now: &T, by: isize) -> T {
     all[n.saturating_add_signed(by).min(all.len() - 1)].clone()
 }
 
+fn size_name([w, h]: [u32; 2]) -> String {
+    let more = match (w * 100 / h, [w, h]) {
+        (_, [1280, 720]) => ", as on the console",
+        (_, [1280, 800]) => ", Steam Deck",
+        (_, [3840, 2160]) => ", 4K",
+        (230..=245, _) => ", 21:9",
+        (350..=360, _) => ", 32:9",
+        _ => "",
+    };
+    format!("{w}x{h}{more}")
+}
+
 /// The end of a path tells more than its beginning.
 fn short(p: &Path, most: usize) -> String {
     let s = p.to_string_lossy();
@@ -228,6 +255,9 @@ impl App {
                 }
             }
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
+            (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
+            (Item::Shadows, by) => s.shadows = step(&SHADOWS, &s.shadows, by.unwrap_or(1)),
+            (Item::Filter, by) => s.filter = step(&FILTERS, &s.filter, by.unwrap_or(1)),
             (Item::Screen, _) => s.fullscreen = !s.fullscreen,
             (Item::Volume, Some(by)) => s.volume = s.volume.saturating_add_signed(by as i32 * 5).min(100),
             (Item::Gpu, by) => s.gpu = step(&self.gpus, &s.gpu, by.unwrap_or(1)),
@@ -262,7 +292,26 @@ impl App {
             Item::Rate => (
                 "Frame rate",
                 if s.rate == 30 { "30, as on the console".into() } else { format!("up to {}", s.rate) },
-                "The most pictures per second in missions. More than 30 is new and was only tried in the first missions.",
+                "The most pictures per second in missions. More than 30 is new and may still have faults.",
+            ),
+            Item::Size => (
+                "Resolution",
+                size_name(s.size),
+                "What the game is drawn with. More than your screen has makes edges smoother. Wide ones show more to the sides.",
+            ),
+            Item::Shadows => (
+                "Shadows",
+                match s.shadows {
+                    100 => "As on the console".into(),
+                    n if n < 100 => format!("Softer, {n} %"),
+                    n => format!("Sharper, {n} %"),
+                },
+                "Less is faster, more is sharper.",
+            ),
+            Item::Filter => (
+                "Texture filter",
+                if s.filter == 1 { "As on the console".into() } else { format!("{}x", s.filter) },
+                "Keeps ground and walls sharp in the distance. It costs little.",
             ),
             Item::Screen => (
                 "Window",
@@ -398,17 +447,17 @@ impl App {
         let painter = ui.painter().clone();
         let l = Look::new(&painter, ui.max_rect());
         let unit = l.rect(0.0, 0.0, 1.0, 1.0).width();
-        let mut y = 238.0;
+        let mut y = 212.0;
         let mut rows = Vec::new();
         for item in ITEMS {
             let h = match item {
-                Item::Play => 48.0,
-                Item::Disc | Item::Files => 52.0,
-                _ => 34.0,
+                Item::Play => 44.0,
+                Item::Disc | Item::Files => 46.0,
+                _ => 28.0,
             };
             rows.push(l.rect(MENU.0, y, MENU.1, h));
             // A little more room between the groups.
-            y += h + if matches!(item, Item::Play | Item::Files | Item::Gpu) { 12.0 } else { 2.0 };
+            y += h + if matches!(item, Item::Play | Item::Files | Item::Gpu) { 8.0 } else { 1.5 };
         }
         for (n, r) in rows.iter().enumerate() {
             let hit = ui.interact(*r, ui.scope_id().with(n), Sense::click());
@@ -420,7 +469,7 @@ impl App {
                 self.at = n;
                 let left = arrows(*r, unit)[0].right();
                 let back = hit.interact_pointer_pos().is_some_and(|p: Pos2| p.x < left);
-                let choices = matches!(ITEMS[n], Item::Rate | Item::Screen | Item::Volume | Item::Gpu);
+                let choices = !matches!(ITEMS[n], Item::Play | Item::Disc | Item::Files | Item::Folder | Item::Leave);
                 actions.push(match (choices, back) {
                     (true, true) => Action::Change(-1),
                     (true, false) => Action::Change(1),
@@ -452,10 +501,10 @@ impl App {
         l.fill(menu, Color32::from_black_alpha(150));
         l.frame(menu, ORANGE);
         if let Some(logo) = &self.logo {
-            let r = l.rect(MENU.0 + (MENU.1 - 264.0) / 2.0, 86.0, 264.0, 145.0);
+            let r = l.rect(MENU.0 + (MENU.1 - 218.0) / 2.0, 86.0, 218.0, 120.0);
             painter.image(logo.id(), r, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)), Color32::WHITE);
         } else {
-            l.wide(l.at(MENU.0 + MENU.1 / 2.0, 158.0), Align2::CENTER_CENTER, "NO SIGNAL", 26.0, DIM);
+            l.wide(l.at(MENU.0 + MENU.1 / 2.0, 146.0), Align2::CENTER_CENTER, "NO SIGNAL", 26.0, DIM);
         }
         for (n, r) in rows.iter().enumerate() {
             self.row(&l, *r, n);
@@ -490,23 +539,9 @@ impl eframe::App for App {
     }
 }
 
-/// A sight on dark ground.
 fn icon() -> egui::IconData {
-    let size = 64u32;
-    let color = |n: u32| {
-        let at = |v: u32| (v as f32 + 0.5) / size as f32 * 2.0 - 1.0;
-        let (x, y) = (at(n % size), at(n / size));
-        let r = x.hypot(y);
-        let c = if (0.72..0.92).contains(&r) && x.abs() > 0.1 {
-            look::BLUE
-        } else if (0.2..0.6).contains(&r) && (x.abs() - y.abs()).abs() < 0.13 {
-            ORANGE
-        } else {
-            Color32::from_rgb(0x07, 0x10, 0x18)
-        };
-        c.to_array()
-    };
-    egui::IconData { rgba: (0..size * size).flat_map(color).collect(), width: size, height: size }
+    const SIDE: u32 = 64;
+    egui::IconData { rgba: mech_runtime::icon::picture(SIDE), width: SIDE, height: SIDE }
 }
 
 /// Returns the settings and the game, if the user started it. Whatever happens, the settings are saved when the window closes.
@@ -562,7 +597,7 @@ mod tests {
         };
         let middle = |app: &mut App, x: f32, item: Item| {
             // The places of the rows, as they are drawn.
-            let y = [262.0, 312.0, 366.0, 429.0, 465.0, 501.0, 537.0, 585.0, 621.0]
+            let y = [234.0, 287.0, 334.5, 379.5, 409.0, 438.5, 468.0, 497.5, 527.0, 556.5, 592.5, 622.0]
                 [ITEMS.iter().position(|i| *i == item).unwrap()];
             click(app, x, y);
             assert_eq!(ITEMS[app.at], item);
@@ -570,11 +605,15 @@ mod tests {
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 905.0, Item::Rate);
+        middle(&mut app, 1200.0, Item::Size);
+        middle(&mut app, 905.0, Item::Shadows);
+        middle(&mut app, 1200.0, Item::Filter);
         middle(&mut app, 1200.0, Item::Screen);
         middle(&mut app, 905.0, Item::Volume);
         // Without files nothing starts.
         middle(&mut app, 800.0, Item::Play);
         assert_eq!((app.settings.rate, app.settings.fullscreen, app.settings.volume), (60, true, 95));
+        assert_eq!((app.settings.size, app.settings.shadows, app.settings.filter), ([1280, 800], 50, 2));
         assert!(app.game.is_none());
     }
 
@@ -585,6 +624,7 @@ mod tests {
         assert_eq!(step(&RATES, &120, 1), 120);
         // A value from the file that is none of them.
         assert_eq!(step(&RATES, &75, 1), 60);
+        assert_eq!([size_name([3440, 1440]), size_name([1920, 1080])], ["3440x1440, 21:9", "1920x1080"]);
         assert_eq!(short(Path::new("abcdefgh"), 5), "…efgh");
     }
 }

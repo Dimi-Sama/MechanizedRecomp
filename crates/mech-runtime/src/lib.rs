@@ -2,9 +2,11 @@
 //!
 //! What is missing stops the program and is named. Nothing pretends to have worked.
 
+mod aspect;
 mod canvas;
 mod fault;
 mod hle;
+pub mod icon;
 mod input;
 mod launcher;
 mod leave;
@@ -14,7 +16,10 @@ mod mem;
 mod processor;
 mod profile;
 mod rate;
+mod room;
 mod rsx;
+mod screen;
+pub use screen::parse_size;
 mod search;
 mod sound;
 mod spu;
@@ -45,7 +50,8 @@ pub struct Config {
     pub options: Options,
 }
 
-/// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN` and `MECH_GPU` in the environment win over it.
+/// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN`, `MECH_GPU`, `MECH_SIZE`,
+/// `MECH_SHADOWS` and `MECH_ANISOTROPY` in the environment win over it.
 #[derive(Default)]
 pub struct Options {
     /// The most pictures per second, or `None` for the console's way.
@@ -55,6 +61,12 @@ pub struct Options {
     pub quieter: u32,
     /// Part of the name of the graphics processor, or nothing for the fastest kind.
     pub gpu: String,
+    /// Pixels of the picture, or `None` for the console's 1280x720.
+    pub picture: Option<[u32; 2]>,
+    /// Pixels along a side of shadow maps, in percent of the console's.
+    pub shadows: Option<u32>,
+    /// The least anisotropic filtering for textures with smaller versions, or 0 for the program's own.
+    pub anisotropy: u32,
 }
 static OPTIONS: OnceLock<Options> = OnceLock::new();
 fn options() -> &'static Options {
@@ -80,13 +92,17 @@ pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
     mech_video::prefer(&config.options.gpu);
     let _ = OPTIONS.set(config.options);
+    screen::start();
     let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
     let mut executable = read(&config.executable)?;
     rate::adjust(&mut executable);
+    room::adjust(&mut executable);
     let look = look::adjust(&mut executable);
+    let aspect = aspect::adjust(&mut executable);
     let linked = prx::link(Elf::parse(executable)?, &modules)?;
     let elf = &linked.elf;
     look::expect(elf, &look);
+    aspect::expect(elf, aspect);
     // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
     let forget = std::env::var_os("MECH_FORGET").is_some();
     let kept = config.data.join("cache/program.bin");

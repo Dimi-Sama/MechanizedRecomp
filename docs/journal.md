@@ -558,3 +558,73 @@ The reports of `MECH_SPU_PLACES=check` about results written ahead (568 and 812 
 made. None of the 1.2 to 1.7 million after that differs.
 
 `turns` now prints the median and the quartiles of the time per picture.
+
+## 2026-12-25, afternoon: through the story by script, and Vulkan's own checks
+
+**A tour.** A script now opens every mission the map marks as new, takes pictures of the briefing, the start and some seconds of moving and
+shooting, and then ends the mission as won, with the event that a debugging command of the game itself sends. Report, rewards, unlocked
+missions and saves are the game's own. So this shows that missions load, draw, run and end; it does not show that they can be played through.
+All of it ran with `MECH_RATE=60`. Over twenty missions of the first five chapters went by like this, and what could be seen of them looks right.
+
+**The game stopped after one mission,** with the message of its sound library that there is no memory left. This had been seen before after a lost mission, and
+was made unlikely by a disk as slow as the console's. The game keeps 10 MB of the graphics chip's memory for sounds, and those of the menus
+come while those of the mission are still there, or the other way round. A first try gave them the two megabytes that the console has left. To provoke
+the stop, the disk was made ten times faster (`MECH_DISK=500`) for a route of five missions. With 10 MB the game stopped at the fifth, and with 12 MB
+already at the fourth, by the same message. So 12 were not enough. Now it is 18 MB, six of which no console has (`room.rs`). The same route
+then went through, and at its fullest the memory held 12.2 MB.
+
+**Vulkan's validation layers** were run on this renderer for the first time (`MECH_VALIDATE`), through the menus and the tour. They found two things:
+- A draw that reads the depth it is also drawn over got the image itself instead of a copy, if it was the first one of its pass, or if copying for another
+  texture had ended the pass. The image was then in the wrong state while it was read, which a driver may answer with anything, a lost device
+  included. Whether that was the cause of the one lost device cannot be told. Now the targets of a draw are known before its textures are looked up.
+- Programs without any output, for shadow maps, had one that did nothing and was declared in a way Vulkan does not allow. It is gone.
+Nothing has been reported since, also not with the checks of synchronization, in the menus and two missions with everything below.
+
+**Copies of depth.** Smoke and dust compare themselves with what is behind them, so they read the depth they are drawn over, and need a copy of it. Every such
+draw made a new one, up to 97 in a picture, although none of them changes depth. The copy now stays until something writes depth. In a paused mission
+with smoke that is 5 copies instead of 62 for each picture. The pause menu's noise moves by itself; all other points (766,720 of 921,600) are equal both ways, though
+the pause darkens them. The time is the same on the development computer, 5.00 and 4.95 ms, and 5.54 and 5.50 ms on its small cores: neither limits
+drawing. It may help a small graphics chip; that has to be seen on one.
+
+The layers froze at first: the build of them that was tried has a fault in its locks. Another build works. Vulkan ignores such
+layers for programs with an administrator's rights.
+
+**Depth that nothing has drawn** (texture format 0x90) is now read from memory, and can be compared with like other shadow maps. The game asks for it once, for
+the first picture after the menus appear; until now it got an empty texture there.
+
+**An icon** for the programs and their windows, drawn by a few lines of code (`icon.rs`).
+
+## 2026-12-25, evening: other sizes and shapes of the picture, and the Steam Deck again
+
+**Resolution.** The game's targets can have any size now, from 480x360 to 7680x4320, and shadow maps too (`scale.rs`). Sizes were changed while the game ran, in the
+world menu and in a test fight of a UNAC, from 854x480 to 3840x2160. The size of shadow maps is a setting of its own, and so is the texture filter.
+
+**21:9, 32:9 and 16:10.** One function of the game sets up all cameras. It now gets the shape of the user's picture (`aspect.rs`), so the view is wider and nothing at the
+sides is left out. For 16:10 it opens the view up and down instead. Flat things were stretched then. They are drawn into the middle, with these exceptions, each found by looking:
+- Areas and patterns that touch an edge go on to the real edge. Some begin one pixel too late, which counts as touching.
+- Movies keep their shape. They are told apart by the order of their colour channels.
+- A machine in a frame of the workshop has a viewport of its own, which moves with the frame.
+- Lines of the pause menu that the game keeps outside of the picture stay outside.
+
+Frames around enemies follow the world but are drawn flat. Their place was found by looking for the numbers of one frame in memory: a function that turns a place in the
+world into one in the picture. It is told that the picture is larger than the middle.
+
+**A workshop that loaded forever.** On the Deck, choosing a UNAC got stuck in five of six tries, at a thread that waited for an SPU's message. The runtime looked for a free port and
+then took it, without a lock over both. A log showed port 22 given to two queues within 1.7 microseconds; the first one never got its message. This could happen on
+any computer. The search and the taking are one step now, and three of three tries went through to the fight.
+
+Vulkan's validation layer had nothing to say about a test fight that went through 3440x1440, 5120x1440, 1280x800, 3840x2160 and 854x480 with shadows of 50, 200 and 300 %.
+
+**Speed on the Steam Deck** (power limit 15 W, full screen, 5 seconds each, nothing but the desktop and Steam beside it):
+
+| Start of the first mission | ms | Pictures/s |
+|---|---|---|
+| 854x480 | 9.9 | 101 |
+| 1280x720 | 10.0 | 100 |
+| 1280x800 | 10.7 | 94 |
+| 1920x1080 | 11.1 | 90 |
+| 1280x800, shadows 50 % | 10.8 | 93 |
+| 1280x800, shadows 200 % | 10.8 | 93 |
+
+On 2026-12-24 the same view took 26.8 ms. In a UNAC's test fight at 1280x800 it was 13.9, 13.7 and 13.5 ms in three runs (72 to 74 pictures/s), and 16.4 ms (61/s) in
+one stretch at 854x480. The resolution hardly matters: the drawing thread waits for the game for 5 of those 14 ms, so the game's own work sets the limit in fights. 90 there needs 11.1 ms.

@@ -4,7 +4,8 @@
 
 - Only the USA version has been started. The way through the first mission, team creation, the world menu, the workshop with
   its shop, the first story mission to its end, the start of the second and the AC test has been seen. The first mission was won
-  by a script whose armour was held in memory, not by playing.
+  by a script whose armour was held in memory, not by playing. Over twenty missions of the first five chapters were opened, moved in
+  for a minute and ended as won by an event sent into the game, so nobody knows yet whether each can be played through.
 - Movies: only what the 25 on the disc use is written (progressive MPEG-2, sound without compression). Only the ones of the
   tutorial and the prologue have been seen where they belong.
 - No online play, voice, microphone or camera.
@@ -23,8 +24,8 @@
   and draws with them again in the same frame would see the old ones the second time. Nothing like that has been seen yet.
 - An SPU program that writes over instructions it is just running notices it only when it comes to a new region. Programs that
   load code and then jump to it are not affected.
-- The Vulkan device was lost once, for a reason that is not known.
-- The Vulkan validation layers have not been run on the current renderer.
+- The Vulkan device was lost once, for a reason that is not known. Since then a fault was found and corrected that may have done it (see the
+  journal, 2026-12-25, afternoon).
 
 ## Speed
 
@@ -35,10 +36,12 @@
 - RecompLauncher is told about trophies. This was tried on Windows with a stand-in for it, not with the program itself, whose
   achievements are only open to testers so far. The way over a socket, for Linux, has only been compiled.
 - `MECH_RATE` changes a few instructions of the game before it is compiled (`crates/mech-runtime/src/rate.rs`). It has been tried
-  in the first mission only. Anything in missions that counts pictures instead of time would run too fast; nothing like that
+  for a minute each in over twenty missions, which a script ended. Anything in missions that counts pictures instead of time would run too fast; nothing like that
   has been seen yet. The heaviest view reached 64 to 83 pictures a second on the development computer.
-- The disk is made as slow as a console's, because the game counts on it when it changes its sounds. If a picture takes more than
-  some 60 ms just after a lost mission, it could still stop with a message about sound memory. `MECH_DISK` changes the speed.
+- Resolutions, 21:9, 32:9 and 16:10 have been looked at in the menus, the workshop, a movie, a briefing, two missions and a test
+  fight, not in the whole game. In wide pictures a few bars of menus end where the 16:9 picture does. Photos are still 1280x720.
+- The disk is made as slow as a console's, because the game counts on it when it changes its sounds. `MECH_DISK` changes the speed. The game
+  also gets 18 MB for its sounds instead of 10 (`crates/mech-runtime/src/room.rs`), because it ran out of them after missions.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
 - Before Linux 6.7 every texture is read again for each picture and all vertices are copied for each draw, because there the

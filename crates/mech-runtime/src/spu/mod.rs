@@ -367,18 +367,22 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
             t.queues.lock().unwrap().retain(|q| q.0 != a[1]);
         }
         251 => {
-            // The first port from the allowed set that is free in every thread.
+            // The first port from the allowed set that is free in every thread. The group stays locked until the port is
+            // taken: two threads that connect at the same time must not get the same one.
             let (g, q) = (lv2::get::<Group>(a[0])?, lv2::get::<EventQueue>(a[1])?);
-            let members: Vec<_> = g.threads.lock().unwrap().iter().flatten().cloned().collect();
-            let free = |p: u32| long[2] >> p & 1 != 0 && members.iter().all(|t| t.port(p).is_none());
+            let members = g.threads.lock().unwrap();
+            let members = || members.iter().flatten();
+            let free = |p: u32| long[2] >> p & 1 != 0 && members().all(|t| t.port(p).is_none());
             let port = (0..64).find(|p| free(*p)).ok_or(lv2::EISCONN)?;
-            for t in members {
+            log(PORTS, || format!("port {port} goes to queue {:x}", a[1]));
+            for t in members() {
                 t.ports.lock().unwrap()[port as usize] = Some(q.clone());
             }
             mem::w8(a[3], port as u8);
         }
         252 => {
             let g = lv2::get::<Group>(a[0])?;
+            log(PORTS, || format!("port {} goes nowhere", a[1]));
             for t in g.threads.lock().unwrap().iter().flatten() {
                 *t.ports.lock().unwrap().get_mut(a[1] as usize).ok_or(EINVAL)? = None;
             }
@@ -388,6 +392,8 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
     Ok(())
 }
 
+/// Instead of an SPU in the log, for what happens to the ports of a whole group.
+const PORTS: u32 = 15;
 pub use unit::{LIBRARY, hurry, last_command, log, remember};
 
 /// Says where every SPU thread is, for the report when the program stops.
@@ -411,7 +417,7 @@ pub fn describe() {
             ("user.bin", 0x3000..0x3c00),
             ("data.bin", 0x1b0..0x240),
             ("system.bin", 0x2800..0x2801),
-            ("sounds.bin", 0xced0..0xcf70),
+            ("sounds.bin", 0xced0..0xcff0),
         ] {
             let all: Vec<u8> = range.flat_map(part).collect();
             let _ = std::fs::write(std::path::Path::new(&folder).join(name), all);

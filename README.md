@@ -36,7 +36,19 @@ Started from RecompLauncher, the game also tells it about trophies (`crates/mech
 [Recomp Achievements](https://github.com/elripalda/RecompAchievements).
 
 Missions run at 30 pictures per second, as on the console. `MECH_RATE=60` in the environment allows up to 60, or any other number
-up to 1000; the game keeps its speed. This is new and has only been tried in the first mission.
+up to 1000; the game keeps its speed. It has been tried for a minute each in over twenty missions, but nobody has played with it from start to end.
+
+The launcher sets how the game looks. Without a choice it looks as on the console.
+
+| Setting | In `settings.toml` | For one start |
+|---|---|---|
+| Resolution, 854x480 to 3840x2160; the file takes any size from 480x360 to 7680x4320 | `resolution = "1280x800"` | `MECH_SIZE=1280x800` |
+| Sharpness of shadows in percent, 25 to 400 | `shadows = 100` | `MECH_SHADOWS=100` |
+| Texture filter, 1 to 16 | `filtering = 1` | `MECH_ANISOTROPY=1` |
+
+Wide pictures, like 21:9 and 32:9, show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below.
+Menus and the display in fights keep their shape in the middle, and movies have black borders. A resolution above the screen's makes
+edges smoother.
 
 | Pad | Keyboard | Pad | Keyboard |
 |---|---|---|---|

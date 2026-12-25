@@ -101,6 +101,11 @@ impl Description {
         Some(self.face_bytes()? * self.faces())
     }
 
+    /// Whether it holds depth, which units compare with or read as a colour.
+    pub fn is_depth(&self) -> bool {
+        matches!(self.format, 0x90..=0x93)
+    }
+
     /// Host format, and which of its channels the chip's A, R, G, B come from.
     pub fn host(&self) -> Option<(Format, [ComponentSwizzle; 4])> {
         use ComponentSwizzle as C;
@@ -117,6 +122,7 @@ impl Description {
             0x87 => (Format::BC2_UNORM_BLOCK, plain),
             0x88 => (Format::BC3_UNORM_BLOCK, plain),
             0x8b => (Format::R8G8_UNORM, [C::G, C::R, C::G, C::R]),
+            0x90 => (Format::D32_SFLOAT, plain),
             0x94 => (Format::R16_UNORM, [C::R, C::ONE, C::R, C::ONE]),
             0x95 => (Format::R16G16_UNORM, [C::G, C::R, C::G, C::R]),
             0x97 => (Format::R5G5B5A1_UNORM_PACK16, plain),
@@ -190,6 +196,11 @@ impl Description {
                     .flat_map(|c| [c[1] & 15, c[1] >> 4, c[0] & 15, c[0] >> 4].map(|n| n * 17))
                     .collect();
             }
+            // 24 bits of depth, then 8 of stencil, which sampling does not see.
+            0x90 => d.chunks_exact_mut(4).for_each(|c| {
+                let v = u32::from_be_bytes([0, c[0], c[1], c[2]]);
+                c.copy_from_slice(&(v as f32 / 0xff_ffff as f32).to_le_bytes());
+            }),
             0x85 | 0x9b | 0x9c | 0x9e => d.chunks_exact_mut(4).for_each(<[u8]>::reverse),
             _ => d.chunks_exact_mut(2).for_each(|c| c.swap(0, 1)),
         }
@@ -284,6 +295,14 @@ mod tests {
         let t = flat(0x81, 4, 2, 1);
         let l = t.decode(&[0, 1, 2, 3, 4, 5, 6, 7]).unwrap();
         assert_eq!(l[0].data, [0, 1, 4, 5, 2, 3, 6, 7]);
+    }
+
+    #[test]
+    fn depth_loses_its_stencil() {
+        let l = flat(0x90, 2, 1, 1).decode(&[0xff, 0xff, 0xff, 0x12, 0x80, 0, 0, 0xff]).unwrap();
+        let v: Vec<f32> = l[0].data.chunks_exact(4).map(|c| f32::from_le_bytes(c.try_into().unwrap())).collect();
+        assert_eq!(v[0], 1.0);
+        assert_eq!((v[1] * 16777215.0).round(), 8388608.0);
     }
 
     #[test]

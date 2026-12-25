@@ -51,10 +51,23 @@
 - Textures are read again when a page of theirs was written. Windows tells which; elsewhere a digest does.
 - What is missing stops the program with its name, or prints a note if only the picture suffers.
 
+## Size and shape of the picture
+
+The game draws 1280x720 and counts everything in those pixels. `mech-video` gives its targets other sizes (`scale.rs`): what has the
+picture's shape follows the resolution, large square depth targets follow the setting for shadows, and all else stays. Viewports,
+scissors, copies and pixel counts are converted where they are recorded.
+
+Other shapes than 16:9 need the game itself (`crates/mech-runtime/src/aspect.rs`). Two of its instructions are replaced before it is
+compiled: one gives every camera the shape of the picture, so that culling is right too, and one tells the game that its picture
+goes on outside of the middle, so that frames stay around their enemies. Flat things are recognised in `pipeline.rs` by their
+matrix and moved to the middle. What reaches an edge of the 16:9 picture and has no picture on it is stretched to the edge of
+the real one.
+
 Settings for looking inside are environment variables: `MECH_STATS` (times per picture), `MECH_PROFILE=file` (where threads
 spend time), `MECH_TRACE` (library calls), `MECH_CONTROL=file` (scripted input, pictures, recorded frames), `MECH_HEADLESS`,
 `MECH_FORGET` (neither read nor write the cache; with `MECH_PROFILE`, SPU instructions are only named for regions made in the
-same run), `MECH_SPU_WAIT` (SPU programs wait for their code), `MECH_SPU_PLACES=check` (native parts of SPU programs, compared with the program). The control file can also find numbers in memory and hold them, for
+same run), `MECH_SPU_WAIT` (SPU programs wait for their code), `MECH_SPU_PLACES=check` (native parts of SPU programs, compared with the program), `MECH_VALIDATE` (Vulkan's validation layers, which
+have to be installed and are ignored for programs with an administrator's rights). The control file can also find numbers in memory and hold them, for
 tests of what comes after a fight. A run that does so says it in its log.
 
 ## How correctness is checked

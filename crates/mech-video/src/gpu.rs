@@ -330,6 +330,7 @@ impl Gpu {
             .usage(usage);
         let aspect = match format {
             vk::Format::D32_SFLOAT_S8_UINT => vk::ImageAspectFlags::DEPTH | vk::ImageAspectFlags::STENCIL,
+            vk::Format::D32_SFLOAT => vk::ImageAspectFlags::DEPTH,
             _ => vk::ImageAspectFlags::COLOR,
         };
         // SAFETY: the memory piece fits the image's needs.

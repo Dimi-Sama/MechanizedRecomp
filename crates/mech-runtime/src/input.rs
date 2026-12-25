@@ -197,6 +197,15 @@ fn follow(path: &str) {
                 }
                 ["rate", ..] => crate::hle::gcm::LIMIT
                     .store(number(1, 0.0).clamp(0.0, 1000.0) as u64, std::sync::atomic::Ordering::Relaxed),
+                ["size", w, h, ..] => {
+                    let size = crate::screen::parse_size(&format!("{w}x{h}"));
+                    let q = mech_video::quality();
+                    mech_video::set_quality(mech_video::Quality { picture: size.unwrap_or(q.picture), ..q })
+                }
+                ["shadows", ..] => mech_video::set_quality(mech_video::Quality {
+                    shadows: number(1, 100.0).clamp(25.0, 400.0) as u32,
+                    ..mech_video::quality()
+                }),
                 ["refresh", ..] => crate::hle::gcm::REFRESH.store(
                     (number(1, 59.94).clamp(10.0, 1000.0) * 1000.0) as u64,
                     std::sync::atomic::Ordering::Relaxed,
@@ -210,12 +219,15 @@ fn follow(path: &str) {
                     }
                 }
                 // Rounds, seconds: takes turns with and without the parts of SPU programs that are done natively, or with
-                // `record` after that, the recording thread, and says how long a picture takes: the middle one of all
+                // `record` after that, the recording thread, or with `copies`, copies of depth that last, and says how long a picture takes: the middle one of all
                 // rounds, and between which times half of them are. Other programs disturb some rounds.
                 ["turns", ..] => {
                     use std::sync::atomic::Ordering;
-                    let record = words.get(3) == Some(&"record");
-                    let what = if record { &mech_video::record::APART } else { &crate::spu::NATIVE };
+                    let what = match words.get(3) {
+                        Some(&"record") => &mech_video::record::APART,
+                        Some(&"copies") => &mech_video::COPIES_LAST,
+                        _ => &crate::spu::NATIVE,
+                    };
                     let flips = || crate::hle::gcm::FLIPS.load(Ordering::Relaxed);
                     let mut all = [const { Vec::new() }; 2];
                     for n in 0..number(1, 8.0) as usize * 2 {
@@ -237,6 +249,7 @@ fn follow(path: &str) {
                     eprintln!("turns: a picture takes {without} without, {with} with");
                 }
                 ["native", on] => crate::spu::NATIVE.store(on != "0", std::sync::atomic::Ordering::Relaxed),
+                ["copies", on] => mech_video::COPIES_LAST.store(on != "0", std::sync::atomic::Ordering::Relaxed),
                 ["record", on] => {
                     mech_video::record::APART.store(on != "0", std::sync::atomic::Ordering::Relaxed);
                 }

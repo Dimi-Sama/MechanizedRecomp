@@ -546,17 +546,19 @@ fn depth_bits(d: f32) -> vec4f {{
     for n in (1..14).filter(|n| inputs >> n & 1 != 0) {
         let _ = writeln!(s, "@location({n}) p{n}: vec4f,");
     }
-    s.push_str("}\nstruct Out {\n");
+    s.push_str("}\n");
+    // A program that only draws depth gives nothing back.
+    let nothing = results.is_empty() && !depth;
+    if !nothing {
+        s.push_str("struct Out {\n");
+    }
     for (t, _) in &results {
         let _ = writeln!(s, "@location({t}) c{t}: vec4f,");
     }
     if depth {
         s.push_str("@builtin(frag_depth) depth: f32,\n");
     }
-    if results.is_empty() && !depth {
-        s.push_str("@builtin(sample_mask) all: u32,\n");
-    }
-    s.push_str("}\n@fragment fn main(in: In) -> Out {\n");
+    s.push_str(if nothing { "@fragment fn main(in: In) {\n" } else { "}\n@fragment fn main(in: In) -> Out {\n" });
     if inputs & 1 != 0 {
         s.push_str("let wpos = vec4f(in.position.xy * px.wpos.xy + px.wpos.zw, in.position.zw);\n");
     }
@@ -577,15 +579,14 @@ fn depth_bits(d: f32) -> vec4f {{
     }
     s.push_str("var cc0 = vec4f();\nvar cc1 = vec4f();\n");
     let mut end = String::new();
-    end.push_str("var o: Out;\n");
+    if !nothing {
+        end.push_str("var o: Out;\n");
+    }
     for (t, r) in &results {
         let _ = writeln!(end, "o.c{t} = {r};");
     }
     if let Some(r) = deep {
         let _ = writeln!(end, "o.depth = {r}.z;");
-    }
-    if results.is_empty() && !depth {
-        end.push_str("o.all = 0xffffffffu;\n");
     }
     if key.alpha != 0
         && let Some((_, r)) = results.first()
@@ -598,7 +599,7 @@ fn depth_bits(d: f32) -> vec4f {{
         };
         let _ = writeln!(end, "if !({pass}) {{ discard; }}");
     }
-    end.push_str("return o;\n");
+    end.push_str(if nothing { "return;\n" } else { "return o;\n" });
     s.push_str(&w.out.replace(RETURN, &end));
     s.push_str(&end);
     s.push_str("}\n");

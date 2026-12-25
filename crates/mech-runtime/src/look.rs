@@ -5,6 +5,9 @@
 //! when the game's graphics library locks a texture, which it does before the program may touch the pixels. There is an
 //! instruction without effect in that function, after the address of the pixels is known. It becomes a system call that
 //! no other place in the program makes, and is recognised by its own address.
+//!
+//! The library also locks a texture when it only wants to know where it is, to have the chip copy from there. The game does
+//! that for a whole picture every time it draws a fight, so this caller is told apart from the others.
 
 use crate::{mem, rsx};
 use mech_elf::{Elf, PT_LOAD};
@@ -20,6 +23,14 @@ const SC: u32 = 0x4400_0002;
 const JUMP: usize = 0xa0;
 const BEHIND: u32 = 0x4bff_ff64;
 const THERE: u32 = 0x4bff_ff60;
+/// Where that function keeps its return address, counted from the stack pointer.
+const BACK: u32 = 0xe0;
+/// What the caller that wants no pixels does after a lock: nothing, then a branch to [`DESCRIBE`] if it worked.
+const WORKED: [u32; 3] = [0x6000_0000, 0x5463_063e, 0x2f83_0000];
+/// `bne cr7`, without the distance.
+const BRANCH: u32 = 0x409e_0000;
+/// It puts the address into a description of a texture for the chip.
+const DESCRIBE: [u32; 6] = [0x8121_0074, 0x2f89_0000, 0x419e_0110, 0x815b_0038, 0x3800_0000, 0x2b8a_0084];
 /// Guest addresses of the system calls. The USA version has the function twice.
 static AT: OnceLock<Vec<u32>> = OnceLock::new();
 
@@ -57,15 +68,38 @@ pub fn locked(c: &Cpu, pc: u32) -> bool {
     let out = c.gpr[20] as u32;
     let (pitch, pixels) = (mem::r32(out), mem::r32(out + 4));
     let offset = pixels.wrapping_sub(rsx::LOCAL);
-    if offset < rsx::LOCAL_SIZE && pitch > 0 {
+    if offset < rsx::LOCAL_SIZE && pitch > 0 && !only_for_the_chip(mem::r64(c.gpr[1] as u32 + BACK) as u32, mem::r32) {
         rsx::show(offset, pitch);
     }
     true
 }
 
+/// Whether the caller to which a lock returns at `back` only hands the address to the graphics chip.
+fn only_for_the_chip(back: u32, word: impl Fn(u32) -> u32) -> bool {
+    let is = |at: u32, code: &[u32]| (at..).step_by(4).zip(code).all(|(a, w)| word(a) == *w);
+    let branch = back + 4 * WORKED.len() as u32;
+    is(back, &WORKED) && word(branch) & 0xffff_0003 == BRANCH && {
+        let distance = (word(branch) & 0xfffc) as i16;
+        is(branch.wrapping_add_signed(distance as i32), &DESCRIBE)
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_one_caller_wants_no_pixels() {
+        // The branch goes back, as in the game, over one other word.
+        let words = [&DESCRIBE[..], &[7], &WORKED, &[BRANCH | (-40i16 as u16 as u32)], &[8]].concat();
+        let ask = |words: &[u32]| only_for_the_chip(28, |a| words.get(a as usize / 4).copied().unwrap_or(0));
+        assert!(ask(&words));
+        for n in (0..words.len()).filter(|n| ![6, 11].contains(n)) {
+            let mut other = words.clone();
+            other[n] ^= 0x10;
+            assert!(!ask(&other), "word {n}");
+        }
+    }
 
     #[test]
     fn both_ways_out_pass_the_system_call() {

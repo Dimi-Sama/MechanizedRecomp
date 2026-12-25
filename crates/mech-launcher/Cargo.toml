@@ -22,6 +22,9 @@ windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"
 
+[build-dependencies]
+png = "0.18"
+
 [[bin]]
 name = "MechanizedRecomp"
 path = "src/main.rs"

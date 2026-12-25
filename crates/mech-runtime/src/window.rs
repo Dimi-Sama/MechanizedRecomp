@@ -1,14 +1,14 @@
 //! The host window. Its event loop has the process's first thread, which some systems demand.
 
 use crate::hle::osk;
-use crate::{exit_process, input, stop};
+use crate::{exit_process, icon, input, stop};
 use std::sync::OnceLock;
 use winit::application::ApplicationHandler;
 use winit::event::{ElementState, WindowEvent};
 use winit::event_loop::{ActiveEventLoop, ControlFlow, EventLoop};
 use winit::keyboard::{KeyCode, PhysicalKey};
 use winit::raw_window_handle::{HasDisplayHandle, HasWindowHandle};
-use winit::window::{Fullscreen, Window, WindowId};
+use winit::window::{Fullscreen, Icon, Window, WindowId};
 
 struct Handles(mech_video::Window);
 // SAFETY: the window lives until the process ends, and Vulkan may use its handles on any thread.
@@ -43,9 +43,13 @@ impl ApplicationHandler for App {
             return;
         }
         let full = crate::options().fullscreen || std::env::var_os("MECH_FULLSCREEN").is_some();
+        // As high as the console's picture, but not wider than most screens.
+        let [w, h] = mech_video::quality().picture.map(f64::from);
+        let high = f64::min(720.0, 1800.0 * h / w);
         let attributes = Window::default_attributes()
             .with_title(&self.title)
-            .with_inner_size(winit::dpi::LogicalSize::new(1280, 720))
+            .with_window_icon(Icon::from_rgba(icon::picture(64), 64, 64).ok())
+            .with_inner_size(winit::dpi::LogicalSize::new(high * w / h, high))
             .with_fullscreen(full.then_some(Fullscreen::Borderless(None)));
         let w = events.create_window(attributes).unwrap_or_else(|e| stop(&format!("no window: {e}")));
         let (Ok(display), Ok(window)) = (w.display_handle(), w.window_handle()) else {

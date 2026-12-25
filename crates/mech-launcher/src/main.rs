@@ -117,6 +117,9 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         fullscreen: s.fullscreen || big_picture(),
         quieter: 100 - s.volume,
         gpu: s.gpu,
+        picture: Some(s.size),
+        shadows: Some(s.shadows),
+        anisotropy: s.filter,
     };
     let Err(e) = mech_runtime::run(mech_runtime::Config {
         disc: s.disc,

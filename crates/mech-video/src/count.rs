@@ -116,7 +116,8 @@ impl Renderer {
         let parts = self.counts.parts.entry(count).or_default();
         parts.push(None);
         let part = parts.len() - 1;
-        self.now().queries.push((count, part));
+        let [across, down] = self.pass_scale();
+        self.now().queries.push((count, part, across * down));
         self.counts.open = Some(n);
     }
     pub(crate) fn end_query(&mut self) {
@@ -144,9 +145,10 @@ impl Renderer {
             unsafe {
                 self.gpu.device.get_query_pool_results(f.query_pool, 0, &mut found, vk::QueryResultFlags::empty())?
             };
-            for ((count, part), v) in std::mem::take(&mut self.frames[n].queries).into_iter().zip(found) {
+            for ((count, part, scale), v) in std::mem::take(&mut self.frames[n].queries).into_iter().zip(found) {
                 if let Some(p) = self.counts.parts.get_mut(&count) {
-                    p[part] = Some(v);
+                    // In the program's pixels, but what is seen stays seen.
+                    p[part] = Some(((v as f32 / scale) as u32).max((v != 0) as u32));
                 }
             }
         }

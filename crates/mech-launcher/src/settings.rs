@@ -5,12 +5,33 @@ use std::path::{Path, PathBuf};
 use toml::Value;
 
 pub const RATES: [u32; 4] = [30, 60, 90, 120];
+/// Smaller ones first. 1280x720 is the console's and 1280x800 the Steam Deck's.
+pub const SIZES: [[u32; 2]; 12] = [
+    [854, 480],
+    [1280, 720],
+    [1280, 800],
+    [1600, 900],
+    [1920, 1080],
+    [1920, 1200],
+    [2560, 1080],
+    [2560, 1440],
+    [3840, 1080],
+    [3440, 1440],
+    [5120, 1440],
+    [3840, 2160],
+];
+/// Sharpness of shadows in percent of the console's.
+pub const SHADOWS: [u32; 5] = [50, 100, 150, 200, 300];
+pub const FILTERS: [u32; 5] = [1, 2, 4, 8, 16];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
     pub disc: PathBuf,
     pub files: PathBuf,
     pub rate: u32,
+    pub size: [u32; 2],
+    pub shadows: u32,
+    pub filter: u32,
     pub fullscreen: bool,
     pub volume: u32,
     pub gpu: String,
@@ -18,7 +39,17 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Settings {
         let none = PathBuf::new;
-        Settings { disc: none(), files: none(), rate: 30, fullscreen: false, volume: 100, gpu: String::new() }
+        Settings {
+            disc: none(),
+            files: none(),
+            rate: 30,
+            size: [1280, 720],
+            shadows: 100,
+            filter: 1,
+            fullscreen: false,
+            volume: 100,
+            gpu: String::new(),
+        }
     }
 }
 
@@ -36,6 +67,9 @@ impl Settings {
                 ("files", Some(v)) => s.files = v.into(),
                 ("gpu", Some(v)) => s.gpu = v.into(),
                 ("rate", _) => s.rate = number.filter(|n| (30..=1000).contains(n)).unwrap_or(s.rate),
+                ("resolution", Some(v)) => s.size = mech_runtime::parse_size(v).unwrap_or(s.size),
+                ("shadows", _) => s.shadows = number.filter(|n| (25..=400).contains(n)).unwrap_or(s.shadows),
+                ("filtering", _) => s.filter = number.filter(|n| (1..=16).contains(n)).unwrap_or(s.filter),
                 ("volume", _) => s.volume = number.map_or(s.volume, |n| n.min(100)),
                 ("fullscreen", _) => s.fullscreen = value.as_bool().unwrap_or(s.fullscreen),
                 _ => {}
@@ -49,8 +83,14 @@ impl Settings {
         let path = |p: &Path| quoted(&p.to_string_lossy());
         format!(
             "\
-# The most pictures per second. 30 is as on the console. More has only been tried in the first mission.
+# The most pictures per second. 30 is as on the console. More is new.
 rate = {}
+# Width x height that the game is drawn with. 1280x720 is as on the console.
+resolution = {}
+# How sharp shadows are, in percent of the console's.
+shadows = {}
+# Sharper ground in the distance: 1 is as on the console, 16 is the most.
+filtering = {}
 fullscreen = {}
 # In percent.
 volume = {}
@@ -61,6 +101,9 @@ disc = {}
 files = {}
 ",
             self.rate,
+            quoted(&format!("{}x{}", self.size[0], self.size[1])),
+            self.shadows,
+            self.filter,
             self.fullscreen,
             self.volume,
             quoted(&self.gpu),
@@ -91,6 +134,9 @@ mod tests {
             disc: r#"C:\Games\new "quoted" é.iso"#.into(),
             files: "/home/me/files".into(),
             rate: 120,
+            size: [5120, 1440],
+            shadows: 200,
+            filter: 16,
             fullscreen: true,
             volume: 35,
             gpu: "Radeon".into(),
@@ -99,10 +145,27 @@ mod tests {
     }
 
     #[test]
+    fn recomp_launcher_offers_the_same() {
+        let theirs = include_str!("../../../recomplauncher.json");
+        let sizes = SIZES.map(|[w, h]| format!("\"resolution\": \"{w}x{h}\""));
+        let shadows = SHADOWS.map(|n| format!("\"shadows\": \"{n}\""));
+        let filters = FILTERS.map(|n| format!("\"filtering\": \"{n}\""));
+        for choice in sizes.iter().chain(&shadows).chain(&filters) {
+            assert!(theirs.contains(&format!("\"set\": {{ {choice} }}")), "{choice}");
+        }
+        // With and without quotes, because either may be written.
+        for line in ["resolution = \"1280x800\"", "resolution = 1280x800"] {
+            assert_eq!(Settings::parse(line).size, [1280, 800]);
+        }
+    }
+
+    #[test]
     fn a_bad_line_loses_only_itself() {
-        let s =
-            Settings::parse("disc = \"C:\\Users\\x.iso\"\nrate = fast\nvolume=250\n[oops\nfullscreen = true\nnew = 1");
+        let s = Settings::parse(
+            "disc = \"C:\\Users\\x.iso\"\nrate = fast\nresolution = \"big\"\nshadows = 0\nvolume=250\n[oops\nfullscreen = true\nnew = 1",
+        );
         assert_eq!(s.disc, Path::new(r"C:\Users\x.iso"));
         assert_eq!((s.rate, s.volume, s.fullscreen), (30, 100, true));
+        assert_eq!((s.size, s.shadows), ([1280, 720], 100));
     }
 }
