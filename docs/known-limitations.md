@@ -2,7 +2,8 @@
 
 ## The game
 
-- Only the USA version has been started. The way through the first mission, team creation, the world menu, the workshop with
+- The European version has been started, installed, and played by a script in French: first mission, saves, workshop, a trophy, and the UNAC test
+  fight. Its other languages were seen in one message each. Everything else here is about the USA version. The way through the first mission, team creation, the world menu, the workshop with
   its shop, the first story mission to its end, the start of the second and the AC test has been seen. The first mission was won
   by a script whose armour was held in memory, not by playing. Over twenty missions of the first five chapters were opened, moved in
   for a minute and ended as won by an event sent into the game, so nobody knows yet whether each can be played through.
@@ -56,8 +57,8 @@
 - Known differences from the console: `vrefp`/`vrsqrtefp` are exact instead of estimates; denormals are not flushed; FPSCR status
   bits are not set; NaN bits can differ; `stfs` rounds a value that is not a single, where the console truncates.
 - C++ exceptions and `longjmp` of the guest are not supported.
-- "Add to Steam" has not been pressed with a real Steam yet. What it writes was compared with copies of real lists. Steam from Flatpak
-  may not be allowed to see the launcher's folder. Gaming mode itself has not been tried, only the launcher's layout for it.
+- "Add to Steam" and playing in gaming mode worked for the user on a Steam Deck (2026-12-26). On Windows and with Steam from Flatpak or Snap, what
+  it writes was only compared with copies of real lists, and Steam from Flatpak may not be allowed to see the launcher's folder.
 - Of two controllers of the same kind, without Steam between, the wrong one may vibrate on Linux.
 - Vibration has been seen to arrive at a virtual controller on Linux. No real controller has been tried, and on Windows only the
   game's requests were seen.

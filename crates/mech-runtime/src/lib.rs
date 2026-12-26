@@ -120,7 +120,7 @@ pub fn run(config: Config) -> Result<Infallible> {
     look::expect(elf, &look);
     aspect::expect(elf, aspect);
     // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
-    let forget = std::env::var_os("MECH_FORGET").is_some();
+    let forget = std::env::var_os("MECH_FORGET").is_some() || mech_codegen::program::spoil();
     let cache = cache(&config.data);
     let kept = cache.join("program.bin");
     let sources: Vec<&[u8]> = modules.iter().map(|m| &m[..]).chain([&elf.data[..]]).collect();
@@ -168,6 +168,9 @@ pub fn run(config: Config) -> Result<Infallible> {
                 eprintln!("note: the next start has to compile again: {e:#}");
             }
         })?;
+    } else {
+        // This function stays until the program ends, and with it would the code, which is long.
+        drop(code);
     }
     let total = linked.imports.len();
     let written = hle::install(linked.imports);

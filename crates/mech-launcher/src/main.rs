@@ -22,7 +22,7 @@ const USAGE: &str = "\
 MechanizedRecomp                 opens the launcher
 MechanizedRecomp --play          starts the game at once
 MechanizedRecomp --prepare       checks the files, without a window
-  --game=<disc.iso>              the decrypted disc image, USA version
+  --game=<disc.iso>              the decrypted disc image, USA or European version
   --files=<folder>               the folder with the decrypted files
   --data=<folder>                where saves, settings, caches and logs go";
 
@@ -99,11 +99,12 @@ fn prepare(s: &Settings) -> ExitCode {
         ExitCode::from(WRONG_FILES)
     };
     println!("progress 0.1 Checking your disc image");
-    if let Err(why) = files::check_disc(&s.disc) {
-        return wrong("game", why);
-    }
+    let version = match files::check_disc(&s.disc) {
+        Ok(v) => v,
+        Err(why) => return wrong("game", why),
+    };
     println!("progress 0.5 Checking your decrypted files");
-    if let Err(why) = files::check_decrypted(&s.files) {
+    if let Err(why) = files::check_decrypted(&s.files).and_then(|f| f.executable(version).map(|_| ())) {
         return wrong("files", why);
     }
     println!("progress 1 Everything is there");
@@ -126,9 +127,12 @@ fn alone(data: &Path) -> std::io::Result<bool> {
 
 fn play(s: Settings, data: PathBuf) -> ExitCode {
     let found = files::check_disc(&s.disc).map_err(|why| format!("{}: {why}", s.disc.display()));
-    let found =
-        found.and_then(|()| files::check_decrypted(&s.files).map_err(|why| format!("{}: {why}", s.files.display())));
-    let found = match found {
+    let found = found.and_then(|version| {
+        let all = files::check_decrypted(&s.files);
+        let all = all.and_then(|f| f.executable(version).map(Path::to_path_buf).map(|e| (e, f)));
+        all.map_err(|why| format!("{}: {why}", s.files.display()))
+    });
+    let (executable, found) = match found {
         Ok(f) => f,
         Err(why) => {
             eprintln!("Error: {why}");
@@ -148,7 +152,7 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
     };
     let Err(e) = mech_runtime::run(mech_runtime::Config {
         disc: s.disc,
-        executable: found.executable,
+        executable,
         firmware: found.firmware,
         data,
         sdata: found.sdata,

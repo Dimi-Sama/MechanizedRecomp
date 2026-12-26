@@ -74,9 +74,15 @@ impl Counts {
         if let Some(a) = self.answers.get(&address).filter(|a| a.0 + SAME >= picture) {
             return a.1;
         }
-        let near = self.known.iter().filter(|k| are_near(place, &k.1));
         // The last one that was seen, if any was.
-        near.map(|k| k.2).reduce(|a, b| if b == 0 { a } else { b }).unwrap_or(SEEN)
+        let mut hidden = false;
+        for k in self.known.iter().rev().filter(|k| are_near(place, &k.1)) {
+            if k.2 != 0 {
+                return k.2;
+            }
+            hidden = true;
+        }
+        if hidden { 0 } else { SEEN }
     }
     /// The open query, which someone else ends.
     pub(crate) fn leave_open(&mut self) -> Option<u32> {

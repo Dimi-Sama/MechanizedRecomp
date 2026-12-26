@@ -1,6 +1,7 @@
 //! `settings.toml` in the data folder. Other programs, like RecompLauncher, and people edit it too, so each line is read by
 //! itself, and one that makes no sense only loses its own value.
 
+use crate::files::Version;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
@@ -23,8 +24,19 @@ pub const SIZES: [[u32; 2]; 12] = [
 /// Sharpness of shadows in percent of the console's.
 pub const SHADOWS: [u32; 5] = [50, 100, 150, 200, 300];
 pub const FILTERS: [u32; 5] = [1, 2, 4, 8, 16];
-/// The languages on the disc of the USA, as in the file and as they call themselves.
-pub const LANGUAGES: [(&str, &str); 3] = [("english", "English"), ("french", "Français"), ("spanish", "Español")];
+/// The languages of the game, as in the file and as they call themselves. The first three are on every disc, the others
+/// only on the European one.
+pub const LANGUAGES: [(&str, &str); 5] = [
+    ("english", "English"),
+    ("french", "Français"),
+    ("spanish", "Español"),
+    ("german", "Deutsch"),
+    ("italian", "Italiano"),
+];
+/// How many of them a disc has.
+pub fn languages(version: Option<Version>) -> usize {
+    if version == Some(Version::Usa) { 3 } else { LANGUAGES.len() }
+}
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {

@@ -4,7 +4,10 @@
 //! can see them (a call, a return, an instruction left to the interpreter), and only those that changed. They are read
 //! back only if they are used again before being written. The sets come from [`crate::effects`].
 
-use crate::effects::{CA, CR, CTR, Effects, FPR, LR, OV, REGS, SO, Set, VR, effects, interpreted, records};
+use crate::effects::{
+    CA, CR, CTR, Effects, FLAGS, FPR, LR, OV, REGS, SO, Set, VR, effects, interpreted, records, saves_flags,
+};
+use crate::needs::{self, Needs};
 use crate::run::{Callbacks, Thread};
 use cranelift_codegen::binemit::Reloc;
 use cranelift_codegen::ir::condcodes::{FloatCC, IntCC};
@@ -94,6 +97,10 @@ struct Step {
     op: Op,
     fx: Effects,
     dirty_before: Set,
+    /// What is written to the shared state before it.
+    flush: Set,
+    /// What has a meaning there when it runs. Contains all of `flush`.
+    meant: Set,
     live_after: Set,
 }
 
@@ -108,10 +115,39 @@ struct GuestBlock {
     dirty_in: Set,
     dirty_out: Set,
     live_in: Set,
+    /// What has a meaning at the start, here or in the shared state: read later, or by someone after this function.
+    wanted_in: Set,
+}
+
+/// What has to be in the shared state when control goes somewhere else. Without `Needs` that is all.
+#[derive(Clone, Copy)]
+struct Rules<'a> {
+    needs: Option<&'a Needs>,
+    function: u32,
+}
+impl Rules<'_> {
+    fn call(&self, target: Option<u32>) -> Set {
+        self.needs.map_or(Set::ALL, |n| n.at_call(target))
+    }
+    /// For any function, or one of the runtime, that returns to the caller of this one.
+    fn jump(&self) -> Set {
+        self.call(None) | self.done()
+    }
+    fn done(&self) -> Set {
+        self.needs.map_or(Set::ALL, |n| n.at_return(self.function))
+    }
+    /// For the interpreter or the runtime, which return to this function.
+    fn host(&self) -> Set {
+        self.needs.map_or(Set::ALL, |_| needs::host())
+    }
+    /// For the runtime, which returns to the caller of this function.
+    fn import(&self) -> Set {
+        self.host() | self.done()
+    }
 }
 
 /// Splits a function into blocks and computes the dirty and live sets.
-fn plan(f: &Function, code: &Code) -> Result<BTreeMap<u32, GuestBlock>, String> {
+fn plan(f: &Function, code: &Code, rules: Rules) -> Result<BTreeMap<u32, GuestBlock>, String> {
     let mut blocks = BTreeMap::new();
     for &start in &f.blocks {
         if start >= f.limit {
@@ -125,6 +161,7 @@ fn plan(f: &Function, code: &Code) -> Result<BTreeMap<u32, GuestBlock>, String> 
             dirty_in: Set::EMPTY,
             dirty_out: Set::EMPTY,
             live_in: Set::EMPTY,
+            wanted_in: Set::EMPTY,
         };
         let mut pc = start;
         loop {
@@ -135,7 +172,16 @@ fn plan(f: &Function, code: &Code) -> Result<BTreeMap<u32, GuestBlock>, String> 
             let insn = code.get(pc).ok_or("runs out of the code")?;
             let op = decode(insn).ok_or("not an instruction")?;
             let fx = effects(op, insn).ok_or_else(|| format!("no translation for {}", op.mnemonic()))?;
-            b.steps.push(Step { pc, insn, op, fx, dirty_before: Set::EMPTY, live_after: Set::EMPTY });
+            b.steps.push(Step {
+                pc,
+                insn,
+                op,
+                fx,
+                dirty_before: Set::EMPTY,
+                flush: Set::EMPTY,
+                meant: Set::ALL,
+                live_after: Set::EMPTY,
+            });
             let jumps = matches!(op, Op::B | Op::Bc | Op::Bclr | Op::Bcctr) && !insn.lk();
             pc += 4;
             if !jumps {
@@ -199,21 +245,40 @@ fn plan(f: &Function, code: &Code) -> Result<BTreeMap<u32, GuestBlock>, String> 
         for a in order.iter().rev() {
             let b = &blocks[a];
             let mut live = b.next.iter().fold(Set::EMPTY, |l, t| l | blocks[t].live_in);
+            let mut wanted = b.next.iter().fold(Set::EMPTY, |l, t| l | blocks[t].wanted_in);
             if b.leaves {
-                live = live | b.dirty_out;
+                let leaving = leaving(b, f, rules);
+                live = live | b.dirty_out & leaving;
+                wanted = wanted | leaving;
             }
             let b = blocks.get_mut(a).unwrap();
             for s in b.steps.iter_mut().rev() {
                 s.live_after = live;
                 if s.fx.barrier {
-                    // Everything changed is stored before the barrier, and everything needed later is read back.
-                    live = (s.dirty_before & !s.fx.writes) | s.fx.reads;
+                    // What changed and is of use is stored before the barrier, and everything needed later is read back.
+                    let to = match s.op {
+                        Op::B | Op::Bc => rules.call(Some(s.insn.branch_target(s.pc))),
+                        Op::Bclr | Op::Bcctr => rules.call(None),
+                        _ => rules.host(),
+                    };
+                    let writes = if s.insn.lk() && jumps(s.op) { s.fx.writes } else { Set::EMPTY };
+                    // Not only what is read back: after the barrier it no longer counts as changed, so this is the last
+                    // chance to store what is wanted when the function returns.
+                    s.meant = to | wanted;
+                    s.flush = (s.dirty_before | writes) & s.meant;
+                    live = (s.flush & !s.fx.writes) | s.fx.reads;
+                    wanted = (wanted | to) & !s.fx.writes | s.fx.reads;
+                } else if saves_flags(s.op, s.insn) {
+                    s.flush = s.dirty_before & FLAGS;
+                    live = (live & !s.fx.writes) | s.flush;
+                    wanted = wanted & !s.fx.writes | needs::flags_read(code, s.pc);
                 } else {
                     live = (live & !s.fx.writes) | s.fx.reads;
+                    wanted = (wanted & !s.fx.writes) | s.fx.reads;
                 }
             }
-            if live != b.live_in {
-                b.live_in = live;
+            if live != b.live_in || wanted != b.wanted_in {
+                (b.live_in, b.wanted_in) = (live, wanted);
                 changed = true;
             }
         }
@@ -221,10 +286,33 @@ fn plan(f: &Function, code: &Code) -> Result<BTreeMap<u32, GuestBlock>, String> 
     Ok(blocks)
 }
 
+fn jumps(op: Op) -> bool {
+    matches!(op, Op::B | Op::Bc | Op::Bclr | Op::Bcctr)
+}
+
+/// What the ways out of the function at the end of a block need.
+fn leaving(b: &GuestBlock, f: &Function, rules: Rules) -> Set {
+    let outside = |t: u32| if f.blocks.contains(&t) && t < f.limit { Set::EMPTY } else { rules.call(Some(t)) };
+    let next = b.falls_to.map_or(Set::EMPTY, outside);
+    let last = b.steps.last().unwrap();
+    next | match last.op {
+        _ if last.insn.lk() => Set::EMPTY,
+        Op::B | Op::Bc => outside(last.insn.branch_target(last.pc)),
+        Op::Bclr => rules.done(),
+        Op::Bcctr => match f.exits.iter().find(|e| e.at() == last.pc) {
+            Some(Exit::Table(_, _, targets)) => targets.iter().fold(Set::EMPTY, |s, t| s | outside(*t)),
+            Some(Exit::Import(..)) => rules.import(),
+            _ => rules.jump(),
+        },
+        _ => Set::EMPTY,
+    }
+}
+
 struct Body<'b, 'f> {
     b: FunctionBuilder<'f>,
     isa: &'b dyn TargetIsa,
     f: &'b Function,
+    rules: Rules<'b>,
     vars: Vec<Variable>,
     thread: Value,
     memory: Value,
@@ -239,11 +327,12 @@ impl<'a> Translator<'a> {
         Translator { isa, ctx: Context::new(), builder: FunctionBuilderContext::new() }
     }
 
-    pub fn function(&mut self, f: &Function, code: &Code) -> Result<Compiled, String> {
+    pub fn function(&mut self, f: &Function, code: &Code, needs: Option<&Needs>) -> Result<Compiled, String> {
         if !f.undecodable.is_empty() {
             return Err("holds words that are not instructions".into());
         }
-        let plan = plan(f, code)?;
+        let rules = Rules { needs, function: f.start };
+        let plan = plan(f, code, rules)?;
         self.ctx.clear();
         self.ctx.func.signature = guest_signature();
         let mut b = FunctionBuilder::new(&mut self.ctx.func, &mut self.builder);
@@ -257,6 +346,7 @@ impl<'a> Translator<'a> {
             b,
             isa: self.isa,
             f,
+            rules,
             vars,
             thread,
             memory,
@@ -355,6 +445,27 @@ impl Body<'_, '_> {
             self.b.ins().store(STATE, v, self.thread, offset(r));
         }
     }
+    fn leave_with(&mut self, dirty: Set, meant: Set) {
+        self.flush(dirty & meant);
+        self.spoil(meant);
+    }
+    /// For tests: gives registers that are said to have no meaning a value that nobody can take for the right one.
+    fn spoil(&mut self, meant: Set) {
+        if !self.rules.needs.is_some_and(|n| n.spoil) {
+            return;
+        }
+        for r in (!meant).iter() {
+            let v = match kind(r) {
+                I8 => self.b.ins().iconst(I8, 1),
+                I8X16 => {
+                    let byte = self.b.ins().iconst(I8, 0x5a);
+                    self.b.ins().splat(I8X16, byte)
+                }
+                _ => self.int(0x5a5a_5a5a_5a5a_5a5a),
+            };
+            self.b.ins().store(STATE, v, self.thread, offset(r));
+        }
+    }
     fn reload(&mut self, live: Set) {
         for r in live.iter() {
             let v = self.b.ins().load(kind(r), STATE, self.thread, offset(r));
@@ -446,7 +557,7 @@ impl Body<'_, '_> {
         let here = self.b.current_block().unwrap();
         let out = self.b.create_block();
         self.b.switch_to_block(out);
-        self.flush(dirty);
+        self.leave_with(dirty, self.rules.call(Some(target)));
         self.leave_to(target);
         self.b.switch_to_block(here);
         out
@@ -457,11 +568,12 @@ impl Body<'_, '_> {
     fn block(&mut self, g: &GuestBlock) {
         for s in &g.steps {
             self.declared = s.fx;
-            let ends = matches!(s.op, Op::B | Op::Bc | Op::Bclr | Op::Bcctr);
+            let ends = jumps(s.op);
             if ends && !s.insn.lk() {
                 return self.jump(s, g);
             }
             if !s.fx.barrier {
+                self.flush(s.flush);
                 self.simple(s.op, s.insn);
                 continue;
             }
@@ -469,7 +581,8 @@ impl Body<'_, '_> {
                 // Left to the interpreter.
                 debug_assert!(interpreted(s.op) || matches!(s.op, Op::Mfspr | Op::Mtspr));
                 *self.interpreted.entry(s.op.mnemonic()).or_default() += 1;
-                self.flush(s.dirty_before);
+                self.flush(s.flush);
+                self.spoil(s.meant);
                 self.callback(offset_of!(Callbacks, step), &[s.pc, s.insn.0]);
                 self.reload(s.live_after);
                 continue;
@@ -490,13 +603,14 @@ impl Body<'_, '_> {
         let cond = self.condition(s.op, s.insn);
         let back = self.int(s.pc as i64 + 4);
         self.set(LR, back);
-        self.flush(s.dirty_before | s.fx.writes);
+        self.flush(s.flush);
         let after = self.b.create_block();
         if let Some(c) = cond {
             let yes = self.b.create_block();
             self.b.ins().brif(c, yes, &[], after, &[]);
             self.b.switch_to_block(yes);
         }
+        self.spoil(s.meant);
         match target {
             Some(t) => self.indirect(t, false),
             // `bcl 20,31,$+4` only reads the program counter.
@@ -562,13 +676,11 @@ impl Body<'_, '_> {
             self.b.switch_to_block(yes);
         }
         if s.op == Op::Bclr {
-            self.flush(dirty);
+            self.leave_with(dirty, self.rules.done());
             self.b.ins().return_(&[]);
             return;
         }
-        let exit = self.f.exits.iter().find(|e| {
-            matches!(e, Exit::Table(p, ..) | Exit::Import(p, _) | Exit::Descriptor(p) | Exit::Unknown(p) if *p == s.pc)
-        });
+        let exit = self.f.exits.iter().find(|e| e.at() == s.pc);
         let t = self.get(CTR);
         match exit {
             Some(Exit::Table(_, _, targets)) => {
@@ -590,12 +702,12 @@ impl Body<'_, '_> {
                 self.indirect(t, true);
             }
             Some(Exit::Import(_, n)) => {
-                self.flush(dirty);
+                self.leave_with(dirty, self.rules.import());
                 self.callback(offset_of!(Callbacks, import), &[*n as u32]);
                 self.b.ins().return_(&[]);
             }
             _ => {
-                self.flush(dirty);
+                self.leave_with(dirty, self.rules.jump());
                 self.indirect(t, true);
             }
         }
@@ -805,10 +917,23 @@ impl Body<'_, '_> {
                     self.set(CR + i.crfd() * 4 + n, v);
                 }
             }
-            Mfcr => {
-                let all = i.0 & 1 << 20 == 0;
+            _ if saves_flags(op, i) => {
+                // One byte for each flag, the first of which becomes the highest bit.
                 let mut v = self.int(0);
-                for n in (0..32).filter(|n| all || i.crm() & 0x80 >> (n / 4) != 0) {
+                for n in 0..2 {
+                    let at = offset(CR) + n * 16;
+                    let part = self.b.ins().load(I8X16, STATE, self.thread, at);
+                    let part = self.reverse(part);
+                    let part = self.b.ins().ineg(part);
+                    let bits = self.b.ins().vhigh_bits(I64, part);
+                    let before = self.b.ins().ishl_imm_s(v, 16);
+                    v = self.b.ins().bor(before, bits);
+                }
+                self.set(rt, v);
+            }
+            Mfcr => {
+                let mut v = self.int(0);
+                for n in (0..32).filter(|n| i.crm() & 0x80 >> (n / 4) != 0) {
                     let bit = self.get(CR + n);
                     let bit = self.b.ins().uextend(I64, bit);
                     let bit = self.b.ins().ishl_imm_s(bit, 31 - n as i64);

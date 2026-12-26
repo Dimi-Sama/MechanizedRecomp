@@ -359,8 +359,77 @@ pub fn since_boot() -> std::time::Duration {
     static BOOT: OnceLock<Instant> = OnceLock::new();
     BOOT.get_or_init(Instant::now).elapsed()
 }
+
+/// The processor's own counter.
+fn ticks() -> u64 {
+    // SAFETY: every x86-64 processor has this instruction, and it only reads.
+    unsafe { std::arch::x86_64::_rdtsc() }
+}
+/// Nanoseconds for each tick, as a number with 32 bits behind the point. 0 if the counter does not run evenly.
+/// `None` in the first moments, as it takes some time to measure.
+fn tick() -> Option<u64> {
+    static START: OnceLock<Option<(u64, u64)>> = OnceLock::new();
+    static TICK: OnceLock<u64> = OnceLock::new();
+    if let Some(t) = TICK.get() {
+        return Some(*t);
+    }
+    let start = START.get_or_init(|| {
+        let even = std::arch::x86_64::__cpuid(0x8000_0000).eax >= 0x8000_0007
+            && std::arch::x86_64::__cpuid(0x8000_0007).edx & 0x100 != 0;
+        even.then(|| (ticks(), since_boot().as_nanos() as u64))
+    });
+    let Some((first, before)) = *start else { return Some(*TICK.get_or_init(|| 0)) };
+    let (n, now) = (ticks().wrapping_sub(first), since_boot().as_nanos() as u64);
+    (now - before > 100_000_000)
+        .then(|| *TICK.get_or_init(|| (((now - before) as u128) << 32).checked_div(n as u128).unwrap_or(0) as u64))
+}
+/// Nanoseconds since the start. Programs ask so often that the system's clock takes noticeable time, so between two
+/// looks at it, at most a millisecond apart, the processor's counter tells how long ago the last one was. A counter that
+/// starts anew or jumps, as after a sleep of the whole machine, only makes the next look come at once.
+pub fn nanoseconds() -> u64 {
+    thread_local! {
+        /// The counter and the time at the last look, and the last answer.
+        static LOOK: std::cell::Cell<(u64, u64, u64)> = const { std::cell::Cell::new((0, 0, 0)) };
+    }
+    let (at, then, last) = LOOK.get();
+    let tick = tick().unwrap_or(0);
+    let gone = (ticks().wrapping_sub(at) as u128 * tick as u128 >> 32) as u64;
+    if tick != 0 && at != 0 && gone < 1_000_000 {
+        let now = (then + gone).max(last);
+        LOOK.set((at, then, now));
+        return now;
+    }
+    let (at, then) = (ticks(), since_boot().as_nanos() as u64);
+    LOOK.set((at, then, then.max(last)));
+    then.max(last)
+}
 pub fn timebase() -> u64 {
-    (since_boot().as_nanos() * TIMEBASE as u128 / 1_000_000_000) as u64
+    // 79.8 MHz are 399 in 5000 nanoseconds.
+    let n = nanoseconds();
+    n / 5000 * 399 + n % 5000 * 399 / 5000
+}
+
+#[cfg(test)]
+mod clock_tests {
+    use super::*;
+
+    #[test]
+    fn the_counter_agrees_with_the_clock() {
+        assert_eq!(TIMEBASE * 5000, 399 * 1_000_000_000);
+        let (mut last, mut worst) = (0, 0);
+        let end = Instant::now() + std::time::Duration::from_millis(400);
+        while Instant::now() < end {
+            let (before, now, after) = (since_boot(), nanoseconds(), since_boot());
+            assert!(now >= last);
+            last = now;
+            let (before, after) = (before.as_nanos() as u64, after.as_nanos() as u64);
+            // Another program may stop this one between the looks, but then `before` and `after` are far apart too.
+            worst = worst.max(before.saturating_sub(now).max(now.saturating_sub(after)));
+        }
+        assert!(worst < 20_000, "{worst} ns wrong");
+        let (t, n) = (timebase(), since_boot().as_nanos());
+        assert!((t as i128 - (n * TIMEBASE as u128 / 1_000_000_000) as i128).abs() < 10_000);
+    }
 }
 
 thread_local! {

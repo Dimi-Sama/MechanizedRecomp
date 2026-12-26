@@ -40,6 +40,8 @@ fn question() -> Canvas {
         Speech::English => ["Leave the game?", "What is not saved is lost.", "Leave", "Go on"],
         Speech::French => ["Quitter le jeu ?", "Ce qui n'est pas sauvegardé sera perdu.", "Quitter", "Continuer"],
         Speech::Spanish => ["¿Salir del juego?", "Lo que no se haya guardado se perderá.", "Salir", "Seguir"],
+        Speech::German => ["Spiel beenden?", "Nicht Gespeichertes geht verloren.", "Beenden", "Weiter"],
+        Speech::Italian => ["Uscire dal gioco?", "Ciò che non è stato salvato andrà perso.", "Esci", "Continua"],
     };
     let mut c = Canvas::new([560, 130]);
     c.write([24, 30], Hold::Left, 28, asks, LIGHT);
@@ -55,6 +57,8 @@ fn hint() -> Canvas {
         Speech::English => "Hold Select + Start to leave the game",
         Speech::French => "Maintiens Select + Start pour quitter le jeu",
         Speech::Spanish => "Mantén Select + Start para salir del juego",
+        Speech::German => "Select + Start halten, um das Spiel zu beenden",
+        Speech::Italian => "Tieni premuto Select + Start per uscire dal gioco",
     };
     let mut c = Canvas::new([Canvas::width(20, says) + 48, 44]);
     let middle = Canvas::width(20, says) / 2 + 24;

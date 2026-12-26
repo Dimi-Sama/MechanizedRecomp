@@ -696,3 +696,49 @@ the Deck to sleep during the game, and it went on.
   hidden folder cost it nothing (0 in the same test), so the cache is in `.cache` now; an older `cache` is taken over. That this alone brings the first start to 90 is not shown: two
   attempts were spoilt, one by files copied right before it, one by another program on the Deck.
 - Hidden objects were often drawn because the last answer about them was already forgotten. Answers are kept for 12 pictures instead of 6: 5 % and 2 % fewer draws in two views.
+
+## 2026-12-26, evening: the European version, and fewer stores between functions
+
+**The European version** starts from its own disc: installed by the launcher, then played by a script in French through the menus, saves, the first mission, the workshop, a trophy and the
+UNAC test fight. German, Italian and Spanish were seen in one message each. The user confirmed "Add to Steam" and gaming mode on the Deck.
+
+**Where the time goes in a fight on the Deck.** Three threads are busy about 80 % of the time each: the one that reads the chip's commands, the game's `DrawThread`, and one SPU. The native code of
+`DrawThread` was 44 bytes per guest instruction in its hottest function, twice the average. Two reasons:
+
+- `mfcr`, which saves the 32 flags at the start of about a thousand functions, was made of about 250 instructions, one flag after the other. It is two loads and two `pmovmskb` now.
+- Every comparison leaves four flags, and all of them were stored at each call and return, though hardly anybody reads them there.
+
+**Which registers matter to others** is found for the whole program now (`needs.rs`): what each function and all it may call read before writing it, and what is read after it returned. Code shrinks from
+161 to 138 MB. Nothing is taken for granted but one thing: a word with all flags that is saved on the stack is saved for the fields that have to be preserved. 108 of the 1,104 `mfcr`
+do not save but look at one flag, and are followed bit by bit.
+
+**Four mistakes on the way,** each found by a check and not by looking:
+
+1. A register that was changed before a call and not stored there no longer counted as changed at the return, where a caller could want it. `mech check` showed 4 such functions among 15,864.
+2. The benchmark said 1.8 times as fast: it had dropped 78 of 81 functions. The real number is 1.15.
+3. A stricter rule was tried: after a call through a pointer only results and preserved registers count, as the conventions say. To see whether that holds, `MECH_SPOIL=1` writes nonsense to every register that is
+   said to be of no use. The game stopped within a second: a system call that the runtime puts into the program itself (`look.rs`) reads a register that the program has no use for any more.
+4. With that repaired it stopped in the fight. The game calls a method with two arguments (0x10a1fd4 in the European version), the method reads a third and uses it as an address. It works because the call
+   before left an address there. So the rule of the conventions does not hold in this game, and the stricter version, 4 % less code, was given up.
+
+`mech check` now always compares with that nonsense in place, and once more with all registers kept.
+
+**Measured** on the Deck, screen on, 1280x800, no limit, both versions taking turns with their own warm caches. "Before" is the sixteenth commit.
+
+| | Before | After |
+|---|---|---|
+| UNAC test fight, 8 fights of 15 s each, pictures/s | 63.9 (60.0 to 69.5) | 69.3 (64.6 to 77.3) |
+| Start of the first mission, 3 runs each | 92.9 | 97.8 |
+| Memory in the fight, resident | 1.11 to 1.23 GB | 0.96 to 0.99 GB |
+| Silent blocks in the sound of a fight, 2 fights each | 53 and 58 | 0 and 0 |
+
+Fights differ a lot among themselves: after three pairs the gain looked like 15 %, after eight it is 8 % (5.4 pictures/s, standard error 1.9). `mech bench` runs 15 % faster. 90 in fights is not reached.
+
+**The sound broke up,** which the user heard while these tests ran. The game mixes seven blocks of 5 ms ahead. When it falls behind by all of them, the block that is read is still empty, and that was played: up to
+eight blocks of silence in a row, over 50 times in a fight of 15 s. That was the version before; with the new code none was found in six fights. What is left are single gaps while something loads. For those a block that
+is still empty is now waited for, up to 16 ms, as the device has 40 ms in store. `MECH_STATS` counts late blocks and gaps. With that, single late blocks were caught in both runs, but gaps remain in the first
+seconds (4 in one run) and one was left later in the other, so it helps and does not cure.
+
+**Tried without gain.** The thread that reads the chip's commands got a faster loop for stores and asks less often whether there is more; SPU programs that wait look at the clock without a system call and sleep
+after 10 instead of 50 microseconds. In an earlier comparison of these alone, with fights taking turns, they made no difference beyond 1 % (60.3 and 60.2 pictures/s). They stay, as they do less work.
+A second copy of the native code, 153 MB, stayed in memory for the whole game and is freed now.

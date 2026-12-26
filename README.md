@@ -3,7 +3,7 @@
 A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Verdict Day*. Targets: Windows and Linux on
 x86-64, with the Steam Deck as the performance yardstick.
 
-**State: the USA version boots and can be played.** Menus, pilot and team creation, saves, movies, the workshop, 3D graphics and
+**State: the USA and European versions boot and can be played.** Menus, pilot and team creation, saves, movies, the workshop, 3D graphics and
 sound work on Windows. The tutorial, the first story mission and the AC test have been tried; the second mission starts.
 There is no online play. The first mission also starts on a Steam Deck, with 37 pictures per second in its first and heaviest view (the console
 aims at 30). See [known limitations](docs/known-limitations.md).
@@ -49,7 +49,8 @@ The launcher sets how the game looks. Without a choice it looks as on the consol
 | Texture filter, 1 to 16 | `filtering = 1` | `MECH_ANISOTROPY=1` |
 | Language that the game is told | `language = "french"` | `MECH_LANGUAGE=french` |
 
-The American disc has English, French and Spanish texts. With any other language it shows English.
+Both discs have English, French and Spanish texts, and the European one German and Italian too. With any other language they show
+English.
 
 Wide pictures, like 21:9 and 32:9, show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below.
 Menus and the display in fights keep their shape in the middle, and movies have black borders. A resolution above the screen's makes

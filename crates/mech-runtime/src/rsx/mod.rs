@@ -59,9 +59,8 @@ const FIRST_VALUES: &[(u32, u32)] = &[
 /// `MECH_CENSUS=file` writes which values each method got, for deciding what the renderer needs.
 fn census(m: u32, v: u32) {
     use std::collections::{BTreeMap, BTreeSet};
-    static FILE: std::sync::OnceLock<Option<std::ffi::OsString>> = std::sync::OnceLock::new();
     static SEEN: std::sync::Mutex<BTreeMap<u32, (u64, BTreeSet<u32>)>> = std::sync::Mutex::new(BTreeMap::new());
-    let Some(file) = FILE.get_or_init(|| std::env::var_os("MECH_CENSUS")) else { return };
+    let Some(file) = &*CENSUS else { return };
     let mut s = SEEN.lock().unwrap();
     let e = s.entry(m).or_default();
     e.0 += 1;
@@ -73,6 +72,42 @@ fn census(m: u32, v: u32) {
         let _ = std::fs::write(file, text);
     }
 }
+
+static CENSUS: std::sync::LazyLock<Option<std::ffi::OsString>> =
+    std::sync::LazyLock::new(|| std::env::var_os("MECH_CENSUS"));
+
+/// Whether a method does something. Most only keep their value for the next draw: `Processor::method` has nothing for
+/// them, and the command loop does not ask it. Every method that has an arm there must be here.
+const fn acts(m: u32) -> bool {
+    matches!(
+        m,
+        0x50 | 0x68
+            | 0x6c
+            | 0xb80..0xc00
+            | 0x1500..0x1600
+            | 0x17c8
+            | 0x17cc
+            | 0x1800..0x1828
+            | 0x1880..0x1a00
+            | 0x1c00..0x1d00
+            | 0x1d70
+            | 0x1d74
+            | 0x1d94
+            | 0x1e40..0x1e80
+            | 0x1f00..0x1f80
+            | 0x2300..
+    )
+}
+/// The same for methods below its end, by their address divided by 4.
+static ACTS: [bool; 0x2300 / 4] = {
+    let mut all = [false; 0x2300 / 4];
+    let mut n = 0;
+    while n < all.len() {
+        all[n] = acts(n as u32 * 4);
+        n += 1;
+    }
+    all
+};
 
 fn words(raw: &[u8; 16]) -> [u32; 4] {
     let (words, _) = raw.as_chunks::<4>();
@@ -119,6 +154,8 @@ struct Processor {
     /// is there already, and comparing bytes is all that takes.
     program: Box<[[u8; 16]; 512]>,
     constants: Box<[[u8; 16]; 512]>,
+    /// Whether [`census`] wants to hear of every method.
+    counted: bool,
 }
 
 /// File for what [`Renderer::remember`] keeps.
@@ -152,17 +189,18 @@ pub fn run() {
         back: None,
         program: Box::new([[0; 16]; 512]),
         constants: Box::new([[0; 16]; 512]),
+        counted: CENSUS.is_some(),
     };
     RUNNING.store(true, Ordering::Release);
     loop {
-        p.step(control);
+        p.steps(control);
     }
 }
 
 /// A place in local memory that a thread of the program is about to look at: offset and bytes from row to row.
 static WANTED: std::sync::Mutex<Option<(u32, u32)>> = std::sync::Mutex::new(None);
 static SHOWN: std::sync::Condvar = std::sync::Condvar::new();
-/// Whether `WANTED` holds something, for the drawing thread, which asks after every command.
+/// Whether `WANTED` holds something, for the drawing thread, which asks after every few commands.
 static LOOKS: AtomicBool = AtomicBool::new(false);
 static RUNNING: AtomicBool = AtomicBool::new(false);
 /// Returns when guest memory holds what was drawn there.
@@ -306,13 +344,23 @@ impl Processor {
         }
     }
 
-    fn step(&mut self, control: u32) {
+    /// Some commands, of which there is at least one.
+    fn steps(&mut self, control: u32) {
         self.look();
         let get = self.get;
         if self.put == get {
             self.wait(|| mem::load32(control) != get, || "new commands".into());
             self.put = mem::load32(control);
         }
+        for _ in 0..16 {
+            self.step(control);
+            if self.put == self.get {
+                break;
+            }
+        }
+    }
+    fn step(&mut self, control: u32) {
+        let get = self.get;
         let Some(at) = io_address(get) else { stop(&format!("command stream at offset {get:#x}")) };
         let word = mem::load32(at);
         if word == 0 {
@@ -356,9 +404,14 @@ impl Processor {
             // Fills room that is left, and its arguments mean nothing.
             return self.done(control, end);
         }
+        let step = if fixed { 0 } else { 4 };
         for n in 0..count {
-            let v = mem::load32(at + 4 + n * 4);
-            self.method(if fixed { method } else { method + n * 4 }, v);
+            let (m, v) = (method + n * step, mem::load32(at + 4 + n * 4));
+            if ACTS.get(m as usize / 4) == Some(&false) && !self.counted {
+                self.state.r[m as usize / 4] = v;
+            } else {
+                self.method(m, v);
+            }
         }
         self.done(control, end);
     }

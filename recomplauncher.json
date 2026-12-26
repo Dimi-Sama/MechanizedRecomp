@@ -5,10 +5,10 @@
   "inputs": [
     {
       "id": "game",
-      "label": "Your decrypted disc image (.iso) of Armored Core: Verdict Day for PlayStation 3, USA version (BLUS31194)",
+      "label": "Your decrypted disc image (.iso) of Armored Core: Verdict Day for PlayStation 3, USA (BLUS31194) or European version (BLES01898)",
       "help": "It has to stay where it is: the game reads it while it runs.",
       "formats": [{ "type": "file", "extensions": ["iso"] }],
-      "check": { "iso9660": "PS3_DISC.SFB", "ids": ["BLUS31194"] }
+      "check": { "iso9660": "PS3_DISC.SFB", "ids": ["BLUS31194", "BLES01898"] }
     },
     {
       "id": "files",
@@ -38,7 +38,9 @@
       "choices": [
         { "label": "English", "set": { "language": "english" } },
         { "label": "Français", "set": { "language": "french" } },
-        { "label": "Español", "set": { "language": "spanish" } }
+        { "label": "Español", "set": { "language": "spanish" } },
+        { "label": "Deutsch (European disc)", "set": { "language": "german" } },
+        { "label": "Italiano (European disc)", "set": { "language": "italian" } }
       ],
       "defaults": { "language": "english" }
     },

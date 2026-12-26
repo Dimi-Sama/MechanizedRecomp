@@ -27,6 +27,8 @@ struct Queue {
     frames: VecDeque<[f32; 2]>,
     /// False until the queue has filled up, at the start and after it ran empty.
     going: bool,
+    /// How often it ran empty.
+    empty: u32,
 }
 /// The queue, and whether the device is gone.
 type Shared = Arc<(Mutex<Queue>, AtomicBool)>;
@@ -64,6 +66,16 @@ impl Output {
             self.device = Some(d);
         }
         self.look = Some(Instant::now());
+    }
+
+    /// Frames that wait for the device, and how often it had none. `None` without a device.
+    pub fn level(&self) -> Option<(usize, u32)> {
+        self.device.as_ref().map(|d| d.1.0.lock().unwrap()).map(|q| (q.frames.len(), q.empty))
+    }
+
+    /// Frames that the device can do without for a moment, if some have to stay.
+    pub fn spare(&self, stay: usize) -> usize {
+        self.level().map_or(0, |l| l.0.saturating_sub(stay))
     }
 
     /// Adds one block of big-endian 32-bit float samples, interleaved.
@@ -209,6 +221,7 @@ fn start<T: SizedSample + FromSample<f32>>(
                 at -= 1.0;
                 last = next;
                 let new = if q.going { q.frames.pop_front() } else { None };
+                q.empty += (q.going && new.is_none()) as u32;
                 q.going &= new.is_some();
                 next = new.unwrap_or([0.0; 2]);
             }

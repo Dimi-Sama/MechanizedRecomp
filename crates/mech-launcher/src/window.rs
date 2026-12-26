@@ -1,9 +1,9 @@
 //! The launcher's window: one list that a mouse, a keyboard or a controller moves through.
 
 use crate::browse::{Browser, Entry, Want};
-use crate::files::{Decrypted, check_decrypted, check_disc};
+use crate::files::{Decrypted, Version, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
-use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings};
+use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, languages};
 use crate::{output, pad, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -116,7 +116,7 @@ struct App {
     browser: Option<Browser>,
     steam: InSteam,
     at: usize,
-    disc: Check<Art>,
+    disc: Check<(Version, Art)>,
     back: Option<TextureHandle>,
     logo: Option<TextureHandle>,
     files: Check<Decrypted>,
@@ -131,8 +131,8 @@ struct App {
     out: Rc<RefCell<(Settings, Option<Child>)>>,
 }
 
-fn check_disc_with_art(p: &Path) -> Result<Art, String> {
-    check_disc(p).map(|()| Art::load(p))
+fn check_disc_with_art(p: &Path) -> Result<(Version, Art), String> {
+    check_disc(p).map(|v| (v, Art::load(p)))
 }
 
 /// What any controller asks for, as long as somebody listens.
@@ -218,6 +218,20 @@ impl App {
             out: Rc::new(RefCell::new((settings.clone(), None))),
             settings,
         }
+    }
+
+    fn version(&self) -> Option<Version> {
+        self.disc.result.as_ref()?.as_ref().ok().map(|d| d.0)
+    }
+    /// Whether the program among the files is the one of the disc, once both are known.
+    fn fits(&self) -> Result<(), String> {
+        match (&self.disc.result, &self.files.result) {
+            (Some(Ok((version, _))), Some(Ok(files))) => files.executable(*version).map(|_| ()),
+            _ => Ok(()),
+        }
+    }
+    fn ready(&self) -> bool {
+        self.disc.good() && self.files.good() && self.fits().is_ok()
     }
 
     fn choose_disc(&mut self, ctx: &egui::Context, p: PathBuf) {
@@ -323,6 +337,7 @@ impl App {
             return self.browse(ctx, action);
         }
         let item = self.items[self.at];
+        let (ready, version) = (self.ready(), self.version());
         let s = &mut self.settings;
         let by = match action {
             Action::Move(by) => return self.at = self.at.saturating_add_signed(by).min(self.items.len() - 1),
@@ -332,7 +347,7 @@ impl App {
             Action::Use => None,
         };
         match (item, by) {
-            (Item::Play, None) if self.disc.good() && self.files.good() => self.start(ctx.input(|i| i.time)),
+            (Item::Play, None) if ready => self.start(ctx.input(|i| i.time)),
             (Item::Disc, None) => self.choose(ctx, Want::Disc, mouse),
             (Item::Files, None) => self.choose(ctx, Want::Folder, mouse),
             (Item::Steam, None) if matches!(self.steam, InSteam::No | InSteam::Silent) => {
@@ -340,7 +355,7 @@ impl App {
             }
             (Item::Language, by) => {
                 let all = LANGUAGES.map(|l| l.0.to_string());
-                s.language = step(&all, &s.language, by.unwrap_or(1));
+                s.language = step(&all[..languages(version)], &s.language, by.unwrap_or(1));
             }
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
             (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
@@ -371,9 +386,11 @@ impl App {
                 String::new(),
                 "Starts the game. The first start installs 5.2 GB. In the game, hold Select + Start to leave it.",
             ),
-            Item::Disc => {
-                ("Disc image", short(&s.disc, 38), "Your decrypted disc image (.iso) of the USA version, BLUS31194.")
-            }
+            Item::Disc => (
+                "Disc image",
+                short(&s.disc, 38),
+                "Your decrypted disc image (.iso), USA (BLUS31194) or Europe (BLES01898).",
+            ),
             Item::Files => (
                 "Decrypted files",
                 short(&s.files, 38),
@@ -382,7 +399,12 @@ impl App {
             Item::Language => (
                 "Language",
                 LANGUAGES.iter().find(|l| l.0 == s.language).map_or("", |l| l.1).into(),
-                "The texts of the game. A change counts from the next start.",
+                match self.version() {
+                    Some(Version::Usa) if s.language == "german" || s.language == "italian" => {
+                        "Only the European disc has this language. This one shows English."
+                    }
+                    _ => "The texts of the game. A change counts from the next start.",
+                },
             ),
             Item::Rate => (
                 "Frame rate",
@@ -440,11 +462,11 @@ impl App {
         let item = self.items[n];
         let (name, value, _) = self.describe(item);
         let here = n == self.at;
-        let ready = self.disc.good() && self.files.good();
+        let ready = self.ready();
         let unit = l.rect(0.0, 0.0, 1.0, 1.0).width();
         let status = match item {
             Item::Disc => Some(self.disc.status("Not chosen yet")),
-            Item::Files => Some(self.files.status("Not chosen yet")),
+            Item::Files => Some(self.fits().map_or_else(|why| (why, RED), |()| self.files.status("Not chosen yet"))),
             _ => None,
         };
         let color = match (item, here) {
@@ -495,6 +517,8 @@ impl App {
             ("NO DISC", RED)
         } else if !self.files.good() {
             ("NO FILES", RED)
+        } else if !self.ready() {
+            ("OTHER VERSION", RED)
         } else {
             ("READY", GREEN)
         };
@@ -528,7 +552,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.disc.look();
         self.files.look();
-        if let Some(Ok(art)) = &mut self.disc.result {
+        if let Some(Ok((_, art))) = &mut self.disc.result {
             let load = |i: Option<egui::ColorImage>| i.map(|i| ctx.load_texture("disc", i, TextureOptions::LINEAR));
             if let Some(t) = load(art.back.take()) {
                 self.back = Some(t);
@@ -635,7 +659,7 @@ impl App {
         let (text, color) = match &self.trouble {
             Some(t) => (t.as_str(), RED),
             None => match &self.browser {
-                Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso) of the USA version.", YELLOW),
+                Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso), USA or Europe.", YELLOW),
                 Some(_) => (self.describe(Item::Files).2, YELLOW),
                 None => (self.describe(self.items[self.at]).2, YELLOW),
             },

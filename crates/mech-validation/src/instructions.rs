@@ -179,7 +179,7 @@ pub fn check(words: impl Iterator<Item = u32>, per_kind: usize, cases: usize, se
             }
         })
         .collect();
-    let image = mech_codegen::compile_functions(&code, &functions.iter().collect::<Vec<_>>(), true)?;
+    let image = mech_codegen::compile_functions(&code, &functions.iter().collect::<Vec<_>>(), true, None)?;
     let mut r = Report { kinds: kinds.len(), words: list.len(), ..Default::default() };
     for (e, n) in &image.stats.failed {
         r.mismatches.push(format!("{n} not compiled: {e}"));

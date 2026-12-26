@@ -2,6 +2,7 @@
 //! result is one relocatable block of code and a table that says where each guest function starts in it.
 
 pub mod effects;
+pub mod needs;
 pub mod program;
 pub mod run;
 pub mod spu;

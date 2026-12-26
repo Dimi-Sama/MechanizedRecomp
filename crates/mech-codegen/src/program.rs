@@ -1,5 +1,6 @@
 //! Compiles all functions side by side and joins them into one block.
 
+use crate::needs::Needs;
 use crate::translate::{self, Compiled, ENTER, Translator};
 use anyhow::{Result, ensure};
 use cranelift_codegen::isa::OwnedTargetIsa;
@@ -66,14 +67,23 @@ pub fn target(optimize: bool) -> Result<OwnedTargetIsa> {
 /// Compiles the functions `select` accepts, or all of them.
 pub fn compile(elf: &Elf, analysis: &Analysis, optimize: bool, select: impl Fn(u32) -> bool + Sync) -> Result<Image> {
     let list: Vec<_> = analysis.functions.values().filter(|f| select(f.start)).collect();
-    compile_functions(&Code::new(elf), &list, optimize)
+    let code = Code::new(elf);
+    let mut needs = Needs::new(analysis, &code);
+    needs.spoil = spoil();
+    compile_functions(&code, &list, optimize, Some(&needs))
 }
 
-pub fn compile_functions(code: &Code, list: &[&Function], optimize: bool) -> Result<Image> {
+/// `MECH_SPOIL=1` plays with nonsense in all registers that are said to have no meaning, to see whether that is true.
+pub fn spoil() -> bool {
+    std::env::var_os("MECH_SPOIL").is_some()
+}
+
+/// With `needs`, only registers that something may read again are kept up to date in the shared state.
+pub fn compile_functions(code: &Code, list: &[&Function], optimize: bool, needs: Option<&Needs>) -> Result<Image> {
     let isa = target(optimize)?;
     let (base, end) = code.span();
     let results: Vec<Result<Compiled, String>> =
-        list.par_iter().map_init(|| Translator::new(&*isa), |t, f| t.function(f, code)).collect();
+        list.par_iter().map_init(|| Translator::new(&*isa), |t, f| t.function(f, code, needs)).collect();
 
     let mut stats = Stats { functions: list.len(), ..Default::default() };
     let mut out: Vec<u8> = Vec::new();

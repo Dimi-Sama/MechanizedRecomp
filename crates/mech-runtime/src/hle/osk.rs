@@ -65,6 +65,7 @@ fn read16(at: u32) -> String {
 }
 /// Rows of ten keys: letters as on keyboards of the game's language, signs, letters with accents.
 const QWERTY: [&str; 4] = ["1234567890", "qwertyuiop", "asdfghjkl-", "zxcvbnm,.'"];
+const QWERTZ: [&str; 4] = ["1234567890", "qwertzuiop", "asdfghjkl-", "yxcvbnm,.'"];
 const AZERTY: [&str; 4] = ["1234567890", "azertyuiop", "qsdfghjklm", "wxcvbn,.-'"];
 const SIGNS: [&str; 4] = ["1234567890", "!?@#$%&*+=", "-_/\\|:;'\"~", "()[]<>{}^`"];
 const ACCENTS: [&str; 4] = ["1234567890", "àâäçèéêëîï", "ôöùûüÿœæñß", "áíóúãõ¿¡«»"];
@@ -72,6 +73,7 @@ const PAGES: usize = 3;
 fn letters(page: usize) -> [&'static str; 4] {
     match page {
         0 if speech() == Speech::French => AZERTY,
+        0 if speech() == Speech::German => QWERTZ,
         0 => QWERTY,
         1 => SIGNS,
         _ => ACCENTS,
@@ -140,6 +142,8 @@ fn draw(e: &Entry) -> Panel {
     let words = match speech() {
         Speech::French => ["Espace", "Effacer", "Annuler", "Curseur"],
         Speech::Spanish => ["Espacio", "Borrar", "Cancelar", "Cursor"],
+        Speech::German => ["Leertaste", "Löschen", "Abbrechen", "Cursor"],
+        Speech::Italian => ["Spazio", "Cancella", "Annulla", "Cursore"],
         Speech::English => ["Space", "Delete", "Cancel", "Cursor"],
     };
     let chosen = at(e);
@@ -427,7 +431,7 @@ mod tests {
             }
         }
         assert_eq!(SPECIALS.iter().map(|k| k.1).sum::<usize>(), WIDTH);
-        assert!(AZERTY.iter().all(|r| r.chars().count() == 10));
+        assert!(AZERTY.iter().chain(&QWERTZ).all(|r| r.chars().count() == 10));
         // Every printable character of ASCII can be typed.
         let there: String = [QWERTY, SIGNS].concat().concat();
         assert!((33..127u8).all(|c| there.contains((c as char).to_ascii_lowercase())));

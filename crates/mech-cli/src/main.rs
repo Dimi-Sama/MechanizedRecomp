@@ -5,6 +5,7 @@ mod report;
 use anyhow::{Context, Result, bail, ensure};
 use mech_analysis::functions::Code;
 use mech_analysis::{Analysis, Exit, analyze, matching};
+use mech_codegen::needs::Needs;
 use mech_disc::{Disc, bhd5, iso, sfo};
 use mech_elf::{Elf, SelfHeader};
 use mech_ppu::decode;
@@ -422,11 +423,25 @@ fn check(elf_path: &str, rest: &[&str]) -> Result<()> {
         r.mismatches.len()
     );
     r.mismatches.iter().take(20).for_each(|m| println!("  {m}"));
-    let image = mech_codegen::compile(&elf, &analysis, true, |_| true)?;
     let list: Vec<u32> = analysis.functions.keys().copied().step_by(every.max(1)).collect();
-    let d = mech_validation::differential(&elf, &analysis, &image, &list, 3, seed)?;
+    // As the game runs it, but with nonsense in all registers that are said to have no meaning any more. Then with all
+    // registers kept up to date, so that all of them can be compared.
+    let mut needs = Needs::new(&analysis, &code);
+    needs.spoil = true;
+    for needs in [Some(&needs), None] {
+        functions(&elf, &analysis, needs, &list, seed)?;
+    }
+    ensure!(r.mismatches.is_empty(), "native code and interpreter disagree");
+    Ok(())
+}
+
+fn functions(elf: &Elf, analysis: &Analysis, needs: Option<&Needs>, list: &[u32], seed: u64) -> Result<()> {
+    let all: Vec<_> = analysis.functions.values().collect();
+    let image = mech_codegen::compile_functions(&Code::new(elf), &all, true, needs)?;
+    let d = mech_validation::differential(elf, analysis, &image, needs, list, 3, seed)?;
     println!(
-        "functions: {} tried, {} compared in {} runs of {} steps, {} different instructions executed, {} mismatches",
+        "functions{}: {} tried, {} compared in {} runs of {} steps, {} different instructions executed, {} mismatches",
+        if needs.is_some() { "" } else { " with all registers" },
         d.functions,
         d.covered,
         d.runs_compared,
@@ -438,7 +453,7 @@ fn check(elf_path: &str, rest: &[&str]) -> Result<()> {
     d.mismatches.iter().take(20).for_each(|m| println!("  {:#x} {}", m.0, m.1));
     let missed: Vec<_> = d.discarded.keys().filter(|k| k.starts_with("missed code")).collect();
     ensure!(missed.is_empty(), "the analysis is incomplete: {missed:?}");
-    ensure!(r.mismatches.is_empty() && d.mismatches.is_empty(), "native code and interpreter disagree");
+    ensure!(d.mismatches.is_empty(), "native code and interpreter disagree");
     Ok(())
 }
 

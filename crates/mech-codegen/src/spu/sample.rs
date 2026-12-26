@@ -35,10 +35,14 @@ pub fn stop() -> std::io::Result<()> {
     std::fs::write(k.folder.join("counts.txt"), lines)
 }
 
+#[inline]
 pub(super) fn entered(r: &Region, s: &Registers, ls: &LocalStore) {
-    if !ON.load(Ordering::Relaxed) {
-        return;
+    if ON.load(Ordering::Relaxed) {
+        count(r, s, ls);
     }
+}
+#[cold]
+fn count(r: &Region, s: &Registers, ls: &LocalStore) {
     let mut kept = KEPT.lock().unwrap();
     let Some(k) = &mut *kept else { return };
     let next = k.regions.len();

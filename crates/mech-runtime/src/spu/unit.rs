@@ -12,7 +12,7 @@ use mech_spu::place::Place;
 use std::cell::Cell;
 use std::sync::atomic::Ordering;
 use std::sync::{LazyLock, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 const LINE_LOST: u32 = 0x400;
 const SIGNAL_1: u32 = 0x200;
@@ -205,25 +205,24 @@ impl Unit<'_> {
         self.events & self.event_mask
     }
     fn wait_event(&mut self) -> Option<u32> {
-        let start = Instant::now();
+        let start = thread::nanoseconds();
+        let gone = || thread::nanoseconds() - start;
         loop {
             let e = self.poll_events();
             // Some programs never acknowledge the loss of a line, so that their wait returns at once and they look at
             // the line again and again. They get their event, but not before the line changes or some time is over.
             let again = e & !self.told == 0 && self.line.is_some() && self.event_mask & LINE_LOST != 0;
-            if e != 0 && !(again && start.elapsed() < Duration::from_millis(1)) {
+            if e != 0 && !(again && gone() < 1_000_000) {
                 self.told |= e;
-                if start.elapsed().as_nanos() > 1000 {
-                    log(self.me.id, || {
-                        format!("goes on with {e:#x} after {:.1} us", start.elapsed().as_nanos() as f64 / 1e3)
-                    });
+                if gone() > 1000 {
+                    log(self.me.id, || format!("goes on with {e:#x} after {:.1} us", gone() as f64 / 1e3));
                 }
                 return Some(e);
             }
             if self.group.ending.load(Ordering::Relaxed) {
                 return None;
             }
-            if start.elapsed() < *AWAKE {
+            if gone() < AWAKE {
                 for _ in 0..16 {
                     std::hint::spin_loop();
                 }
@@ -548,10 +547,9 @@ fn replace_line(at: u32, seen: &[u64; 16], new: &[u64; 16], careful: bool) -> bo
 }
 
 /// How long a program that waits for an event keeps looking before its thread sleeps. On the console it goes on at once,
-/// while waking a thread takes long enough for one processor to finish the short jobs meant for several.
-static AWAKE: LazyLock<Duration> = LazyLock::new(|| {
-    Duration::from_micros(std::env::var("MECH_AWAKE").ok().and_then(|v| v.parse().ok()).unwrap_or(50))
-});
+/// while waking a thread takes long enough for one processor to finish the short jobs meant for several. In nanoseconds:
+/// on the Steam Deck longer waits cost more than they save, as they keep a core from threads that have something to do.
+const AWAKE: u64 = 10_000;
 
 impl Environment for Unit<'_> {
     const ANSWERS: bool = true;

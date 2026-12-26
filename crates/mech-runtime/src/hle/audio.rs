@@ -43,12 +43,80 @@ fn indices() -> u32 {
     *i
 }
 
+/// Frames that have to stay for the device while a block is waited for. Devices take up to 1024 at once.
+const RESERVE: usize = 1024;
+/// Whether a port had sound until now and its next block has none: the program is behind with mixing, by the seven blocks
+/// that it is usually ahead. Where it goes silent on purpose this is wrong once, and costs a few blocks of the reserve.
+fn is_late(p: &Port, sounded: bool) -> bool {
+    // Ports that are not open have no blocks at all.
+    if !p.running || !sounded {
+        return false;
+    }
+    let size = p.channels * SAMPLES * 4;
+    let block = (p.played % p.blocks as u64) as u32;
+    mem::bytes(p.buffer + block * size, size).iter().all(|b| *b == 0)
+}
+
+/// What the last blocks were, and counts for `MECH_STATS`.
+struct Watch {
+    on: bool,
+    /// Blocks that had to be waited for.
+    late: u32,
+    blocks: u32,
+    /// Blocks without a sound by port, since the last one that had some.
+    silent: [u32; PORTS],
+    /// Silences of at most 20 blocks between blocks with sound.
+    gaps: u32,
+    /// How many blocks after the one that is read were written already.
+    ahead: [u32; 9],
+    level: usize,
+}
+impl Default for Watch {
+    fn default() -> Watch {
+        let on = std::env::var_os("MECH_STATS").is_some();
+        Watch { on, late: 0, blocks: 0, silent: [99; PORTS], gaps: 0, ahead: [0; 9], level: usize::MAX }
+    }
+}
+impl Watch {
+    fn look(&mut self, port: usize, p: &Port, block: u32, size: u32) {
+        let sounds = |n: u32| mem::bytes(p.buffer + (block + n) % p.blocks * size, size).iter().any(|b| *b != 0);
+        if sounds(0) {
+            self.gaps += (1..=20).contains(&self.silent[port]) as u32;
+            self.silent[port] = 0;
+            if !self.on {
+                return;
+            }
+            let n = (1..p.blocks.min(9)).take_while(|n| sounds(*n)).count();
+            self.ahead[n] += 1;
+        } else {
+            self.silent[port] = self.silent[port].saturating_add(1);
+        }
+    }
+    fn tell(&mut self, out: &crate::sound::Output) {
+        if !self.on {
+            return;
+        }
+        let (level, empty) = out.level().unwrap_or((usize::MAX, 0));
+        (self.blocks, self.level) = (self.blocks + 1, self.level.min(level));
+        if self.blocks.is_multiple_of(940) {
+            let t = thread::since_boot().as_secs_f64();
+            eprintln!(
+                "sound at {t:.1}s: {} blocks late, {} gaps, {:?} blocks ahead, at least {} frames wait, {empty} times empty",
+                self.late, self.gaps, self.ahead, self.level
+            );
+            self.late = 0;
+            (self.gaps, self.ahead, self.level) = (0, [0; 9], usize::MAX);
+        }
+    }
+}
+
 /// Advances every running port by one block each 256 samples and tells the program.
 fn pump(start: u32) {
     let mut out = crate::sound::Output::new();
     let block = Duration::from_nanos(SAMPLES as u64 * 1_000_000_000 / RATE);
     let mut due = Instant::now();
     let mut pace = 1.0;
+    let mut watch = Watch::default();
     while RUNNING.load(Ordering::Relaxed) && STARTS.load(Ordering::Relaxed) == start {
         due += block.mul_f64(pace);
         // The computer slept, or something held everything up. What was missed is not played in a rush.
@@ -57,10 +125,20 @@ fn pump(start: u32) {
             due = now;
         }
         std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let late = || STATE.lock().unwrap().iter().zip(&watch.silent).any(|(p, s)| is_late(p, *s == 0));
+        if late() {
+            // What the device still has hides the wait. The clock goes on, so the next blocks come faster.
+            let end = Instant::now() + Duration::from_secs_f64(out.spare(RESERVE) as f64 / RATE as f64);
+            while Instant::now() < end && late() {
+                std::thread::sleep(Duration::from_micros(500));
+            }
+            watch.late += 1;
+        }
         let at = indices();
         for (i, p) in STATE.lock().unwrap().iter_mut().enumerate().filter(|p| p.1.running) {
             let block = (p.played % p.blocks as u64) as u32;
             let size = p.channels * SAMPLES * 4;
+            watch.look(i, p, block, size);
             out.add(mem::bytes(p.buffer + block * size, size), p.channels);
             // The console clears what it has played, so a program that stops mixing goes silent.
             mem::bytes(p.buffer + block * size, size).fill(0);
@@ -69,6 +147,7 @@ fn pump(start: u32) {
             mem::w64(at + i as u32 * 8, p.played % p.blocks as u64);
         }
         pace = out.finish(SAMPLES as usize);
+        watch.tell(&out);
         for (_, q) in QUEUES.lock().unwrap().iter() {
             // A full queue means the program is behind; it catches up from the read index.
             let _ = q.send([EVENT_SOURCE, 0, 0, 0]);
@@ -180,3 +259,14 @@ pub const LIBRARY: Library = &[
         0
     }),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_closed_port_is_never_late() {
+        assert!(!is_late(&Port::default(), true));
+        assert!(!is_late(&Port::default(), false));
+    }
+}

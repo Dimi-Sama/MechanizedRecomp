@@ -40,6 +40,8 @@ pub enum Speech {
     English,
     French,
     Spanish,
+    German,
+    Italian,
 }
 /// The console's number for the language its owner speaks. The program picks its texts by it, and English ones for those that
 /// it does not have.
@@ -60,6 +62,8 @@ pub fn speech() -> Speech {
     match *LANGUAGE {
         2 => Speech::French,
         3 => Speech::Spanish,
+        4 => Speech::German,
+        5 => Speech::Italian,
         _ => Speech::English,
     }
 }

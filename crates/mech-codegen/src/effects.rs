@@ -19,6 +19,7 @@ pub struct Set([u64; 3]);
 
 impl Set {
     pub const EMPTY: Set = Set([0; 3]);
+    pub const ALL: Set = Set([!0; 3]);
     pub const fn with(mut self, r: usize) -> Set {
         self.0[r / 64] |= 1 << (r % 64);
         self
@@ -91,6 +92,13 @@ pub fn interpreted(op: Op) -> bool {
     )
 }
 
+/// Whether this reads all 32 flags at once. Together they are faster to get from the shared state, where changed ones have
+/// to be written first.
+pub fn saves_flags(op: Op, i: Insn) -> bool {
+    op == Op::Mfcr && i.0 & 1 << 20 == 0
+}
+pub const FLAGS: Set = Set([0, 0xffff_ffff << (CR - 64), 0]);
+
 fn cr_field(f: usize) -> [usize; 4] {
     std::array::from_fn(|n| CR + f * 4 + n)
 }
@@ -148,8 +156,10 @@ pub fn effects(op: Op, i: Insn) -> Option<Effects> {
         Cror => (r, w) = (r.with(CR + ra).with(CR + rb), w.with(CR + rt)),
         Mcrf => (r, w) = (set_cr(r, i.crfs()), set_cr(w, i.crfd())),
         Mfcr => {
-            let all = i.0 & 1 << 20 == 0;
-            r = (0..8).filter(|f| all || i.crm() & 0x80 >> f != 0).fold(r, set_cr);
+            // The whole register comes from the shared state: see `saves_flags`.
+            if !saves_flags(op, i) {
+                r = (0..8).filter(|f| i.crm() & 0x80 >> f != 0).fold(r, set_cr);
+            }
             w = w.with(rt);
         }
         Mtcrf => {

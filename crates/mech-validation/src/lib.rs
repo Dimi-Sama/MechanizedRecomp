@@ -10,6 +10,8 @@ use anyhow::Result;
 use mech_analysis::functions::Code;
 use mech_analysis::{Analysis, Exit};
 use mech_codegen::Image;
+use mech_codegen::effects::{CA, CR, CTR, FPR, LR, OV, REGS, Set, VR};
+use mech_codegen::needs::Needs;
 use mech_codegen::run::{Callbacks, Loaded, Thread};
 use mech_elf::{Elf, PT_LOAD};
 use mech_memory::GuestMemory;
@@ -184,7 +186,28 @@ fn compare_cpu(want: &Cpu, got: &Cpu) -> Result<bool, String> {
     Ok(nan)
 }
 
+/// Leaves out what nothing reads any more after a function, by giving it the value it should have.
+fn forgive(want: &Cpu, got: &mut Cpu, needed: Set) {
+    for r in (0..REGS).filter(|r| !needed.has(*r)) {
+        match r {
+            0..FPR => got.gpr[r] = want.gpr[r],
+            FPR..VR => got.fpr[r - FPR] = want.fpr[r - FPR],
+            VR..CR => got.vr[r - VR] = want.vr[r - VR],
+            CR..LR => got.cr[r - CR] = want.cr[r - CR],
+            LR => got.lr = want.lr,
+            CTR => got.ctr = want.ctr,
+            CA => got.ca = want.ca,
+            OV => got.ov = want.ov,
+            _ => got.so = want.so,
+        }
+    }
+}
+/// The flags that functions preserve, in a saved condition register.
+const PRESERVED: u32 = 0x00ff_f000;
+
 struct Worker<'a> {
+    /// What each function has to keep up to date, if the program was compiled that way.
+    needs: Option<&'a Needs>,
     memory: GuestMemory,
     loaded: &'a Loaded,
     image: &'a Image,
@@ -193,7 +216,7 @@ struct Worker<'a> {
 }
 
 impl<'a> Worker<'a> {
-    fn new(elf: &Elf, image: &'a Image, loaded: &'a Loaded) -> Result<Worker<'a>> {
+    fn new(elf: &Elf, image: &'a Image, loaded: &'a Loaded, needs: Option<&'a Needs>) -> Result<Worker<'a>> {
         let mut memory = GuestMemory::new()?;
         for s in elf.segments.iter().filter(|s| s.kind == PT_LOAD && s.mem_size > 0) {
             memory.commit(s.vaddr as u32, s.mem_size as u32)?;
@@ -208,7 +231,7 @@ impl<'a> Worker<'a> {
         let data = elf.segments.iter().find(|s| s.kind == PT_LOAD && s.flags & 1 == 0 && s.mem_size > 0).unwrap();
         let (data_start, len) = (data.vaddr as u32, data.mem_size as usize);
         let pristine = memory.get(data_start, len).unwrap().to_vec();
-        Ok(Worker { memory, loaded, image, data_start, pristine })
+        Ok(Worker { needs, memory, loaded, image, data_start, pristine })
     }
 
     fn randomize(&mut self, rng: &mut Rng, toc: u32, descriptors: &[u32]) -> Cpu {
@@ -331,6 +354,31 @@ impl<'a> Worker<'a> {
         for (a, v) in &mut written {
             v.1 = self.memory.get(*a, 1).unwrap()[0];
         }
+        if let Some(n) = self.needs {
+            forgive(&cpu, &mut thread.cpu, n.at_return(start));
+            // Saved condition registers hold flags that nobody asks for, and so does the register they were read back to.
+            // `setjmp` saves them too, in the caller's buffer.
+            let next = |pc: &u32| code.get(pc + 4).filter(|i| decode(*i) == Some(Op::Std) && i.ra() == 3);
+            let buffer = trace.iter().any(|pc| code.get(*pc).and_then(decode) == Some(Op::Mfcr) && next(pc).is_some());
+            let saved = |a: &u32| {
+                let word = |side: fn(&(u8, u8)) -> u8| {
+                    (0..4).try_fold(0, |x, k| Some(x << 8 | side(written.get(&(a + k))?) as u32))
+                };
+                let place = a % 16 == 8 && a.wrapping_sub(STACK) < STACK_LEN || a % 8 == 4 && buffer;
+                let (x, y) = word(|v| v.0).zip(word(|v| v.1)).filter(|_| place)?;
+                (x != y && (x ^ y) & PRESERVED == 0).then_some((*a, x as u64, y as u64))
+            };
+            for (a, x, y) in written.keys().filter_map(saved).collect::<Vec<_>>() {
+                (a..a + 4).for_each(|a| {
+                    written.remove(&a);
+                });
+                for r in [0, 12] {
+                    if (cpu.gpr[r], thread.cpu.gpr[r]) == (x, y) {
+                        thread.cpu.gpr[r] = x;
+                    }
+                }
+            }
+        }
         let mut result = compare_cpu(&cpu, &thread.cpu);
         let mut nan_bytes = false;
         if let Some((a, v)) = written.iter().find(|(_, v)| v.0 != v.1) {
@@ -438,7 +486,9 @@ pub fn benchmark(
     crash::install();
     let (code, loaded, known) = (Code::new(elf), Loaded::new(image)?, known(analysis));
     let (imports, descriptors) = (import_stubs(analysis), descriptor_addresses(elf, analysis));
-    let mut w = Worker::new(elf, image, &loaded)?;
+    // `mech_codegen::compile` made the image, with these.
+    let needs = Needs::new(analysis, &code);
+    let mut w = Worker::new(elf, image, &loaded, Some(&needs))?;
     let (mut out, mut trace) = (Vec::new(), Vec::new());
     for &start in functions {
         let mut rng = Rng::new(seed ^ (start as u64) << 20);
@@ -486,11 +536,12 @@ fn toc_of(analysis: &Analysis, start: u32) -> u32 {
     toc.map_or(0, |t| *t.1)
 }
 
-/// Runs `functions` with `runs` random states each.
+/// Runs `functions` with `runs` random states each. `needs` are those the image was compiled with, if any.
 pub fn differential(
     elf: &Elf,
     analysis: &Analysis,
     image: &Image,
+    needs: Option<&Needs>,
     functions: &[u32],
     runs: usize,
     seed: u64,
@@ -502,7 +553,7 @@ pub fn differential(
     let parts: Vec<Result<(Report, BTreeSet<u32>)>> = functions
         .par_chunks(functions.len().div_ceil(rayon::current_num_threads() * 2).max(1))
         .map(|part| {
-            let mut w = Worker::new(elf, image, &loaded)?;
+            let mut w = Worker::new(elf, image, &loaded, needs)?;
             let (mut r, mut seen, mut trace) = (Report::default(), BTreeSet::new(), Vec::new());
             for &start in part {
                 let toc = toc_of(analysis, start);

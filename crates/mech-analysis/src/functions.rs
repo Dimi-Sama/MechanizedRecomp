@@ -23,6 +23,13 @@ pub enum Exit {
     /// An indirect jump that was not understood.
     Unknown(u32),
 }
+impl Exit {
+    /// The address of the jump.
+    pub fn at(&self) -> u32 {
+        let (Exit::Table(at, ..) | Exit::Import(at, _) | Exit::Descriptor(at) | Exit::Unknown(at)) = self;
+        *at
+    }
+}
 
 #[derive(Debug, Clone, Default)]
 pub struct Function {

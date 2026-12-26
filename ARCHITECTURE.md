@@ -25,7 +25,8 @@
 ## Generated code
 
 - Guest registers live in a thread block. Inside a function, those it uses are SSA values; they are written back before
-  calls and exits. Removing most of that traffic is the first planned optimisation.
+  calls and exits, but only if something may still read them there. `needs.rs` finds that out for the whole program: what
+  each function, and all that it may call, reads before writing it, and what callers read after it returned.
 - A guest address is a 32-bit offset from the reservation's base, so an access needs no lookup or bounds check.
 - Direct calls are native calls. Guest tail jumps are native tail calls. Indirect ones go through a table with one entry
   per guest code word.
@@ -74,7 +75,8 @@ tests of what comes after a fight. A run that does so says it in its log.
 
 1. `cargo test`: every translated instruction kind on edge values, native against interpreter. No game data needed.
 2. `mech check`: the same on instruction words from the game, then every function on random states, comparing registers and
-   memory. It fails on any difference and on any branch or jump table leading to
+   memory. That is done twice: with nonsense written to all registers that nothing is said to read any more, and with all of
+   them kept up to date and compared. `MECH_SPOIL=1` plays the game with that nonsense. It fails on any difference and on any branch or jump table leading to
    code the analysis missed.
 3. Planted bugs: the tests were themselves tested by breaking the compiler on purpose (see the journal).
 
