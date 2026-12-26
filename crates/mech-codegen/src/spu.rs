@@ -310,6 +310,8 @@ struct Trust {
     not_here: BTreeSet<u32>,
     /// What the versions so far assume.
     versions: Vec<Vec<(usize, u128)>>,
+    /// The only instructions that are there, in runs: address and length in bytes. Nothing if all of them are.
+    only: Option<Vec<(u32, u32)>>,
 }
 impl Trust {
     fn register(&self, n: usize, v: u128) -> bool {
@@ -393,7 +395,8 @@ impl Library {
     }
     /// What the next version may assume.
     fn trust(&self, pc: u32, ls: &LocalStore) -> Trust {
-        let mut trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions: Vec::new() };
+        let mut trust =
+            Trust { memory: true, numbers: true, not_here: self.not_here(), versions: Vec::new(), only: None };
         let all = self.regions.read().unwrap();
         for r in all.get(&pc).into_iter().flatten().filter(|r| r.matches(ls)) {
             if r.trusted() {
@@ -413,7 +416,13 @@ impl Library {
     }
     fn trust_now(&self, pc: u32, ls: &LocalStore) -> Trust {
         if self.plain {
-            Trust { memory: false, numbers: false, not_here: BTreeSet::new(), versions: vec![Vec::new(); VERSIONS] }
+            Trust {
+                memory: false,
+                numbers: false,
+                not_here: BTreeSet::new(),
+                versions: vec![Vec::new(); VERSIONS],
+                only: None,
+            }
         } else {
             self.trust(pc, ls)
         }
@@ -505,24 +514,27 @@ impl Library {
         for (n, (what, _)) in read.iter().enumerate().filter_map(|(n, r)| Some((n, r.as_ref()?))) {
             last.insert((what.pc, &what.assumed, &what.source), n);
         }
-        let mut good = Vec::new();
+        // Records that stay. Those of another build stay until their successors are there: the program may end before.
+        let mut stay = Vec::new();
+        let mut good = 0;
         let mut old = Vec::new();
         for (n, (what, made)) in read.iter().enumerate().filter_map(|(n, r)| Some((n, r.as_ref()?))) {
             if last[&(what.pc, &what.assumed, &what.source)] != n {
                 continue;
             }
+            stay.push(n);
             match made.as_ref().and_then(|m| m.place(&self.arena, calls).ok()) {
                 Some(r) => {
                     self.keep(what.pc, r);
-                    good.push(n);
+                    good += 1;
                 }
                 None => old.push(what.clone()),
             }
         }
-        self.taken.store(good.len() as u64, Ordering::Relaxed);
-        if good.len() < records.len() {
+        self.taken.store(good, Ordering::Relaxed);
+        if stay.len() < records.len() {
             log.restart();
-            good.iter().for_each(|n| log.add(&records[*n]));
+            stay.iter().for_each(|n| log.add(&records[*n]));
         }
         if self.log.set((Mutex::new(log), build)).is_err() {
             bail!("the library already has a file");
@@ -543,14 +555,25 @@ impl Library {
         }
         // Exactly the version that was used, so what this one assumes is what it may assume.
         let versions = vec![what.assumed.clone(); VERSIONS];
-        let trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions };
-        let made = self.compile(what.pc, &s, ls, calls, &trust).ok();
-        let source = what.source.iter().map(|(a, b)| (*a, b.len() as u32));
-        for (at, len) in source.chain(what.constants.iter().map(|c| (c.0 & !15, 16))) {
+        // The rest of the memory is empty here. What the region ended at, like a place of the host's own, is not to be seen,
+        // so it would go on into nothing.
+        let source: Vec<_> = what.source.iter().map(|(a, b)| (*a, b.len() as u32)).collect();
+        let only = Some(source.clone());
+        let mut trust = Trust { memory: true, numbers: true, not_here: self.not_here(), versions, only };
+        let mut made = self.compile(what.pc, &s, ls, calls, &trust).ok();
+        if made.as_ref().is_some_and(|m| m.what.constants != what.constants) {
+            // They had changed too often, or cannot be trusted now that they are not known.
+            trust.memory = false;
+            made = self.compile(what.pc, &s, ls, calls, &trust).ok();
+        }
+        for (at, len) in source.into_iter().chain(what.constants.iter().map(|c| (c.0 & !15, 16))) {
             ls.bytes(at, len).fill(0);
         }
         // Compared with memory before each use like all others; this only keeps out what can never be used.
-        let made = made.filter(|m| m.what.source == what.source && m.what.assumed.len() == what.assumed.len())?;
+        let mut made = made.filter(|m| m.what.assumed.len() == what.assumed.len())?;
+        // The first one may have had instructions that nothing leads to, which are not found again. With them it takes the
+        // place of the first one in the file.
+        made.what.source.clone_from(&what.source);
         let (_, new) = self.keep(what.pc, made.place(&self.arena, calls).ok()?);
         if let Some(log) = self.log.get().filter(|_| new) {
             let record = made.write(&log.1);
@@ -731,7 +754,7 @@ fn run_regions<E: Environment>(
         if let Some((b, c)) = before.as_mut().filter(|_| r & !(LS_MASK & !3) != NO_NUMBER) {
             let entry = b.pc;
             // Where a region is left in the middle, only registers that something still reads have to be right.
-            let shape = Shape::new(entry & LS_MASK & !3, c, true, &[]);
+            let shape = Shape::new(entry & LS_MASK & !3, c, true, &[], None);
             let needed = shape.live_at(s.pc, &shape.live());
             if let Err(e) = compare(b, c, s, ls, needed) {
                 let code: Vec<_> = region
@@ -983,7 +1006,7 @@ struct Shape {
     others: BTreeMap<u32, u32>,
 }
 impl Shape {
-    fn new(entry: u32, ls: &LocalStore, pure: bool, places: &[Place]) -> Shape {
+    fn new(entry: u32, ls: &LocalStore, pure: bool, places: &[Place], only: Option<&[(u32, u32)]>) -> Shape {
         let bytes = |at: u32, len: u32| (at + len <= LS_SIZE).then(|| &*ls.bytes(at, len));
         let place = |pc: u32| places.iter().find(|p| !pure && p.is_at(pc, bytes));
         let areas = place(entry).into_iter().flat_map(|p| p.areas(entry).flatten());
@@ -993,7 +1016,8 @@ impl Shape {
         let mut todo = vec![entry];
         while let Some(mut pc) = todo.pop() {
             // Regions end before a place, so that whoever takes over there gets to see it.
-            let taken = |pc: u32| pc != entry && place(pc).is_some();
+            let there = |pc: u32| only.is_none_or(|o| o.iter().any(|(at, len)| (*at..at + len).contains(&pc)));
+            let taken = |pc: u32| pc != entry && (place(pc).is_some() || !there(pc));
             while !taken(pc) && words.len() < MOST && !words.contains_key(&pc) {
                 let w = ls.word(pc);
                 words.insert(pc, w);
@@ -1460,7 +1484,7 @@ impl Compiler {
         calls: &Calls,
         trust: &Trust,
     ) -> Result<Made> {
-        let shape = Shape::new(entry, ls, pure, calls.places);
+        let shape = Shape::new(entry, ls, pure, calls.places, trust.only.as_deref());
         let known = shape.known(entry, s, ls, trust);
         let assumed = known.assumed.iter().map(|(n, v)| (*n, *v)).collect();
         let constants = known.constants.values().copied().collect::<BTreeSet<_>>().into_iter().collect();
@@ -3409,6 +3433,8 @@ mod tests {
         let other = |d: &Vec<u8>| Made::read(d, &crate::stored::build().unwrap()).unwrap().1.unwrap().write(&[9; 32]);
         records.iter().for_each(|d| log.add(&other(d)));
         drop(log);
+        // One that ends before anything is made again leaves everything to the next.
+        assert_eq!(Library::default().open(&path, &calls).unwrap().len() as u64, compiled);
         let third = Library::default();
         let old = third.open(&path, &calls).unwrap();
         assert_eq!(old.len() as u64, compiled);
@@ -3420,6 +3446,28 @@ mod tests {
         drop(third);
         assert!(Library::default().open(&path, &calls).unwrap().is_empty());
         std::fs::remove_file(&path).unwrap();
+    }
+
+    /// A region that is made again ends where it did, although the memory around it is empty now, and does not take that
+    /// for constants.
+    #[test]
+    fn regions_made_again_end_where_they_did() {
+        let calls = Calls::new::<Nothing>();
+        let field = |op: Op| TABLE.iter().find(|t| t.0 == op).map(|t| t.3 << (32 - t.2)).unwrap();
+        // A table from memory, and on to code that did not belong to the region.
+        let program = [
+            field(Op::Lqa) | (0x200 >> 2) << 7 | 5,
+            field(Op::Shufb) | 6 << 21 | 3 << 14 | 3 << 7 | 5,
+            field(Op::Bra) | (0x100 >> 2) << 7,
+        ];
+        let bytes: Box<[u8]> = program.iter().flat_map(|w| w.to_be_bytes()).collect();
+        let what = Description { pc: 0, assumed: vec![], constants: vec![], source: vec![(0, bytes)] };
+        let m = memory();
+        // SAFETY: as above.
+        let ls = unsafe { LocalStore::new(m.middle()) };
+        let l = Library::default();
+        l.prepare(&what, &ls, &calls).unwrap();
+        assert!(l.regions.read().unwrap()[&0][0].source == what.source);
     }
 
     /// The same results while regions are made in the background, before and after they are there.

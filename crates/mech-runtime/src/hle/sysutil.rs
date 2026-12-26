@@ -3,7 +3,7 @@
 use super::{Call, Library};
 use crate::{lv2, mem};
 use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::sync::{LazyLock, Mutex};
 
 /// Sign-extends an error code for the result register.
 pub fn error(code: u32) -> u64 {
@@ -34,10 +34,40 @@ fn check_callback(c: &mut Call) -> u64 {
     }
 }
 
+/// A language of the game. The disc of the USA has texts in these.
+#[derive(Clone, Copy, PartialEq, Debug)]
+pub enum Speech {
+    English,
+    French,
+    Spanish,
+}
+/// The console's number for the language its owner speaks. The program picks its texts by it, and English ones for those that
+/// it does not have.
+static LANGUAGE: LazyLock<u32> = LazyLock::new(|| {
+    let name = std::env::var("MECH_LANGUAGE").unwrap_or_else(|_| crate::options().language.clone());
+    let known = ["japanese", "english", "french", "spanish", "german", "italian"];
+    known.iter().position(|k| *k == name).map_or_else(
+        || {
+            if !name.is_empty() {
+                eprintln!("note: the language {name} is not one of {}", known.join(", "));
+            }
+            1
+        },
+        |n| n as u32,
+    )
+});
+pub fn speech() -> Speech {
+    match *LANGUAGE {
+        2 => Speech::French,
+        3 => Speech::Spanish,
+        _ => Speech::English,
+    }
+}
+
 /// The settings a console owner would have made.
 fn setting(id: u32) -> Option<u32> {
     Some(match id {
-        0x0111 => 1,                        // language: English
+        0x0111 => *LANGUAGE,
         0x0112 => 1,                        // enter button: cross
         0x0114 => 1,                        // date: day, month, year
         0x0115 => 1,                        // time: 24 hours

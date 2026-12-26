@@ -4,6 +4,9 @@
 //! frame, and the game may look earlier. It finds a guess then. What it counts are boxes around objects, so the answer for
 //! a box at nearly the same place in one of the last pictures is a good one. If there is none, the object counts as seen:
 //! one that is drawn for nothing does no harm, but one that is missing can be seen.
+//!
+//! The sun is counted too, and there the number matters: its glare is as bright as many of its pixels are seen. A guess is
+//! the last known number for this reason. The sun has an address of its own, while those of the boxes go around in a ring.
 
 use crate::Renderer;
 use crate::record::Command;
@@ -18,8 +21,10 @@ pub const QUERIES: u32 = 1024;
 type Place = [[f32; 4]; 4];
 /// A guess for something that is seen.
 const SEEN: u32 = 0x1_0000;
-/// Pictures for which an answer is of use.
-const RECENT: u64 = 6;
+/// Pictures for which an answer is of use. The game asks about each box again after 7 or 8 pictures.
+const RECENT: u64 = 12;
+/// Pictures after which an address may belong to something else. The ring of the boxes goes around in about 20.
+const SAME: u64 = 6;
 
 struct Report {
     place: Place,
@@ -38,8 +43,10 @@ pub struct Counts {
     /// Results of the queries of each count, as far as they are known.
     parts: HashMap<u64, Vec<Option<u32>>>,
     reports: Vec<Report>,
-    /// Boxes of the last pictures, and whether anything of them was seen.
-    known: VecDeque<(u64, Place, bool)>,
+    /// Boxes of the last pictures, and how many of their pixels were seen.
+    known: VecDeque<(u64, Place, u32)>,
+    /// For each address, the picture of its last answer and the answer.
+    answers: HashMap<u32, (u64, u32)>,
     /// The last box that was drawn while counting.
     place: Place,
     /// The query that is open in the pass in work.
@@ -62,9 +69,14 @@ fn are_near(a: &Place, b: &Place) -> bool {
 }
 
 impl Counts {
-    fn guess(&self, place: &Place) -> u32 {
-        let mut near = self.known.iter().filter(|k| are_near(place, &k.1)).peekable();
-        if near.peek().is_some() && near.all(|k| !k.2) { 0 } else { SEEN }
+    fn guess(&self, address: u32, place: &Place, picture: u64) -> u32 {
+        // An address that comes again so soon always belongs to the same thing.
+        if let Some(a) = self.answers.get(&address).filter(|a| a.0 + SAME >= picture) {
+            return a.1;
+        }
+        let near = self.known.iter().filter(|k| are_near(place, &k.1));
+        // The last one that was seen, if any was.
+        near.map(|k| k.2).reduce(|a, b| if b == 0 { a } else { b }).unwrap_or(SEEN)
     }
     /// The open query, which someone else ends.
     pub(crate) fn leave_open(&mut self) -> Option<u32> {
@@ -89,7 +101,7 @@ impl Renderer {
         let (place, picture) = (self.counts.place, self.flips);
         self.counts.reports.push(Report { place, picture, address, count, parts });
         // Without a draw there is nothing to be seen.
-        if parts == 0 { 0 } else { self.counts.guess(&place) }
+        if parts == 0 { 0 } else { self.counts.guess(address, &place, picture) }
     }
     /// Addresses of reports and their counts, each once.
     pub fn counted(&mut self) -> Vec<(u32, u32)> {
@@ -157,14 +169,15 @@ impl Renderer {
     }
     fn answer(&mut self) {
         let c = &mut self.counts;
-        let (parts, finished, boxes) = (&c.parts, &mut c.finished, &mut c.known);
+        let (parts, finished, boxes, answers) = (&c.parts, &mut c.finished, &mut c.known, &mut c.answers);
         c.reports.retain(|r| {
             let known = parts.get(&r.count).map_or(&[][..], |p| &p[..r.parts]);
             let sum = known.iter().try_fold(0u32, |a, p| p.map(|p| a.saturating_add(p)));
             if let Some(v) = sum {
                 finished.push((r.address, v));
                 if r.parts != 0 {
-                    boxes.push_back((r.picture, r.place, v != 0));
+                    boxes.push_back((r.picture, r.place, v));
+                    answers.insert(r.address, (r.picture, v));
                 }
             }
             sum.is_none()
@@ -194,13 +207,26 @@ mod tests {
             ]
         };
         let mut c = Counts::default();
-        assert_eq!(c.guess(&at(0.0)), SEEN);
-        c.known.push_back((1, at(0.0), false));
-        assert_eq!(c.guess(&at(30.0)), 0);
-        assert_eq!(c.guess(&at(300.0)), SEEN);
-        c.known.push_back((1, at(20.0), true));
-        assert_eq!(c.guess(&at(30.0)), SEEN);
+        let guess = |c: &Counts, place: Place| c.guess(0, &place, 1);
+        assert_eq!(guess(&c, at(0.0)), SEEN);
+        c.known.push_back((1, at(0.0), 0));
+        assert_eq!(guess(&c, at(30.0)), 0);
+        assert_eq!(guess(&c, at(300.0)), SEEN);
+        c.known.push_back((1, at(20.0), 77));
+        c.known.push_back((1, at(20.0), 0));
+        assert_eq!(guess(&c, at(30.0)), 77);
         let turned = [at(0.0)[2], at(0.0)[1], at(0.0)[0], at(0.0)[3]];
-        assert_eq!(c.guess(&turned), SEEN);
+        assert_eq!(guess(&c, turned), SEEN);
+    }
+    #[test]
+    fn an_address_that_comes_again_soon_keeps_its_count() {
+        let mut c = Counts::default();
+        let (here, there) = ([[1.0; 4]; 4], [[9.0; 4]; 4]);
+        c.answers.insert(16, (10, 3617));
+        c.known.push_back((10, there, 0));
+        assert_eq!(c.guess(16, &here, 12), 3617);
+        // Another address, or the same one after a round through the ring.
+        assert_eq!(c.guess(32, &there, 12), 0);
+        assert_eq!(c.guess(16, &here, 30), SEEN);
     }
 }

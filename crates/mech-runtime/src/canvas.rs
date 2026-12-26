@@ -1,64 +1,142 @@
 //! Draws the panels that lie over the picture.
 
+use ab_glyph::{Font, FontRef, PxScale, ScaleFont, VariableFont, point};
 use mech_video::Panel;
+use std::sync::LazyLock;
 
 const BACK: u32 = 0x0a1a20;
 pub const KEY: u32 = 0x12303a;
+/// Keys that do something else than type.
+pub const SPECIAL: u32 = 0x0e242c;
 pub const LIGHT: u32 = 0xd8e8e8;
 pub const DIM: u32 = 0x7fa0a4;
 pub const CHOSEN: u32 = 0xc87830;
+pub const WHITE: u32 = 0xffffff;
 
-/// Printable characters of ASCII from the space on: seven rows of five dots, the top one in the highest byte.
-#[rustfmt::skip]
-const FONT: [u64; 95] = [
-    0x00_0000_0000_0000, 0x04_0404_0404_0004, 0x0a_0a0a_0000_0000, 0x0a_0a1f_0a1f_0a0a, 0x04_0f14_0e05_1e04, 0x18_1902_0408_1303,
-    0x0c_1214_0815_120d, 0x04_0408_0000_0000, 0x02_0408_0808_0402, 0x08_0402_0202_0408, 0x00_0415_0e15_0400, 0x00_0404_1f04_0400,
-    0x00_0000_000c_0408, 0x00_0000_1f00_0000, 0x00_0000_0000_0c0c, 0x00_0102_0408_1000, 0x0e_1113_1519_110e, 0x04_0c04_0404_040e,
-    0x0e_1101_0204_081f, 0x1f_0204_0201_110e, 0x02_060a_121f_0202, 0x1f_101e_0101_110e, 0x06_0810_1e11_110e, 0x1f_0102_0408_0808,
-    0x0e_1111_0e11_110e, 0x0e_1111_0f01_020c, 0x00_0c0c_000c_0c00, 0x00_0c0c_000c_0408, 0x02_0408_1008_0402, 0x00_001f_001f_0000,
-    0x08_0402_0102_0408, 0x0e_1101_0204_0004, 0x0e_1101_0d15_150e, 0x0e_1111_111f_1111, 0x1e_1111_1e11_111e, 0x0e_1110_1010_110e,
-    0x1c_1211_1111_121c, 0x1f_1010_1e10_101f, 0x1f_1010_1e10_1010, 0x0e_1110_1711_110f, 0x11_1111_1f11_1111, 0x0e_0404_0404_040e,
-    0x07_0202_0202_120c, 0x11_1214_1814_1211, 0x10_1010_1010_101f, 0x11_1b15_1511_1111, 0x11_1119_1513_1111, 0x0e_1111_1111_110e,
-    0x1e_1111_1e10_1010, 0x0e_1111_1115_120d, 0x1e_1111_1e14_1211, 0x0f_1010_0e01_011e, 0x1f_0404_0404_0404, 0x11_1111_1111_110e,
-    0x11_1111_1111_0a04, 0x11_1111_1515_150a, 0x11_110a_040a_1111, 0x11_1111_0a04_0404, 0x1f_0102_0408_101f, 0x0e_0808_0808_080e,
-    0x00_1008_0402_0100, 0x0e_0202_0202_020e, 0x04_0a11_0000_0000, 0x00_0000_0000_001f, 0x08_0402_0000_0000, 0x00_000e_010f_110f,
-    0x10_1016_1911_111e, 0x00_000e_1010_110e, 0x01_010d_1311_110f, 0x00_000e_111f_100e, 0x06_0908_1c08_0808, 0x00_0f11_110f_010e,
-    0x10_1016_1911_1111, 0x04_000c_0404_040e, 0x02_0006_0202_120c, 0x10_1012_1418_1412, 0x0c_0404_0404_040e, 0x00_001a_1515_1111,
-    0x00_0016_1911_1111, 0x00_000e_1111_110e, 0x00_001e_111e_1010, 0x00_000d_130f_0101, 0x00_0016_1910_1010, 0x00_000e_100e_011e,
-    0x08_081c_0808_0906, 0x00_0011_1111_130d, 0x00_0011_1111_0a04, 0x00_0011_1115_150a, 0x00_0011_0a04_0a11, 0x00_0011_110f_010e,
-    0x00_001f_0204_081f, 0x02_0404_0804_0402, 0x04_0404_0404_0404, 0x08_0404_0204_0408, 0x00_0008_1502_0000,
-];
+static FONT: LazyLock<FontRef> = LazyLock::new(|| {
+    let font = include_bytes!("../../mech-launcher/fonts/Jura.ttf");
+    let mut font = FontRef::try_from_slice(font).expect("the font is part of this program");
+    // Bolder than usual, for small screens.
+    font.set_variation(b"wght", 600.0);
+    font
+});
 
+/// Where a text is held at the place that it is written to.
+#[derive(Clone, Copy, PartialEq)]
+pub enum Hold {
+    Left,
+    Middle,
+    Right,
+}
+
+/// Places and sizes are in lines of a picture with 720 of them. It is drawn with as many pixels as the game's picture has,
+/// so that letters are sharp.
 pub struct Canvas {
     size: [usize; 2],
+    /// Pixels per line.
+    scale: f32,
     pixels: Vec<u32>,
 }
 impl Canvas {
-    pub fn new(size: [usize; 2]) -> Canvas {
-        let mut c = Canvas { size, pixels: vec![BACK; size[0] * size[1]] };
+    pub fn new(size: [u32; 2]) -> Canvas {
+        Canvas::scaled(size, mech_video::quality().picture[1] as f32 / 720.0)
+    }
+    fn scaled(size: [u32; 2], scale: f32) -> Canvas {
+        let [w, h] = size.map(|n| (n as f32 * scale).round().max(1.0) as usize);
+        let mut c = Canvas { size: [w, h], scale, pixels: vec![BACK; w * h] };
         for y in [0, size[1] - 2] {
             c.fill([0, y], [size[0], 2], CHOSEN);
         }
         c
     }
-    pub fn fill(&mut self, [x, y]: [usize; 2], [w, h]: [usize; 2], color: u32) {
-        for row in self.pixels.chunks_exact_mut(self.size[0]).skip(y).take(h) {
-            row[x..x + w].fill(color);
+    pub fn fill(&mut self, at: [u32; 2], size: [u32; 2], color: u32) {
+        let edge = |n: u32, most: usize| ((n as f32 * self.scale).round() as usize).min(most);
+        let [left, right] = [at[0], at[0] + size[0]].map(|x| edge(x, self.size[0]));
+        let [top, bottom] = [at[1], at[1] + size[1]].map(|y| edge(y, self.size[1]));
+        for row in self.pixels.chunks_exact_mut(self.size[0]).take(bottom).skip(top) {
+            row[left..right].fill(color);
         }
     }
-    /// Every dot of a letter is `dot` pixels wide and high.
-    pub fn write(&mut self, [x, y]: [usize; 2], dot: usize, text: impl Iterator<Item = char>, color: u32) {
-        for (n, c) in text.enumerate() {
-            // Something else than ASCII is a box.
-            let rows = (c as usize).checked_sub(32).and_then(|c| FONT.get(c)).copied().unwrap_or(0x1f_1111_1111_111f);
-            for (row, column) in (0..7).flat_map(|row| (0..5).map(move |column| (row, column))) {
-                if rows >> ((6 - row) * 8 + 4 - column) & 1 != 0 {
-                    self.fill([x + (n * 6 + column) * dot, y + row * dot], [dot; 2], color);
-                }
+    /// How wide a text is, in lines.
+    pub fn width(height: u32, text: &str) -> u32 {
+        let font = FONT.as_scaled(PxScale::from(height as f32));
+        text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum::<f32>().ceil() as u32
+    }
+    /// Writes one line of text, `height` high, whose middle is at `y`.
+    pub fn write(&mut self, [x, y]: [u32; 2], hold: Hold, height: u32, text: &str, color: u32) {
+        let font = FONT.as_scaled(PxScale::from(height as f32 * self.scale));
+        let width: f32 = text.chars().map(|c| font.h_advance(font.glyph_id(c))).sum();
+        let mut x = x as f32 * self.scale - if hold == Hold::Left { 0.0 } else { width }
+            + if hold == Hold::Middle { width / 2.0 } else { 0.0 };
+        let base = y as f32 * self.scale + (font.ascent() + font.descent()) / 2.0;
+        for c in text.chars() {
+            let id = font.glyph_id(c);
+            let glyph = id.with_scale_and_position(font.scale(), point(x.round(), base.round()));
+            x += font.h_advance(id);
+            let Some(shape) = FONT.outline_glyph(glyph) else { continue };
+            let from = shape.px_bounds().min;
+            shape.draw(|dx, dy, much| self.mix(from.x as i32 + dx as i32, from.y as i32 + dy as i32, color, much));
+        }
+    }
+    fn mix(&mut self, x: i32, y: i32, color: u32, much: f32) {
+        let [w, h] = self.size.map(|n| n as i32);
+        if (0..w).contains(&x) && (0..h).contains(&y) {
+            let p = &mut self.pixels[(y * w + x) as usize];
+            let part = |s: u32| {
+                let (old, new) = ((*p >> s & 255) as f32, (color >> s & 255) as f32);
+                ((old + (new - old) * much.clamp(0.0, 1.0)).round() as u32) << s
+            };
+            *p = part(0) | part(8) | part(16);
+        }
+    }
+    fn dot(&mut self, middle: [f32; 2], radius: f32, color: u32) {
+        let ([x, y], r) = (middle.map(|n| n * self.scale), radius * self.scale);
+        for py in (y - r) as i32 - 1..=(y + r) as i32 + 1 {
+            for px in (x - r) as i32 - 1..=(x + r) as i32 + 1 {
+                let far = (px as f32 + 0.5 - x).hypot(py as f32 + 0.5 - y);
+                self.mix(px, py, color, r - far + 0.5);
             }
         }
     }
+    /// One of the four buttons under the right thumb, by its place, because its name is different on every controller.
+    /// 0 is the upper one, and then clockwise. Takes 24 by 24 lines around `at`.
+    pub fn button(&mut self, at: [u32; 2], which: usize, color: u32) {
+        for (n, [x, y]) in [[0.0, -7.0], [7.0, 0.0], [0.0, 7.0], [-7.0, 0.0]].into_iter().enumerate() {
+            let middle = [at[0] as f32 + x, at[1] as f32 + y];
+            self.dot(middle, if n == which { 4.5 } else { 2.0 }, color);
+        }
+    }
     pub fn panel(self) -> Panel {
-        Panel { size: self.size.map(|n| n as u32), pixels: self.pixels }
+        Panel { size: self.size.map(|n| n as u32), pixels: self.pixels, scale: self.scale }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn letters_are_drawn_at_any_size() {
+        for scale in [0.5, 1.0, 3.0] {
+            let mut c = Canvas::scaled([200, 40], scale);
+            c.write([190, 20], Hold::Right, 24, "Été, señor", WHITE);
+            let p = c.panel();
+            assert_eq!(p.size, [200, 40].map(|n| (n as f32 * scale) as u32));
+            let lit = p.pixels.iter().filter(|p| **p & 255 > 120).count();
+            assert!(lit > 0, "{scale}");
+        }
+        // Even what lies outside does no harm.
+        let mut c = Canvas::scaled([20, 20], 1.0);
+        c.write([0, 0], Hold::Middle, 60, "outside", WHITE);
+        c.fill([10, 10], [100, 100], KEY);
+        c.button([0, 20], 1, WHITE);
+        assert!(Canvas::width(20, "ab") > Canvas::width(20, "a"));
+    }
+    #[test]
+    fn the_font_has_all_letters_of_the_games_languages() {
+        for c in "àâäçèéêëîïôöùûüÿœæñáíóúÀÂÇÈÉÊËÎÏÔÙÛÜŒÑÁÍÓÚ¿¡«»".chars()
+        {
+            assert_ne!(FONT.glyph_id(c).0, 0, "{c}");
+        }
     }
 }

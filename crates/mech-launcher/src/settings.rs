@@ -23,6 +23,8 @@ pub const SIZES: [[u32; 2]; 12] = [
 /// Sharpness of shadows in percent of the console's.
 pub const SHADOWS: [u32; 5] = [50, 100, 150, 200, 300];
 pub const FILTERS: [u32; 5] = [1, 2, 4, 8, 16];
+/// The languages on the disc of the USA, as in the file and as they call themselves.
+pub const LANGUAGES: [(&str, &str); 3] = [("english", "English"), ("french", "Français"), ("spanish", "Español")];
 
 #[derive(Debug, Clone, PartialEq)]
 pub struct Settings {
@@ -35,6 +37,7 @@ pub struct Settings {
     pub fullscreen: bool,
     pub volume: u32,
     pub gpu: String,
+    pub language: String,
 }
 impl Default for Settings {
     fn default() -> Settings {
@@ -49,6 +52,7 @@ impl Default for Settings {
             fullscreen: false,
             volume: 100,
             gpu: String::new(),
+            language: LANGUAGES[0].0.into(),
         }
     }
 }
@@ -66,6 +70,7 @@ impl Settings {
                 ("disc", Some(v)) => s.disc = v.into(),
                 ("files", Some(v)) => s.files = v.into(),
                 ("gpu", Some(v)) => s.gpu = v.into(),
+                ("language", Some(v)) if LANGUAGES.iter().any(|l| l.0 == v) => s.language = v.into(),
                 ("rate", _) => s.rate = number.filter(|n| (30..=1000).contains(n)).unwrap_or(s.rate),
                 ("resolution", Some(v)) => s.size = mech_runtime::parse_size(v).unwrap_or(s.size),
                 ("shadows", _) => s.shadows = number.filter(|n| (25..=400).contains(n)).unwrap_or(s.shadows),
@@ -83,6 +88,8 @@ impl Settings {
         let path = |p: &Path| quoted(&p.to_string_lossy());
         format!(
             "\
+# Texts of the game: english, french or spanish.
+language = {}
 # The most pictures per second. 30 is as on the console. More is new.
 rate = {}
 # Width x height that the game is drawn with. 1280x720 is as on the console.
@@ -100,6 +107,7 @@ gpu = {}
 disc = {}
 files = {}
 ",
+            quoted(&self.language),
             self.rate,
             quoted(&format!("{}x{}", self.size[0], self.size[1])),
             self.shadows,
@@ -140,6 +148,7 @@ mod tests {
             fullscreen: true,
             volume: 35,
             gpu: "Radeon".into(),
+            language: "french".into(),
         };
         assert_eq!(Settings::parse(&s.text()), s);
     }
@@ -150,7 +159,8 @@ mod tests {
         let sizes = SIZES.map(|[w, h]| format!("\"resolution\": \"{w}x{h}\""));
         let shadows = SHADOWS.map(|n| format!("\"shadows\": \"{n}\""));
         let filters = FILTERS.map(|n| format!("\"filtering\": \"{n}\""));
-        for choice in sizes.iter().chain(&shadows).chain(&filters) {
+        let languages = LANGUAGES.map(|l| format!("\"language\": \"{}\"", l.0));
+        for choice in sizes.iter().chain(&shadows).chain(&filters).chain(&languages) {
             assert!(theirs.contains(&format!("\"set\": {{ {choice} }}")), "{choice}");
         }
         // With and without quotes, because either may be written.
@@ -162,10 +172,10 @@ mod tests {
     #[test]
     fn a_bad_line_loses_only_itself() {
         let s = Settings::parse(
-            "disc = \"C:\\Users\\x.iso\"\nrate = fast\nresolution = \"big\"\nshadows = 0\nvolume=250\n[oops\nfullscreen = true\nnew = 1",
+            "disc = \"C:\\Users\\x.iso\"\nrate = fast\nresolution = \"big\"\nshadows = 0\nvolume=250\nlanguage = \"klingon\"\n[oops\nfullscreen = true\nnew = 1",
         );
         assert_eq!(s.disc, Path::new(r"C:\Users\x.iso"));
         assert_eq!((s.rate, s.volume, s.fullscreen), (30, 100, true));
-        assert_eq!((s.size, s.shadows), ([1280, 720], 100));
+        assert_eq!((s.size, s.shadows, &*s.language), ([1280, 720], 100, "english"));
     }
 }

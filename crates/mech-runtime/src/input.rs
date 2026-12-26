@@ -64,6 +64,10 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
 pub fn down() -> u16 {
     HELD.lock().unwrap().down
 }
+/// All controllers and keys as one, also what the program does not see.
+pub fn all() -> Pad {
+    merge(SOURCES.lock().unwrap().iter())
+}
 
 /// Which buttons are down, and which of them the program must not see.
 struct Held {

@@ -21,14 +21,14 @@ available under a permissive license.
 | More than one at once | 4: dpi, epaint_default_fonts, unicode-ident, unicode-properties |
 
 The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs (gamepads), cpal (sound), egui and
-eframe (launcher), rfd (file dialogs), png.
+eframe (launcher), rfd (file dialogs), ab_glyph (letters over the game), png.
 The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
 A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
 
 ## Fonts
 
-`crates/mech-launcher/fonts` holds Michroma and Jura, unchanged, under the SIL Open Font License 1.1; its text lies beside them.
+`crates/mech-launcher/fonts` holds Michroma and Jura (the game uses Jura too, for its keyboard and questions), unchanged, under the SIL Open Font License 1.1; its text lies beside them.
 `epaint_default_fonts` adds Ubuntu Light, Hack and two symbol fonts for letters that these do not have.
 
 ## The game's pictures

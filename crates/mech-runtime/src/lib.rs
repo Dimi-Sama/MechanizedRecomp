@@ -53,7 +53,7 @@ pub struct Config {
 }
 
 /// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN`, `MECH_GPU`, `MECH_SIZE`,
-/// `MECH_SHADOWS` and `MECH_ANISOTROPY` in the environment win over it.
+/// `MECH_SHADOWS`, `MECH_ANISOTROPY` and `MECH_LANGUAGE` in the environment win over it.
 #[derive(Default)]
 pub struct Options {
     /// The most pictures per second, or `None` for the console's way.
@@ -69,6 +69,8 @@ pub struct Options {
     pub shadows: Option<u32>,
     /// The least anisotropic filtering for textures with smaller versions, or 0 for the program's own.
     pub anisotropy: u32,
+    /// The console's language as an English word, like `french`, or nothing for English.
+    pub language: String,
 }
 static OPTIONS: OnceLock<Options> = OnceLock::new();
 fn options() -> &'static Options {
@@ -90,6 +92,17 @@ fn read(p: &Path) -> Result<Vec<u8>> {
     std::fs::read(p).with_context(|| format!("reading {}", p.display()))
 }
 
+/// Where the game keeps what it prepared. The folder is hidden because these files change while the game runs: each time, the
+/// file indexer of KDE, which leaves out hidden folders, read them again and took up to a whole core of the Steam Deck.
+fn cache(data: &Path) -> PathBuf {
+    let (folder, before) = (data.join(".cache"), data.join("cache"));
+    if !folder.exists() && before.exists() {
+        // Where this does not work, everything is made again.
+        let _ = std::fs::rename(before, &folder);
+    }
+    folder
+}
+
 /// Only returns when the program cannot start.
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
@@ -108,7 +121,8 @@ pub fn run(config: Config) -> Result<Infallible> {
     aspect::expect(elf, aspect);
     // `MECH_FORGET=1` starts as if nothing was known from earlier runs, to measure.
     let forget = std::env::var_os("MECH_FORGET").is_some();
-    let kept = config.data.join("cache/program.bin");
+    let cache = cache(&config.data);
+    let kept = cache.join("program.bin");
     let sources: Vec<&[u8]> = modules.iter().map(|m| &m[..]).chain([&elf.data[..]]).collect();
     let key = stored::key(&sources)?;
     let known = if forget { None } else { stored::load(&kept, &key) };
@@ -135,9 +149,8 @@ pub fn run(config: Config) -> Result<Infallible> {
     }
     spu::hurry();
     if !forget {
-        let folder = config.data.join("cache");
-        spu::remember(&folder.join("spu.bin"));
-        let _ = rsx::REMEMBER.set(folder.join("graphics.bin"));
+        spu::remember(&cache.join("spu.bin"));
+        let _ = rsx::REMEMBER.set(cache.join("graphics.bin"));
     }
     vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
     for s in elf.segments.iter().filter(|s| s.kind == PT_LOAD && s.mem_size > 0) {

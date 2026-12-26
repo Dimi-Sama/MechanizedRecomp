@@ -659,3 +659,40 @@ virtual controller's motors as 0/65535, 32896/0 and 65535/65535.
 - Keys held while the window lost the focus stayed down. The list of trophies could be left half written.
 
 No fault found in: a window that is minimised or gets odd sizes, damaged cache files and settings, an installation stopped at 300 MB and started again, a process stopped for 12 seconds.
+
+**The pace at a limit**, after the fifteenth commit. Pictures that came late moved the plan for all later ones, so a limit of 90 cost speed whenever pictures took now a little more and
+now a little less than 11.1 ms. A late picture is made up for now, up to one picture. Start of the first mission on the Deck, full screen, screen on, turned to the right, 4 seconds each,
+limit 90 and no limit taking turns three times in one run:
+
+| | Limit 90 | No limit |
+|---|---|---|
+| Before, one run | 85.2 | 88.8 |
+| After, first run | 86.7 | 87.3 |
+| After, second run | 88.8 | 93.9 |
+| After, third run, through the launcher's program | 85.8 | 84.5 |
+
+These are means in pictures/s. Runs differ among themselves by about as much as was gained. Not measured in a fight.
+
+Tried without gain: missions that wait for no vertical blank at all instead of one of 120 per second. With warm caches it was 60.8 and 76.0 pictures/s against 59.5 and 77.5, so it was
+taken out again. Three times as many blanks also made the menus too fast (73.5 instead of 60 pictures/s in the world menu). A first comparison had shown a large gain for it, but only
+because the older version had to compile its SPU code during the measurement.
+
+After the computer slept, or the process was stopped, the program got all vertical blanks of that time at once. It starts anew now. The user has since put
+the Deck to sleep during the game, and it went on.
+
+**What the user found on the Deck**, playing the first mission.
+
+- *The sun flickered.* The game draws a box where the sun is, reads how many pixels of it were seen, and makes the glare as large as that says. It reads the number before the graphics
+  chip is done, and got 65536 meanwhile instead of about 3600: a huge glare, and the right one whenever the number was there in time. It now gets the last known number of the same
+  box. Among 80 pictures taken quickly, 2 and 13 differed before; none of about 600 does now, standing still and turning. RPCS3 shows the small sun with a faint ring too.
+- *The language* could not be chosen. It is a setting of the launcher now. The American disc has English, French and Spanish.
+- *The keyboard* for names was slow to use with a controller. It has a button for each frequent key now, holds repeat, and the letters are where the language has them.
+- *Leaving the game* took a combination that nobody could know of. It is shown at the start, and asks before it ends the game.
+- *Pauses in the first minutes.* After an update all SPU code was to be made again from the descriptions in the cache, but a fifth of it was thrown away: a region ends where the host's
+  own code begins, and that was not there to be seen, so the new region went on into empty memory and was not the same. It was compiled during the mission instead. In the first
+  mission after an update 283 regions are compiled during the game now, 1017 before. What was not made yet when the game was left is not forgotten any more either.
+- *The Deck's file indexer takes part of the processor.* The first start of a new build stayed at 82 pictures/s where later ones hold 90, with the same code. During one such run KDE's
+  `baloo_file` was working, and not during a fast one. Its index on that Deck has 10 GB, and any change of a file nearby costs it 25 to 90 % of a core for about ten seconds. Files in a
+  hidden folder cost it nothing (0 in the same test), so the cache is in `.cache` now; an older `cache` is taken over. That this alone brings the first start to 90 is not shown: two
+  attempts were spoilt, one by files copied right before it, one by another program on the Deck.
+- Hidden objects were often drawn because the last answer about them was already forgotten. Answers are kept for 12 pictures instead of 6: 5 % and 2 % fewer draws in two views.

@@ -144,6 +144,7 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         picture: Some(s.size),
         shadows: Some(s.shadows),
         anisotropy: s.filter,
+        language: s.language,
     };
     let Err(e) = mech_runtime::run(mech_runtime::Config {
         disc: s.disc,

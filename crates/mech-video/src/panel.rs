@@ -5,11 +5,13 @@ use anyhow::Result;
 use ash::vk;
 use std::sync::{Arc, Mutex};
 
-/// Pixels as blue, green, red and an unused byte in memory, row by row. It covers what is below it, one pixel for one of
-/// the program's picture of 720 lines, in the middle and near the lower edge.
+/// Pixels as blue, green, red and an unused byte in memory, row by row. It covers what is below it, in the middle and near
+/// the lower edge.
 pub struct Panel {
     pub size: [u32; 2],
     pub pixels: Vec<u32>,
+    /// How many of its pixels are one line of a picture with 720 lines.
+    pub scale: f32,
 }
 
 impl Panel {
@@ -35,7 +37,7 @@ impl Panel {
                 mix(row(y), row(below), down)
             }));
         }
-        Panel { size, pixels }
+        Panel { size, pixels, scale: self.scale * by }
     }
 }
 
@@ -53,7 +55,7 @@ impl Renderer {
     /// may go on using it. Images come in and go out ready to be copied from.
     pub(crate) fn with_panel(&mut self, image: vk::Image, size: [u32; 2]) -> Result<vk::Image> {
         let Some(p) = PANEL.lock().unwrap().clone() else { return Ok(image) };
-        let by = size[1] as f32 / 720.0;
+        let by = size[1] as f32 / 720.0 / p.scale;
         let p = if by == 1.0 { p } else { Arc::new(p.scaled(by)) };
         let [w, h] = p.size;
         if w > size[0] || h > size[1] {
@@ -109,7 +111,7 @@ mod tests {
 
     #[test]
     fn a_panel_grows_and_shrinks_with_the_picture() {
-        let p = Panel { size: [2, 2], pixels: vec![0x00ff_0000, 0x0000_00ff, 0x00ff_0000, 0x0000_00ff] };
+        let p = Panel { size: [2, 2], pixels: vec![0x00ff_0000, 0x0000_00ff, 0x00ff_0000, 0x0000_00ff], scale: 1.0 };
         assert_eq!(p.scaled(1.0).pixels, p.pixels);
         let big = p.scaled(3.0);
         assert_eq!((big.size, big.pixels.len()), ([6, 6], 36));

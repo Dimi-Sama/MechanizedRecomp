@@ -85,10 +85,16 @@ pub fn flip(id: u32) {
     static NEXT: Mutex<Option<Instant>> = Mutex::new(None);
     let mut next = NEXT.lock().unwrap();
     let now = Instant::now();
-    let due = next.map_or(now, |n| n.max(now));
-    std::thread::sleep(due - now);
+    let due = due(*next, now, Duration::from_secs(1) / most as u32);
+    std::thread::sleep(due.saturating_duration_since(now));
     *next = Some(due + Duration::from_secs(1) / most as u32);
     flipped(1);
+}
+/// When a picture that is there `now` is due, if `next` was the plan. A picture that is late keeps its old time, up to one
+/// picture back, so that the next ones make up for it. Otherwise pictures that take now a little more and now a little less
+/// than the limit allows would stay below it.
+fn due(next: Option<Instant>, now: Instant, picture: Duration) -> Instant {
+    next.map_or(now, |n| n.max(now.checked_sub(picture).unwrap_or(now)))
 }
 fn flipped(n: usize) {
     FLIPS.fetch_add(n as u64, Ordering::Relaxed);
@@ -113,7 +119,12 @@ fn vertical_blank() {
     loop {
         n += 1;
         due += Duration::from_secs_f64(1000.0 / REFRESH.load(Ordering::Relaxed) as f64);
-        std::thread::sleep(due.saturating_duration_since(Instant::now()));
+        let now = Instant::now();
+        std::thread::sleep(due.saturating_duration_since(now));
+        // The computer slept, or the process was stopped. The program does not get all blanks of that time at once.
+        if now.saturating_duration_since(due) > Duration::from_millis(500) {
+            due = now;
+        }
         let flips = std::mem::take(&mut *PENDING.lock().unwrap());
         if !flips.is_empty() {
             flipped(flips.len());
@@ -389,3 +400,28 @@ pub const LIBRARY: Library = &[
         0
     }),
 ];
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Shows pictures that take these times to make, in ms, at one per 10 ms. Returns when each is shown.
+    fn shown(work: &[u64]) -> Vec<u64> {
+        let (start, picture) = (Instant::now(), Duration::from_millis(10));
+        let (mut now, mut next) = (start, None);
+        let one = |w: &u64| {
+            now += Duration::from_millis(*w);
+            let due = due(next, now, picture);
+            (now, next) = (now.max(due), Some(due + picture));
+            (now - start).as_millis() as u64
+        };
+        work.iter().map(one).collect()
+    }
+    #[test]
+    fn late_pictures_are_made_up_for() {
+        assert_eq!(shown(&[0, 5, 5, 5]), [0, 10, 20, 30]);
+        assert_eq!(shown(&[0, 13, 7, 13, 7]), [0, 13, 20, 33, 40]);
+        // Only one picture is made up for after a long wait.
+        assert_eq!(shown(&[0, 500, 1, 1, 1]), [0, 500, 501, 510, 520]);
+    }
+}

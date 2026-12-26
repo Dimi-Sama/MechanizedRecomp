@@ -1,8 +1,9 @@
 //! Leaving the program with a controller. The console does this with a button of its own, which a program never sees.
 //! Here Select and Start together, held for a moment, ask whether to leave.
 
-use crate::canvas::{Canvas, DIM, LIGHT};
-use crate::hle::{choose, osk};
+use crate::canvas::{Canvas, DIM, Hold, LIGHT};
+use crate::hle::sysutil::{Speech, speech};
+use crate::hle::{choose, gcm, osk};
 use crate::input;
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
@@ -27,18 +28,70 @@ pub fn pressed(buttons: u16) {
     }
 }
 
+/// Looks per second.
+const LOOKS: u32 = 10;
+/// How long the buttons are held.
+const HOLD: u32 = LOOKS;
+/// How long the player is told about them when the game starts.
+const TELL: u32 = LOOKS * 6;
+
+fn question() -> Canvas {
+    let [asks, warns, leave, stay] = match speech() {
+        Speech::English => ["Leave the game?", "What is not saved is lost.", "Leave", "Go on"],
+        Speech::French => ["Quitter le jeu ?", "Ce qui n'est pas sauvegardé sera perdu.", "Quitter", "Continuer"],
+        Speech::Spanish => ["¿Salir del juego?", "Lo que no se haya guardado se perderá.", "Salir", "Seguir"],
+    };
+    let mut c = Canvas::new([560, 130]);
+    c.write([24, 30], Hold::Left, 28, asks, LIGHT);
+    c.write([24, 62], Hold::Left, 18, warns, DIM);
+    c.button([36, 100], 2, LIGHT);
+    c.write([56, 100], Hold::Left, 20, leave, LIGHT);
+    c.button([216, 100], 1, LIGHT);
+    c.write([236, 100], Hold::Left, 20, stay, LIGHT);
+    c
+}
+fn hint() -> Canvas {
+    let says = match speech() {
+        Speech::English => "Hold Select + Start to leave the game",
+        Speech::French => "Maintiens Select + Start pour quitter le jeu",
+        Speech::Spanish => "Mantén Select + Start para salir del juego",
+    };
+    let mut c = Canvas::new([Canvas::width(20, says) + 48, 44]);
+    let middle = Canvas::width(20, says) / 2 + 24;
+    c.write([middle, 22], Hold::Middle, 20, says, LIGHT);
+    c
+}
+
 pub fn watch() {
-    let mut held = 0;
+    let (mut held, mut told) = (0, 0);
     loop {
-        std::thread::sleep(Duration::from_millis(100));
-        held = if input::down() & SELECT_START == SELECT_START { held + 1 } else { 0 };
+        std::thread::sleep(Duration::from_secs(1) / LOOKS);
         // Text entry and lists have the panel.
-        if held == 15 && !osk::open() && !choose::open() && !ASKING.swap(true, Relaxed) {
-            let mut c = Canvas::new([560, 110]);
-            c.write([20, 18], 3, "Leave the game?".chars(), LIGHT);
-            c.write([20, 52], 2, "What is not saved is lost.".chars(), DIM);
-            c.write([20, 80], 2, "Cross: leave   Circle: go on".chars(), DIM);
-            mech_video::show_panel(Some(c.panel()));
+        let taken = osk::open() || choose::open();
+        if told <= TELL && gcm::FLIPS.load(Relaxed) > 0 && !asking() {
+            told = if taken { TELL + 1 } else { told + 1 };
+            match told {
+                1 => mech_video::show_panel(Some(hint().panel())),
+                TELL => mech_video::show_panel(None),
+                _ => {}
+            }
+        }
+        held = if input::down() & SELECT_START == SELECT_START { held + 1 } else { 0 };
+        if held == HOLD && !taken && !ASKING.swap(true, Relaxed) {
+            told = TELL + 1;
+            mech_video::show_panel(Some(question().panel()));
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn panels_can_be_drawn() {
+        for p in [question().panel(), hint().panel()] {
+            assert_eq!(p.pixels.len(), (p.size[0] * p.size[1]) as usize);
         }
     }
 }

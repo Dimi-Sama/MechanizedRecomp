@@ -29,7 +29,8 @@ Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
 checks them, and has the settings. The folder needs `EBOOT.elf`, `libsre.prx`, `libspurs_jq.prx`, `flashMP3.pic` (without it there is no
 sound), `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat`. `--play` starts the game without it, `--prepare` only checks the files. Everything it writes
 goes to the user's data folder, to `data` beside the program if there is a `portable.txt`, or to `--data=<folder>`. On Windows,
-`play.cmd` opens it with the files from `Iso/` and `work/`. Select and Start, held together, leave the game.
+`play.cmd` opens it with the files from `Iso/` and `work/`. Select and Start, held together for a second, ask whether to leave the
+game. On a Steam Deck these are the buttons View and Menu.
 
 `recomplauncher.json` describes the same to [RecompLauncher](https://recomplauncher.com). It has to be at the top of every
 release archive; `tools/package.py` makes such an archive with the notices of all libraries. There is no release yet.
@@ -46,6 +47,9 @@ The launcher sets how the game looks. Without a choice it looks as on the consol
 | Resolution, 854x480 to 3840x2160; the file takes any size from 480x360 to 7680x4320 | `resolution = "1280x800"` | `MECH_SIZE=1280x800` |
 | Sharpness of shadows in percent, 25 to 400 | `shadows = 100` | `MECH_SHADOWS=100` |
 | Texture filter, 1 to 16 | `filtering = 1` | `MECH_ANISOTROPY=1` |
+| Language that the game is told | `language = "french"` | `MECH_LANGUAGE=french` |
+
+The American disc has English, French and Spanish texts. With any other language it shows English.
 
 Wide pictures, like 21:9 and 32:9, show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below.
 Menus and the display in fights keep their shape in the middle, and movies have black borders. A resolution above the screen's makes
@@ -59,6 +63,10 @@ edges smoother.
 | L1, R1 | Q, E | L2, R2 | 1, 3 |
 | L3, R3 | F, G | Direction pad | Arrows |
 | Start | Enter | Select | Backspace |
+
+When the game asks for a text, a keyboard comes up: AZERTY in French, QWERTY otherwise. Cross types, Square deletes, Triangle is
+the space, L2 the capitals (twice to keep them), L3 signs and accents, L1 and R1 move the cursor, R2 or Start is OK, and Circle cancels.
+A real keyboard works too.
 
 F11 switches to full screen. Gamepads work without setup, in the launcher too, and vibrate as the game asks (its option is
 "Vibration Function"). The screen stays on while the game runs.

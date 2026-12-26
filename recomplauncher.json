@@ -32,6 +32,17 @@
   ],
   "settings": [
     {
+      "id": "language",
+      "label": "Language",
+      "help": "The texts of the game.",
+      "choices": [
+        { "label": "English", "set": { "language": "english" } },
+        { "label": "Français", "set": { "language": "french" } },
+        { "label": "Español", "set": { "language": "spanish" } }
+      ],
+      "defaults": { "language": "english" }
+    },
+    {
       "id": "rate",
       "label": "Frame rate",
       "help": "The most pictures per second in missions. More than 30 is new and was only tried in the first missions.",
@@ -115,7 +126,7 @@
   },
   "actions": [
     { "id": "saves", "label": "Open Saves Folder", "open": "saves" },
-    { "id": "cache", "label": "Clear Caches", "help": "What the game prepared so that later starts are smoother. It is made again.", "clear": "data/cache" }
+    { "id": "cache", "label": "Clear Caches", "help": "What the game prepared so that later starts are smoother. It is made again.", "clear": "data/.cache" }
   ],
   "exit_codes": {
     "2": "Your disc image or your decrypted files are missing or wrong. The log says which. Pick them again on the game's page.",

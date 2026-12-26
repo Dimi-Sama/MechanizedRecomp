@@ -14,7 +14,7 @@ mod sail;
 mod save;
 mod sysprx;
 mod system;
-mod sysutil;
+pub mod sysutil;
 mod trophy;
 
 pub use rtc::ZONE;

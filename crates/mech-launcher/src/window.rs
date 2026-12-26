@@ -3,7 +3,7 @@
 use crate::browse::{Browser, Entry, Want};
 use crate::files::{Decrypted, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
-use crate::settings::{FILTERS, RATES, SHADOWS, SIZES, Settings};
+use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings};
 use crate::{output, pad, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -18,6 +18,7 @@ enum Item {
     Play,
     Disc,
     Files,
+    Language,
     Rate,
     Size,
     Shadows,
@@ -29,10 +30,11 @@ enum Item {
     Steam,
     Leave,
 }
-const ITEMS: [Item; 13] = [
+const ITEMS: [Item; 14] = [
     Item::Play,
     Item::Disc,
     Item::Files,
+    Item::Language,
     Item::Size,
     Item::Rate,
     Item::Shadows,
@@ -152,8 +154,8 @@ fn items(steam: bool) -> Vec<Item> {
 }
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
-    let mut y = 212.0;
-    let small = if items.len() > 12 { 26.0 } else { 28.0 };
+    let mut y = 209.0;
+    let small = if items.len() > 13 { 24.0 } else { 26.0 };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
@@ -336,6 +338,10 @@ impl App {
             (Item::Steam, None) if matches!(self.steam, InSteam::No | InSteam::Silent) => {
                 self.add_to_steam(ctx.input(|i| i.time));
             }
+            (Item::Language, by) => {
+                let all = LANGUAGES.map(|l| l.0.to_string());
+                s.language = step(&all, &s.language, by.unwrap_or(1));
+            }
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
             (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
             (Item::Shadows, by) => s.shadows = step(&SHADOWS, &s.shadows, by.unwrap_or(1)),
@@ -360,9 +366,11 @@ impl App {
     fn describe(&self, item: Item) -> (&'static str, String, &'static str) {
         let s = &self.settings;
         match item {
-            Item::Play => {
-                ("Sortie", String::new(), "Starts the game. The first start installs 5.2 GB, as on the console.")
-            }
+            Item::Play => (
+                "Sortie",
+                String::new(),
+                "Starts the game. The first start installs 5.2 GB. In the game, hold Select + Start to leave it.",
+            ),
             Item::Disc => {
                 ("Disc image", short(&s.disc, 38), "Your decrypted disc image (.iso) of the USA version, BLUS31194.")
             }
@@ -370,6 +378,11 @@ impl App {
                 "Decrypted files",
                 short(&s.files, 38),
                 "A folder with EBOOT.elf, libsre.prx, libspurs_jq.prx, flashMP3.pic, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
+            ),
+            Item::Language => (
+                "Language",
+                LANGUAGES.iter().find(|l| l.0 == s.language).map_or("", |l| l.1).into(),
+                "The texts of the game. A change counts from the next start.",
             ),
             Item::Rate => (
                 "Frame rate",
@@ -775,9 +788,9 @@ mod tests {
             frame(app, vec![]);
         };
         let middle = |app: &mut App, x: f32, item: Item| {
-            // The places of the rows, as they are drawn.
-            let y = [234.0, 287.0, 334.5, 379.5, 409.0, 438.5, 468.0, 497.5, 527.0, 556.5, 592.5, 622.0]
-                [app.items.iter().position(|i| *i == item).unwrap()];
+            let row = app.items.iter().position(|i| *i == item).unwrap();
+            let (top, h) = places(&app.items)[row];
+            let y = top + h / 2.0;
             click(app, x, y);
             assert_eq!(app.items[app.at], item);
         };
@@ -789,10 +802,12 @@ mod tests {
         middle(&mut app, 1200.0, Item::Filter);
         middle(&mut app, 1200.0, Item::Screen);
         middle(&mut app, 905.0, Item::Volume);
+        middle(&mut app, 1200.0, Item::Language);
         // Without files nothing starts.
         middle(&mut app, 800.0, Item::Play);
         assert_eq!((app.settings.rate, app.settings.fullscreen, app.settings.volume), (60, true, 95));
         assert_eq!((app.settings.size, app.settings.shadows, app.settings.filter), ([1280, 800], 50, 2));
+        assert_eq!(app.settings.language, "french");
         assert!(app.game.is_none());
     }
 
@@ -818,7 +833,8 @@ mod tests {
         assert_eq!(app.settings.files, top.join("disc"));
         go(&mut app, &[Use, Change(-1), Leave]);
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
-        go(&mut app, &[Move(1), Change(1), Move(1), Change(1), Move(99)]);
+        go(&mut app, &[Move(1), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1), Move(99)]);
+        assert_eq!(app.settings.language, "spanish");
         assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
         assert_eq!(app.items[app.at], Item::Leave);
         std::fs::remove_dir_all(&top).unwrap();

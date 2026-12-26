@@ -1,7 +1,7 @@
 //! A list over the picture from which something is chosen, as the console shows for saves. The thread that asks waits for
 //! the answer, and the game sees no buttons in the meantime.
 
-use crate::canvas::{CHOSEN, Canvas, DIM, KEY, LIGHT};
+use crate::canvas::{CHOSEN, Canvas, DIM, Hold, KEY, LIGHT, WHITE};
 use mech_video::Panel;
 use std::sync::{Condvar, Mutex};
 
@@ -20,27 +20,35 @@ static LIST: Mutex<Option<List>> = Mutex::new(None);
 static ANSWERED: Condvar = Condvar::new();
 
 const SHOWN: usize = 6;
-const LETTERS: usize = 58;
+/// As many letters as fit in most cases, and never too many to draw.
+fn short(s: &str) -> String {
+    s.chars().take(70).collect()
+}
 fn draw(l: &List) -> Panel {
     let rows = l.lines.len().clamp(1, SHOWN);
-    let mut c = Canvas::new([760, 84 + rows * 50]);
-    c.write([20, 16], 2, l.asks.chars().take(LETTERS), LIGHT);
+    let mut c = Canvas::new([760, 84 + rows as u32 * 50]);
+    c.write([20, 23], Hold::Left, 20, &short(&l.asks), LIGHT);
     let first = l.at.saturating_sub(SHOWN - 1);
     for (n, line) in l.lines.iter().enumerate().skip(first).take(SHOWN) {
-        let y = 42 + (n - first) * 50;
-        let (back, detail) = if n == l.at { (CHOSEN, 0xffffff) } else { (KEY, DIM) };
+        let y = 42 + (n - first) as u32 * 50;
+        let (back, detail) = if n == l.at { (CHOSEN, WHITE) } else { (KEY, DIM) };
         c.fill([20, y], [720, 46], back);
-        c.write([28, y + 6], 2, line.name.chars().take(LETTERS), 0xffffff);
-        c.write([28, y + 26], 2, line.detail.chars().take(LETTERS), detail);
+        c.write([28, y + 14], Hold::Left, 20, &short(&line.name), WHITE);
+        c.write([28, y + 34], Hold::Left, 16, &short(&line.detail), detail);
     }
     if l.lines.is_empty() {
-        c.write([28, 58], 2, "Nothing is saved yet.".chars(), DIM);
+        c.write([28, 65], Hold::Left, 20, "Nothing is saved yet.", DIM);
     }
-    let help = if l.lines.is_empty() { "Circle: back" } else { "Cross: choose   Circle: back" };
-    c.write([20, 50 + rows * 50], 2, help.chars(), DIM);
+    let y = 64 + rows as u32 * 50;
+    let mut x = 32;
+    let choose = [(2, "Choose")].into_iter().filter(|_| !l.lines.is_empty());
+    for (button, name) in choose.chain([(1, "Back")]) {
+        c.button([x, y], button, LIGHT);
+        c.write([x + 18, y], Hold::Left, 18, name, DIM);
+        x += 50 + Canvas::width(18, name);
+    }
     if l.lines.len() > SHOWN {
-        let place = format!("{}/{}", l.at + 1, l.lines.len());
-        c.write([740 - place.len() * 12, 50 + rows * 50], 2, place.chars(), DIM);
+        c.write([740, y], Hold::Right, 18, &format!("{} / {}", l.at + 1, l.lines.len()), DIM);
     }
     c.panel()
 }

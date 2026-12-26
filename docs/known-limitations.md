@@ -15,7 +15,7 @@
   console. Until then a report holds a guess: hidden if a box at nearly the same place was hidden in the last pictures, seen
   otherwise. An object that comes out from behind another one can appear a few pictures late. Counts of the console's early
   depth test stay 0.
-- The keyboard over the picture has the characters of ASCII. Others can be typed on the host's keyboard, and are shown as a box.
+- The keyboard over the picture has the letters, signs and accents of Western European languages. Others can be typed on the host's keyboard, and are shown if the font has them.
 - JPEG encoding, voice and most of the online libraries are missing. A library function that is missing stops the program and
   says its name. The lists for choosing and deleting saves are written but have not been seen in the game.
 - What was drawn into the graphics chip's local memory reaches guest memory only when the game locks it as a texture.
@@ -30,7 +30,7 @@
 ## Speed
 
 - Picture rate in the mission: see the journal. SPU code, shaders and pipelines are made when they are first needed, which can
-  stutter, mostly in the first run. Later runs start with what earlier ones made. That takes about 90 MB in the cache folder after
+  stutter, mostly in the first run. Later runs start with what earlier ones made. That takes about 90 MB in the folder `.cache` after
   two missions, 59 of them for PPU code; the file for SPU code never gets longer than 96 MB. Other threads make new pipelines, but
   a picture still waits for the slowest one it needs.
 - RecompLauncher is told about trophies. This was tried on Windows with a stand-in for it, not with the program itself, whose
