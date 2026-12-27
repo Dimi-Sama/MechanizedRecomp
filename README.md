@@ -21,9 +21,16 @@ Written in Rust, drawn with Vulkan, prepared on your own computer from your own 
 | ![First mission: a street between tall buildings, seen on a Steam Deck](docs/images/first-mission-deck.jpg) First mission, on a Steam Deck | ![A fight at close range](docs/images/fight-danger.jpg) UNAC test fight |
 | ![The workshop with a rifle and its values](docs/images/workshop.jpg) Workshop | ![The world map with the mission areas](docs/images/world-menu.jpg) World menu |
 
-The launcher, here before a disc image is chosen:
+The launcher. Logo and background are read from your own disc image, and are not part of this project:
 
-![The launcher with its settings: profile, language, resolution, frame rate, shadows and more](docs/images/launcher.png)
+![The launcher, ready to start, with the logo and background of the disc](docs/images/launcher-ready.jpg)
+
+<details>
+<summary>Before a disc image is chosen</summary>
+
+![The launcher without a disc image](docs/images/launcher.png)
+
+</details>
 
 ## What it does
 
