@@ -21,6 +21,10 @@ Written in Rust, drawn with Vulkan, prepared on your own computer from your own 
 | ![First mission: a street between tall buildings, seen on a Steam Deck](docs/images/first-mission-deck.jpg) First mission, on a Steam Deck | ![A fight at close range](docs/images/fight-danger.jpg) UNAC test fight |
 | ![The workshop with a rifle and its values](docs/images/workshop.jpg) Workshop | ![The world map with the mission areas](docs/images/world-menu.jpg) World menu |
 
+The launcher, here before a disc image is chosen:
+
+![The launcher with its settings: profile, language, resolution, frame rate, shadows and more](docs/images/launcher.png)
+
 ## What it does
 
 - **More than 30 pictures per second.** The console aims at 30. Here you choose up to 60, 90 or 120, and the game keeps its speed.
@@ -89,6 +93,8 @@ Where Steam cannot be asked (Windows, and Steam from Flatpak or Snap), the launc
 old list beside it, and Steam has to be started again.
 
 ## Profiles and saves
+
+![The launcher's page for profiles: name, new profile, export and import of saves](docs/images/launcher-profiles.png)
 
 **Profile** in the launcher switches between profiles with left and right. Enter opens the rest: a name, a new profile, **Export saves**, which
 writes a zip into the folder `shared`, and **Import saves**. What comes in always gets a new profile, so your own saves are never written over.
