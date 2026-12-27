@@ -1,0 +1,8 @@
+name: Idea
+description: Something that would make it better
+labels: [enhancement]
+body:
+  - type: textarea
+    id: what
+    attributes: {label: "What, and what for", description: "One idea for each issue."}
+    validations: {required: true}

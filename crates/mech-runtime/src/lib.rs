@@ -30,6 +30,7 @@ mod vfs;
 mod window;
 
 pub use fault::stop;
+pub use hle::now_text;
 
 use anyhow::{Context, Result};
 use mech_codegen::{Image, stored};
@@ -71,6 +72,8 @@ pub struct Options {
     pub anisotropy: u32,
     /// The console's language as an English word, like `french`, or nothing for English.
     pub language: String,
+    /// The console's user whose saves and trophies are used, from 1. 0 is the first one too.
+    pub user: u32,
 }
 static OPTIONS: OnceLock<Options> = OnceLock::new();
 fn options() -> &'static Options {

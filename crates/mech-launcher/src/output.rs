@@ -43,7 +43,14 @@ fn redirect(f: File) -> std::io::Result<()> {
 
 /// Begins a log, and tells whose it is.
 pub fn first_line(process: u32) -> String {
-    format!("MechanizedRecomp {}, process {process}", env!("CARGO_PKG_VERSION"))
+    format!("MechanizedRecomp {}, process {process}", crate::report::BUILD)
+}
+
+/// Adds how the game ended to its log, which it can not always write itself.
+pub fn last_line(data: &Path, end: std::process::ExitStatus) {
+    use std::io::Write;
+    let log = std::fs::OpenOptions::new().append(true).open(data.join("logs/game.log"));
+    let _ = log.and_then(|mut f| writeln!(f, "the launcher saw: {end}"));
 }
 
 /// True once this process has a window and draws in it, from its log.

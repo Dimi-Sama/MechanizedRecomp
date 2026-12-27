@@ -1,4 +1,4 @@
-"""Makes a release archive: python tools/package.py <program> <system, like Windows-x64> <Rust target> <output folder>
+"""Makes a release archive: python tools/package.py <program> <system, like Windows-x64> <Rust target> <output folder> [version]
 
 The archive holds the program, recomplauncher.json at its top, and the notices of everything that is built into the
 program. Nothing of the game is in it. A .zip for Windows, a .tar.gz for others, where the program has to stay executable.
@@ -52,8 +52,9 @@ def notices(target):
     return version, ("\n\n" + "=" * 100 + "\n\n").join(parts) + "\n"
 
 
-def main(program, system, target, out):
-    version, text = notices(target)
+def main(program, system, target, out, version=None):
+    own, text = notices(target)
+    version = version or own
     program = Path(program)
     name = f"MechanizedRecomp-v{version}-{system}"
     files = [
@@ -78,6 +79,6 @@ def main(program, system, target, out):
 
 
 if __name__ == "__main__":
-    if len(sys.argv) != 5:
+    if len(sys.argv) not in (5, 6):
         sys.exit(__doc__)
     main(*sys.argv[1:])

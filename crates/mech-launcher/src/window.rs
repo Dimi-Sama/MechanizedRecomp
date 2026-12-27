@@ -3,6 +3,8 @@
 use crate::browse::{Browser, Entry, Want};
 use crate::files::{Decrypted, Version, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
+use crate::profiles::{self, Profile};
+use crate::report::{self, KINDS};
 use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, languages};
 use crate::{output, pad, steam};
 use anyhow::{Result, anyhow};
@@ -26,14 +28,61 @@ enum Item {
     Screen,
     Volume,
     Gpu,
-    Folder,
-    Steam,
+    Profile,
+    Tools,
     Leave,
+    // Of the page about profiles.
+    Name,
+    New,
+    Export,
+    Import,
+    Remove,
+    // Of the page with tools.
+    Steam,
+    Report,
+    Folder,
+    // Of the page to report a problem.
+    Kind,
+    Saves,
+    Make,
+    Web,
+    Back,
+}
+
+#[derive(Clone, Copy, PartialEq, Debug)]
+enum Page {
+    Main,
+    Profiles,
+    Tools,
+    Report,
+}
+impl Page {
+    fn title(self) -> &'static str {
+        match self {
+            Page::Main => "Mechanized Recomp",
+            Page::Profiles => "Mechanized Recomp / Profiles",
+            Page::Tools => "Mechanized Recomp / Tools",
+            Page::Report => "Mechanized Recomp / Report a problem",
+        }
+    }
+    /// The rows, without Steam where there is none.
+    fn items(self, steam: bool) -> Vec<Item> {
+        let all: &[Item] = match self {
+            Page::Main => &ITEMS,
+            Page::Profiles => {
+                &[Item::Profile, Item::Name, Item::New, Item::Export, Item::Import, Item::Remove, Item::Back]
+            }
+            Page::Tools => &[Item::Steam, Item::Report, Item::Folder, Item::Back],
+            Page::Report => &[Item::Kind, Item::Saves, Item::Make, Item::Web, Item::Back],
+        };
+        all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
+    }
 }
 const ITEMS: [Item; 14] = [
     Item::Play,
     Item::Disc,
     Item::Files,
+    Item::Profile,
     Item::Language,
     Item::Size,
     Item::Rate,
@@ -42,8 +91,7 @@ const ITEMS: [Item; 14] = [
     Item::Screen,
     Item::Volume,
     Item::Gpu,
-    Item::Folder,
-    Item::Steam,
+    Item::Tools,
     Item::Leave,
 ];
 
@@ -67,11 +115,15 @@ impl<T: Send + 'static> Check<T> {
         if path.as_os_str().is_empty() {
             return Check { coming: None, result: None };
         }
+        let path = path.to_path_buf();
+        Check::run(ctx, move || check(&path))
+    }
+    fn run(ctx: &egui::Context, work: impl FnOnce() -> Result<T, String> + Send + 'static) -> Check<T> {
         let (to, coming) = channel();
-        let (ctx, path) = (ctx.clone(), path.to_path_buf());
+        let ctx = ctx.clone();
         std::thread::spawn(move || {
             // Nobody listens any more when another path was chosen.
-            let _ = to.send(check(&path));
+            let _ = to.send(work());
             ctx.request_repaint();
         });
         Check { coming: Some(coming), result: None }
@@ -108,10 +160,30 @@ enum InSteam {
     Yes,
 }
 
+/// What came of something that took a while.
+struct Done {
+    say: String,
+    /// The profile that was made.
+    new: Option<Profile>,
+    /// A file to show to the user.
+    show: Option<PathBuf>,
+}
+
 struct App {
     settings: Settings,
     data: PathBuf,
+    page: Page,
     items: Vec<Item>,
+    steam_here: bool,
+    profiles: Vec<Profile>,
+    /// The new name while it is typed.
+    name: Option<String>,
+    /// A profile is only taken away when that is asked twice.
+    sure: bool,
+    kind: usize,
+    with_saves: bool,
+    work: Check<Done>,
+    news: Option<String>,
     /// Open while the user looks for a file.
     browser: Option<Browser>,
     steam: InSteam,
@@ -148,14 +220,10 @@ fn listen(ctx: egui::Context) -> Receiver<Action> {
     from
 }
 
-/// The rows of the menu: all, but without Steam where there is none.
-fn items(steam: bool) -> Vec<Item> {
-    ITEMS.into_iter().filter(|i| steam || *i != Item::Steam).collect()
-}
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
     let mut y = 209.0;
-    let small = if items.len() > 13 { 24.0 } else { 26.0 };
+    let small = if items.len() > 13 { 24.0 } else { 30.0 };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
@@ -164,7 +232,8 @@ fn places(items: &[Item]) -> Vec<(f32, f32)> {
         };
         let here = (y, h);
         // A little more room between the groups.
-        y += h + if matches!(item, Item::Play | Item::Files | Item::Gpu) { 8.0 } else { 1.5 };
+        y +=
+            h + if matches!(item, Item::Play | Item::Files | Item::Gpu | Item::Remove | Item::Web) { 8.0 } else { 1.5 };
         here
     };
     items.iter().map(place).collect()
@@ -188,6 +257,10 @@ fn size_name([w, h]: [u32; 2]) -> String {
     format!("{w}x{h}{more}")
 }
 
+fn file_name(p: &Path) -> String {
+    p.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default()
+}
+
 /// The end of a path tells more than its beginning.
 fn short(p: &Path, most: usize) -> String {
     let s = p.to_string_lossy();
@@ -196,16 +269,30 @@ fn short(p: &Path, most: usize) -> String {
 }
 
 impl App {
-    fn new(ctx: &egui::Context, settings: Settings, data: &Path, trouble: Option<String>) -> App {
+    fn new(ctx: &egui::Context, mut settings: Settings, data: &Path, trouble: Option<String>) -> App {
+        let profiles = profiles::list(data);
+        if profiles.iter().all(|p| p.number != settings.profile) {
+            settings.profile = profiles[0].number;
+        }
+        let steam_here = steam::possible();
         let mut gpus = vec![String::new()];
-        gpus.extend(mech_video::gpu_names().unwrap_or_default());
+        gpus.extend(mech_video::cards().unwrap_or_default().into_iter().map(|c| c.name));
         gpus.dedup();
         App {
             disc: Check::start(ctx, &settings.disc, check_disc_with_art),
             files: Check::start(ctx, &settings.files, check_decrypted),
             pad: listen(ctx.clone()),
             data: data.into(),
-            items: items(steam::possible()),
+            page: Page::Main,
+            items: Page::Main.items(steam_here),
+            steam_here,
+            profiles,
+            name: None,
+            sure: false,
+            kind: 0,
+            with_saves: false,
+            work: Check { coming: None, result: None },
+            news: None,
             browser: None,
             steam: if std::env::current_exe().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
             at: 0,
@@ -232,6 +319,146 @@ impl App {
     }
     fn ready(&self) -> bool {
         self.disc.good() && self.files.good() && self.fits().is_ok()
+    }
+
+    /// Shows a page with the cursor on a row.
+    fn open(&mut self, page: Page, on: Item) {
+        self.page = page;
+        self.items = page.items(self.steam_here);
+        self.at = self.items.iter().position(|i| *i == on).unwrap_or(0);
+    }
+    /// Closes a page. False if there is only the first one.
+    fn back(&mut self) -> bool {
+        match self.page {
+            Page::Main => return false,
+            Page::Profiles => self.open(Page::Main, Item::Profile),
+            Page::Tools => self.open(Page::Main, Item::Tools),
+            Page::Report => self.open(Page::Tools, Item::Report),
+        }
+        true
+    }
+
+    fn profile(&self) -> Profile {
+        let mine = self.profiles.iter().find(|p| p.number == self.settings.profile);
+        mine.unwrap_or(&self.profiles[0]).clone()
+    }
+    /// Something that takes a while, and writes files. One at a time.
+    fn work(&mut self, ctx: &egui::Context, work: impl FnOnce() -> Result<Done, String> + Send + 'static) {
+        if self.work.coming.is_none() {
+            self.work = Check::run(ctx, work);
+        }
+    }
+    fn export(&mut self, ctx: &egui::Context) {
+        let (data, profile) = (self.data.clone(), self.profile());
+        self.work(ctx, move || {
+            let file = profiles::export(&data, &profile)?;
+            Ok(Done {
+                say: format!("Written to the folder \"shared\": {}", file_name(&file)),
+                new: None,
+                show: Some(file),
+            })
+        });
+    }
+    fn import(&mut self, ctx: &egui::Context, zip: PathBuf) {
+        let data = self.data.clone();
+        self.work(ctx, move || {
+            let new = profiles::import(&data, &zip)?;
+            let say = format!("The saves are in a new profile: {}. It is chosen now.", new.name);
+            Ok(Done { say, new: Some(new), show: None })
+        });
+    }
+    fn report(&mut self, ctx: &egui::Context) {
+        let (data, s, version) = (self.data.clone(), self.settings.clone(), self.version());
+        let (kind, with_saves) = (self.kind, self.with_saves);
+        self.work(ctx, move || {
+            let file = report::make(&data, &s, version, kind, with_saves)?;
+            let say =
+                format!("Written to the folder \"shared\": {}. Look into it before you attach it.", file_name(&file));
+            Ok(Done { say, new: None, show: Some(file) })
+        });
+    }
+    fn follow_work(&mut self) {
+        self.work.look();
+        match self.work.result.take() {
+            Some(Ok(done)) => {
+                self.news = Some(done.say);
+                if let Some(p) = done.new {
+                    self.settings.profile = p.number;
+                    self.profiles = profiles::list(&self.data);
+                    self.open(Page::Profiles, Item::Profile);
+                }
+                // Windows of the desktop are of no use on a couch.
+                if let Some(folder) = done.show.as_deref().and_then(Path::parent).filter(|_| !crate::couch()) {
+                    let _ = report::open(folder.as_os_str());
+                }
+            }
+            Some(Err(why)) => self.trouble = Some(why),
+            None => {}
+        }
+    }
+    fn new_profile(&mut self) {
+        match profiles::create(&self.data) {
+            Ok(p) => {
+                self.settings.profile = p.number;
+                self.news = Some(format!("{} is chosen now. It begins without saves.", p.name));
+            }
+            Err(why) => self.trouble = Some(why),
+        }
+        self.profiles = profiles::list(&self.data);
+    }
+    fn remove_profile(&mut self) {
+        let profile = self.profile();
+        if profile.number > 1 && !self.sure {
+            self.sure = true;
+            self.news = Some(format!("Press again to remove {}. Its saves are kept in a folder.", profile.name));
+            return;
+        }
+        match profiles::remove(&self.data, profile.number) {
+            Ok(to) => {
+                self.news = Some(format!("Kept in the folder \"removed profiles\": {}", file_name(&to)));
+                self.settings.profile = 1;
+            }
+            Err(why) => self.trouble = Some(why),
+        }
+        self.profiles = profiles::list(&self.data);
+    }
+    /// A name can be typed, or put together with a controller: up and down change the last letter, right adds one, and
+    /// left takes one away.
+    fn edit(&mut self, action: Action) {
+        const LETTERS: &str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_ ";
+        let Some(name) = &mut self.name else { return };
+        match action {
+            Action::Move(by) => {
+                let all: Vec<char> = LETTERS.chars().collect();
+                let at = name.pop().and_then(|c| all.iter().position(|l| *l == c));
+                let next = at.map_or(0, |at| (at as isize + by.signum()).rem_euclid(all.len() as isize) as usize);
+                name.push(all[next]);
+            }
+            Action::Change(by) if by > 0 => {
+                if name.chars().count() < profiles::LONGEST {
+                    name.push(if name.is_empty() { 'A' } else { 'a' });
+                }
+            }
+            Action::Change(_) => drop(name.pop()),
+            Action::Page(_) => {}
+            Action::Leave => self.name = None,
+            Action::Use => {
+                let name = self.name.take().unwrap_or_default();
+                if !profiles::clean(&name).is_empty() {
+                    if let Err(why) = profiles::rename(&self.data, self.settings.profile, &name) {
+                        self.trouble = Some(why);
+                    }
+                    self.profiles = profiles::list(&self.data);
+                }
+            }
+        }
+    }
+    /// Opens the form for a problem. Where there is no desktop, its address has to do.
+    fn web(&mut self) {
+        let page = report::page(&self.settings, self.version(), self.kind);
+        if crate::couch() || report::open(page.as_ref()).is_err() {
+            self.news = Some(format!("On a computer or a phone, go to {}", report::ISSUES));
+        }
     }
 
     fn choose_disc(&mut self, ctx: &egui::Context, p: PathBuf) {
@@ -281,7 +508,12 @@ impl App {
 
     /// Dialogs of the system are for the mouse, and only where there are any.
     fn choose(&mut self, ctx: &egui::Context, want: Want, mouse: bool) {
-        let now = if want == Want::Disc { &self.settings.disc } else { &self.settings.files };
+        let shared = profiles::shared(&self.data);
+        let now = match want {
+            Want::Disc => &self.settings.disc,
+            Want::Folder => &self.settings.files,
+            Want::Saves => &shared,
+        };
         if !mouse || crate::couch() {
             self.browser = Some(Browser::open(want, now));
             return;
@@ -290,6 +522,7 @@ impl App {
         let chosen = match want {
             Want::Disc => d.set_title("Your disc image").add_filter("Disc image", &["iso", "ISO"]).pick_file(),
             Want::Folder => d.set_title("The folder with your decrypted files").pick_folder(),
+            Want::Saves => d.set_title("A zip with saves").add_filter("Zip", &["zip", "ZIP"]).pick_file(),
         };
         if let Some(p) = chosen {
             self.chosen(ctx, want, p);
@@ -299,6 +532,7 @@ impl App {
         match want {
             Want::Disc => self.choose_disc(ctx, p),
             Want::Folder => self.choose_files(ctx, p),
+            Want::Saves => self.import(ctx, p),
         }
     }
     fn browse(&mut self, ctx: &egui::Context, action: Action) {
@@ -336,8 +570,20 @@ impl App {
         if self.browser.is_some() {
             return self.browse(ctx, action);
         }
+        if self.name.is_some() {
+            return self.edit(action);
+        }
         let item = self.items[self.at];
         let (ready, version) = (self.ready(), self.version());
+        if (item, action) != (Item::Remove, Action::Use) {
+            self.sure = false;
+        }
+        if self.work.coming.is_some() && matches!(item, Item::Play | Item::Remove) {
+            return;
+        }
+        if action == Action::Leave && self.back() {
+            return;
+        }
         let s = &mut self.settings;
         let by = match action {
             Action::Move(by) => return self.at = self.at.saturating_add_signed(by).min(self.items.len() - 1),
@@ -365,13 +611,31 @@ impl App {
             (Item::Volume, Some(by)) => s.volume = s.volume.saturating_add_signed(by as i32 * 5).min(100),
             (Item::Gpu, by) => s.gpu = step(&self.gpus, &s.gpu, by.unwrap_or(1)),
             (Item::Folder, None) => {
-                let program = if cfg!(windows) { "explorer" } else { "xdg-open" };
-                let done =
-                    std::fs::create_dir_all(&self.data).and_then(|()| Command::new(program).arg(&self.data).spawn());
+                let done = std::fs::create_dir_all(&self.data).and_then(|()| report::open(self.data.as_os_str()));
                 if let Err(e) = done {
                     self.trouble = Some(format!("{}: {e}", self.data.display()));
                 }
             }
+            (Item::Profile, None) if self.page == Page::Main => self.open(Page::Profiles, Item::Profile),
+            (Item::Profile, by) => {
+                let all: Vec<u32> = self.profiles.iter().map(|p| p.number).collect();
+                s.profile = step(&all, &s.profile, by.unwrap_or(1));
+            }
+            (Item::Name, None) => self.name = Some(self.profile().name),
+            (Item::New, None) => self.new_profile(),
+            (Item::Export, None) => self.export(ctx),
+            (Item::Import, None) => self.choose(ctx, Want::Saves, mouse),
+            (Item::Remove, None) => self.remove_profile(),
+            (Item::Tools, None) => self.open(Page::Tools, Item::Steam),
+            (Item::Report, None) => self.open(Page::Report, Item::Kind),
+            (Item::Kind, by) => {
+                let all: Vec<usize> = (0..KINDS.len()).collect();
+                self.kind = step(&all, &self.kind, by.unwrap_or(1));
+            }
+            (Item::Saves, _) => self.with_saves = !self.with_saves,
+            (Item::Make, None) => self.report(ctx),
+            (Item::Web, None) => self.web(),
+            (Item::Back, None) => drop(self.back()),
             (Item::Leave, None) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             _ => {}
         }
@@ -455,7 +719,64 @@ impl App {
                 "Puts the game into your Steam library: for Big Picture, and the gaming mode of a Steam Deck.",
             ),
             Item::Leave => ("Close", String::new(), "Leaves the launcher."),
+            Item::Profile => (
+                "Profile",
+                self.profile().name,
+                "Each profile has its own saves and trophies. Enter shows more: a name, a new one, and saves as a zip.",
+            ),
+            Item::Tools => {
+                ("Tools", String::new(), "Add to Steam, report a problem, and the folder with saves and logs.")
+            }
+            Item::Name => (
+                "Name",
+                self.name.as_ref().map_or_else(|| self.profile().name, |n| format!("{n}_")),
+                "Type it, or with a controller: up and down change the last letter, right adds one, left takes one away.",
+            ),
+            Item::New => {
+                ("New profile", String::new(), "Begins the game from the start. The other profiles stay as they are.")
+            }
+            Item::Export => (
+                "Export saves",
+                self.busy(),
+                "Writes all saves of this profile into a zip, to keep or to give to others.",
+            ),
+            Item::Import => (
+                "Import saves",
+                self.busy(),
+                "From a zip of another player, or from a report. They get a new profile. You can also drop the zip on this window.",
+            ),
+            Item::Remove => (
+                "Remove profile",
+                String::new(),
+                "The saves are not deleted: they go to the folder \"removed profiles\".",
+            ),
+            Item::Report => (
+                "Report a problem",
+                String::new(),
+                "Makes a zip with what is needed to find it. Nothing is sent by itself.",
+            ),
+            Item::Kind => ("Kind", KINDS[self.kind].0.into(), "What the problem is about."),
+            Item::Saves => (
+                "Saves",
+                if self.with_saves { "In the zip" } else { "Not in the zip" }.into(),
+                "Your progress, with the names of your pilot and team. It helps if it happens at one place in the game.",
+            ),
+            Item::Make => (
+                "Make the zip",
+                self.busy(),
+                "Logs of the last three starts, settings and computer. Folders and names in them are replaced.",
+            ),
+            Item::Web => (
+                "Open GitHub",
+                String::new(),
+                "The form for an issue, with version and computer filled in. Attach the zip there.",
+            ),
+            Item::Back => ("Back", String::new(), "To the page before."),
         }
+    }
+
+    fn busy(&self) -> String {
+        if self.work.coming.is_some() { "Working…".into() } else { String::new() }
     }
 
     fn row(&self, l: &Look, r: Rect, n: usize) {
@@ -498,6 +819,8 @@ impl App {
         } else if item == Item::Steam {
             let color = if matches!(self.steam, InSteam::Yes | InSteam::Restart) { GREEN } else { YELLOW };
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, color);
+        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make) {
+            l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, if item == Item::Name { LIGHT } else { YELLOW });
         } else if !value.is_empty() {
             // Between two arrows at fixed places, so that they stay below the pointer.
             let [a, b] = arrows(r, unit);
@@ -562,6 +885,7 @@ impl App {
             }
         }
         self.follow(&ctx);
+        self.follow_work();
 
         let mut actions: Vec<Action> = self.pad.try_iter().collect();
         let mut clicks = Vec::new();
@@ -581,17 +905,35 @@ impl App {
             if !i.focused && !crate::couch() {
                 actions.clear();
             }
-            actions.extend(keys.iter().filter(|(k, _)| i.key_pressed(*k)).map(|(_, a)| *a));
+            if let Some(name) = &mut self.name {
+                // Letters go to the name. Keys that mean something else only do so without one.
+                let typed =
+                    i.events.iter().filter_map(|e| if let egui::Event::Text(t) = e { Some(&**t) } else { None });
+                *name = typed.fold(std::mem::take(name), |all, t| all + t).chars().take(profiles::LONGEST).collect();
+                actions.extend(i.key_pressed(Key::Backspace).then_some(Action::Change(-1)));
+            }
+            let typing = self.name.is_some();
+            let meant = |k: Key| i.key_pressed(k) && !(typing && k == Key::Space);
+            actions.extend(keys.iter().filter(|(k, _)| meant(*k)).map(|(_, a)| *a));
             (i.time, i.focused, i.raw.dropped_files.clone(), i.pointer.delta() != Vec2::ZERO)
         });
         for p in dropped.into_iter().map(|f| f.path().to_path_buf()) {
-            if p.is_dir() { self.choose_files(&ctx, p) } else { self.choose_disc(&ctx, p) }
+            if p.is_dir() {
+                self.choose_files(&ctx, p);
+            } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
+                self.import(&ctx, p);
+            } else {
+                self.choose_disc(&ctx, p);
+            }
         }
 
         let painter = ui.painter().clone();
         let l = Look::new(&painter, ui.max_rect());
         let unit = l.rect(0.0, 0.0, 1.0, 1.0).width();
-        let rows: Vec<Rect> = places(&self.items).into_iter().map(|(y, h)| l.rect(MENU.0, y, MENU.1, h)).collect();
+        let rows_of = |items: &[Item]| -> Vec<Rect> {
+            places(items).into_iter().map(|(y, h)| l.rect(MENU.0, y, MENU.1, h)).collect()
+        };
+        let rows = rows_of(&self.items);
         self.follow_steam(now);
         if self.browser.is_some() {
             clicks.extend(self.point(ui, &l));
@@ -599,18 +941,39 @@ impl App {
         for (n, r) in rows.iter().enumerate().filter(|_| self.browser.is_none()) {
             let hit = ui.interact(*r, ui.scope_id().with(n), Sense::click());
             // A pointer that rests somewhere does not hold a controller back.
-            if hit.hovered() && moved {
+            if hit.hovered() && moved && self.name.is_none() {
                 self.at = n;
             }
             if hit.clicked() {
+                // A click elsewhere is the end of typing.
+                if self.name.is_some() {
+                    clicks.push(Action::Use);
+                    continue;
+                }
                 self.at = n;
-                let left = arrows(*r, unit)[0].right();
-                let back = hit.interact_pointer_pos().is_some_and(|p: Pos2| p.x < left);
-                let choices = !matches!(
-                    self.items[n],
-                    Item::Play | Item::Disc | Item::Files | Item::Folder | Item::Steam | Item::Leave
+                let arrow = arrows(*r, unit)[0];
+                let before = |x: f32| hit.interact_pointer_pos().is_some_and(|p: Pos2| p.x < x);
+                let back = before(arrow.right());
+                let item = self.items[n];
+                let choices = matches!(
+                    item,
+                    Item::Language
+                        | Item::Rate
+                        | Item::Size
+                        | Item::Shadows
+                        | Item::Filter
+                        | Item::Screen
+                        | Item::Volume
+                        | Item::Gpu
+                        | Item::Profile
+                        | Item::Kind
+                        | Item::Saves
                 );
                 clicks.push(match (choices, back) {
+                    // Its own page is behind the name of the row.
+                    (true, true) if item == Item::Profile && self.page == Page::Main && before(arrow.left()) => {
+                        Action::Use
+                    }
                     (true, true) => Action::Change(-1),
                     (true, false) => Action::Change(1),
                     (false, _) => Action::Use,
@@ -622,6 +985,7 @@ impl App {
             // Once the game starts, buttons are not for the launcher any more.
             if self.game.is_none() {
                 self.trouble = None;
+                self.news = None;
                 self.act(&ctx, a, mouse);
             }
         }
@@ -634,8 +998,8 @@ impl App {
         // Bars over the whole width, as in the game's menus.
         let bar = |y: f32, h: f32| Rect::from_x_y_ranges(l.all.x_range(), l.at(0.0, y).y..=l.at(0.0, y + h).y);
         l.fill(bar(30.0, 34.0), Color32::from_black_alpha(170));
-        l.wide(l.at(60.0, 47.0), Align2::LEFT_CENTER, "Mechanized Recomp", 18.0, LIGHT);
-        let version = format!("Version {}", env!("CARGO_PKG_VERSION"));
+        l.wide(l.at(60.0, 47.0), Align2::LEFT_CENTER, self.page.title(), 18.0, LIGHT);
+        let version = format!("Version {}", env!("MECH_VERSION"));
         l.text(l.at(1220.0, 47.0), Align2::RIGHT_CENTER, &version, 13.0, DIM);
 
         let menu = l.rect(MENU.0 - 12.0, 80.0, MENU.1 + 24.0, 574.0);
@@ -647,7 +1011,8 @@ impl App {
         } else {
             l.wide(l.at(MENU.0 + MENU.1 / 2.0, 146.0), Align2::CENTER_CENTER, "NO SIGNAL", 26.0, DIM);
         }
-        for (n, r) in rows.iter().enumerate() {
+        // What was just done may have opened another page.
+        for (n, r) in rows_of(&self.items).iter().enumerate() {
             self.row(&l, *r, n);
         }
 
@@ -658,7 +1023,9 @@ impl App {
         l.fill(bar(664.0, 40.0), Color32::from_black_alpha(190));
         let (text, color) = match &self.trouble {
             Some(t) => (t.as_str(), RED),
+            None if self.news.is_some() => (self.news.as_deref().unwrap_or_default(), GREEN),
             None => match &self.browser {
+                Some(b) if b.want == Want::Saves => (self.describe(Item::Import).2, YELLOW),
                 Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso), USA or Europe.", YELLOW),
                 Some(_) => (self.describe(Item::Files).2, YELLOW),
                 None => (self.describe(self.items[self.at]).2, YELLOW),
@@ -667,6 +1034,10 @@ impl App {
         l.lines(l.at(60.0, 684.0), text, 14.0, color, 780.0);
         let keys = if self.browser.is_some() {
             "Enter / A: open    Left: up    Esc / B: cancel"
+        } else if self.name.is_some() {
+            "Enter / A: done    Esc / B: cancel"
+        } else if self.page != Page::Main {
+            "Enter / A: choose    Esc / B: back"
         } else {
             "Enter / A: choose    Esc / B: close"
         };
@@ -676,7 +1047,7 @@ impl App {
             l.engaged(((now - since) / 0.25).clamp(0.0, 1.0) as f32, now);
         }
         // Nothing moves in the background.
-        let busy = self.game.is_some() || matches!(self.steam, InSteam::Asked(_));
+        let busy = self.game.is_some() || self.work.coming.is_some() || matches!(self.steam, InSteam::Asked(_));
         if focused || busy || closing < 1.0 {
             ctx.request_repaint_after(std::time::Duration::from_millis(if closing < 1.0 { 0 } else { 33 }));
         }
@@ -697,7 +1068,11 @@ fn files(l: &Look, b: &Browser) {
     let r = l.rect(240.0, 96.0, 800.0, 522.0);
     l.fill(r, Color32::from_rgb(0x10, 0x14, 0x16));
     l.frame(r, ORANGE);
-    let title = if b.want == Want::Disc { "DISC IMAGE" } else { "DECRYPTED FILES" };
+    let title = match b.want {
+        Want::Disc => "DISC IMAGE",
+        Want::Folder => "DECRYPTED FILES",
+        Want::Saves => "ZIP WITH SAVES",
+    };
     l.wide(l.at(264.0, 122.0), Align2::LEFT_CENTER, title, 18.0, Color32::WHITE);
     let place = b.folder.as_ref().map_or("Where are they?".into(), |f| short(f, 80));
     l.text(l.at(264.0, 150.0), Align2::LEFT_CENTER, &place, 13.0, LIGHT);
@@ -793,7 +1168,7 @@ mod tests {
         let ctx = egui::Context::default();
         ctx.set_fonts(look::fonts());
         let mut app = App::new(&ctx, Settings::default(), Path::new("unused"), None);
-        app.items = items(false);
+        app.items = Page::Main.items(false);
         let frame = |app: &mut App, events: Vec<egui::Event>| {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, SIZE));
             let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
@@ -843,9 +1218,9 @@ mod tests {
         std::fs::write(top.join("disc/game.iso"), b"not one").unwrap();
         let settings = Settings { disc: top.join("gone.iso"), files: top.clone(), ..Settings::default() };
         let mut app = App::new(&ctx, settings, Path::new("unused"), None);
-        app.items = items(true);
+        app.items = Page::Main.items(true);
         let go = |app: &mut App, all: &[Action]| all.iter().for_each(|a| app.act(&ctx, *a, false));
-        use Action::*;
+        use Action::{Change, Leave, Move, Use};
         // Down to the disc, into the folder, past ".." to the file.
         go(&mut app, &[Move(1), Use, Move(1), Use]);
         assert!(app.browser.is_some());
@@ -853,11 +1228,11 @@ mod tests {
         assert!(app.browser.is_none());
         assert_eq!((app.items[app.at], &app.settings.disc), (Item::Disc, &top.join("disc/game.iso")));
         // The first line takes the folder that is shown; B changes nothing.
-        go(&mut app, &[Move(1), Use, Page(1), Change(1), Use]);
+        go(&mut app, &[Move(1), Use, Action::Page(1), Change(1), Use]);
         assert_eq!(app.settings.files, top.join("disc"));
         go(&mut app, &[Use, Change(-1), Leave]);
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
-        go(&mut app, &[Move(1), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1), Move(99)]);
+        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1), Move(99)]);
         assert_eq!(app.settings.language, "spanish");
         assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
         assert_eq!(app.items[app.at], Item::Leave);
@@ -865,9 +1240,71 @@ mod tests {
     }
 
     #[test]
+    fn every_page_is_drawn() {
+        let ctx = egui::Context::default();
+        ctx.set_fonts(look::fonts());
+        let data = std::env::temp_dir().join(format!("mech-draw-{}", std::process::id()));
+        let mut app = App::new(&ctx, Settings::default(), &data, None);
+        let key = |app: &mut App, key: Key| {
+            let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, SIZE));
+            for pressed in [true, false] {
+                let modifiers = Default::default();
+                let events = vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }];
+                let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
+            }
+        };
+        // From a long page to a short one and back, by the keys that the user has.
+        app.open(Page::Main, Item::Profile);
+        key(&mut app, Key::Enter);
+        assert_eq!(app.page, Page::Profiles);
+        key(&mut app, Key::Escape);
+        assert_eq!(app.page, Page::Main);
+        app.open(Page::Main, Item::Tools);
+        key(&mut app, Key::Enter);
+        app.open(Page::Tools, Item::Report);
+        key(&mut app, Key::Enter);
+        assert_eq!(app.page, Page::Report);
+        key(&mut app, Key::Escape);
+        key(&mut app, Key::Escape);
+        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Tools));
+    }
+
+    #[test]
+    fn profiles_with_a_controller() {
+        use Action::{Change, Leave, Move, Use};
+        let ctx = egui::Context::default();
+        let data = std::env::temp_dir().join(format!("mech-pages-{}", std::process::id()));
+        // What is chosen there is gone.
+        let mut app = App::new(&ctx, Settings { profile: 7, ..Settings::default() }, &data, None);
+        let go = |app: &mut App, all: &[Action]| all.iter().for_each(|a| app.act(&ctx, *a, false));
+        assert_eq!(app.settings.profile, 1);
+        app.open(Page::Main, Item::Profile);
+        go(&mut app, &[Use, Move(2), Use]);
+        assert_eq!((app.page, app.settings.profile, app.profiles.len()), (Page::Profiles, 2, 2));
+        // Down to an empty name, then "B", and "b" one after the "a" that comes first.
+        go(&mut app, &[Move(-1), Use]);
+        go(&mut app, &[Change(-1); 20]);
+        go(&mut app, &[Change(1), Move(1), Change(1), Move(1), Use]);
+        assert_eq!(app.profile().name, "Bb");
+        // Moving away in between takes the question back.
+        go(&mut app, &[Move(4), Use, Move(-1), Move(1), Use]);
+        assert_eq!(app.settings.profile, 2);
+        go(&mut app, &[Use]);
+        assert_eq!((app.settings.profile, app.profiles.len()), (1, 1));
+        go(&mut app, &[Use, Use]);
+        assert!(app.trouble.is_some());
+        go(&mut app, &[Leave]);
+        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Profile));
+        std::fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
     fn all_rows_fit_into_the_menu() {
-        for steam in [false, true] {
-            let all = places(&items(steam));
+        for (steam, page) in [false, true]
+            .into_iter()
+            .flat_map(|s| [Page::Main, Page::Profiles, Page::Tools, Page::Report].map(|p| (s, p)))
+        {
+            let all = places(&page.items(steam));
             assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
             let (y, h) = all[all.len() - 1];
             assert!(y + h < 650.0, "{}", y + h);

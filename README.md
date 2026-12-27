@@ -1,60 +1,131 @@
 # MechanizedRecomp
 
-A static recompiler, in Rust, for the PlayStation 3 version of *Armored Core: Verdict Day*. Targets: Windows and Linux on
-x86-64, with the Steam Deck as the performance yardstick.
+**A native PC version of the PlayStation 3 game *Armored Core: Verdict Day*, for Windows, Linux and the Steam Deck, made by static recompilation.**
+Written in Rust, drawn with Vulkan, prepared on your own computer from your own copy. It is not an emulator with a game in it, and nothing of the game is in here.
 
-**State: the USA and European versions boot and can be played.** Menus, pilot and team creation, saves, movies, the workshop, 3D graphics and
-sound work on Windows. The tutorial, the first story mission and the AC test have been tried; the second mission starts.
-There is no online play. The first mission also starts on a Steam Deck, with 37 pictures per second in its first and heaviest view (the console
-aims at 30). See [known limitations](docs/known-limitations.md).
+[Getting started](#getting-started) · [State](#state) · [Controls](#controls) · [Report a problem](#report-a-problem) · [Changelog](CHANGELOG.md) · [Known limitations](docs/known-limitations.md)
 
-No game data, firmware or keys are included. You need your own disc image, a decrypted `EBOOT.elf` made from it, and decrypted
-firmware modules.
+![A UNAC test fight: a machine boosts away from an explosion](docs/images/fight-explosion.jpg)
 
-## Use
+> This project is independent. It is not affiliated with, endorsed or sponsored by FromSoftware, Bandai Namco or Sony. It contains **no
+> game files, no game code, no keys and no firmware**, and downloads none. You need your own legally obtained copy. *Armored Core* and
+> *PlayStation* are trademarks of their owners, and are named here only to say what this program works with. The pictures below show the
+> game running with this project; its art belongs to its owners.
 
-Rust 1.100 or later. Inputs go in `Iso/` and `work/`, which Git ignores.
+> [!IMPORTANT]
+> **There is no release yet.** The game starts and can be played, but nobody has played it from start to end, so a mission may stop you.
+> To try it today, build it yourself.
 
-    cargo build --release
-    mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>
-    mech audit <disc.iso> <EBOOT.elf> <manifest.json>
-    mech compare <a.iso> <a.elf> <b.iso> <b.elf> <report.md>
-    mech report <manifest.json>... <report directory>
-    mech recompile <EBOOT.elf> <output file>
-    mech check <EBOOT.elf> [every Nth function] [seed]
-    mech bench <EBOOT.elf> [every Nth function] [seed]
-    cargo test --release        # needs no game data
+| | |
+|---|---|
+| ![First mission: a street between tall buildings, seen on a Steam Deck](docs/images/first-mission-deck.jpg) First mission, on a Steam Deck | ![A fight at close range](docs/images/fight-danger.jpg) UNAC test fight |
+| ![The workshop with a rifle and its values](docs/images/workshop.jpg) Workshop | ![The world map with the mission areas](docs/images/world-menu.jpg) World menu |
 
-`MechanizedRecomp` is the program for players: a launcher that asks for the disc image and one folder with the decrypted files,
-checks them, and has the settings. The folder needs `EBOOT.elf`, `libsre.prx`, `libspurs_jq.prx`, `flashMP3.pic` (without it there is no
-sound), `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat`. `--play` starts the game without it, `--prepare` only checks the files. Everything it writes
-goes to the user's data folder, to `data` beside the program if there is a `portable.txt`, or to `--data=<folder>`. On Windows,
-`play.cmd` opens it with the files from `Iso/` and `work/`. Select and Start, held together for a second, ask whether to leave the
-game. On a Steam Deck these are the buttons View and Menu.
+## What it does
 
-`recomplauncher.json` describes the same to [RecompLauncher](https://recomplauncher.com). It has to be at the top of every
-release archive; `tools/package.py` makes such an archive with the notices of all libraries. There is no release yet.
-Started from RecompLauncher, the game also tells it about trophies (`crates/mech-runtime/src/launcher.rs`), for its
-[Recomp Achievements](https://github.com/elripalda/RecompAchievements).
+- **More than 30 pictures per second.** The console aims at 30. Here you choose up to 60, 90 or 120, and the game keeps its speed.
+- **Any size and shape.** From 854x480 to 3840x2160, 16:10 for the Steam Deck, 21:9 and 32:9 with more of the world to the sides. Sharper shadows and textures if you like.
+- **A launcher for controllers too.** It checks your files, holds the settings, and adds itself to Steam for Big Picture and the gaming mode of a Steam Deck.
+- **Profiles.** Each has its own saves and trophies. Saves go out and come in as a zip.
+- **Problem reports.** One button makes a zip with logs and facts about the computer, without your folders and names.
+- **Both discs.** USA (BLUS31194) and Europe (BLES01898), in English, French and Spanish, and the European one in German and Italian.
 
-Missions run at 30 pictures per second, as on the console. `MECH_RATE=60` in the environment allows up to 60, or any other number
-up to 1000; the game keeps its speed. It has been tried for a minute each in over twenty missions, but nobody has played with it from start to end.
+## State
 
-The launcher sets how the game looks. Without a choice it looks as on the console.
+| | |
+|---|---|
+| Menus, pilot and team, saves, movies, workshop, trophies | Work |
+| First story mission | Won by a script, with armour that did not run out |
+| UNAC and AC test | Played by a script |
+| Over twenty missions of the first five chapters | Start and run for a minute. Not played to their end |
+| Later missions, free battle | Not tried |
+| Online play, voice chat | Not there |
+| Windows 11 with an NVIDIA card, Steam Deck OLED | Tried |
+| Other cards, other Linux systems | Not tried. Reports are welcome |
+
+Speed on a Steam Deck OLED at 1280x800 without a limit, 2026-12-26:
+
+| Place | Pictures per second |
+|---|---|
+| Start of the first mission | 98 |
+| UNAC test fight, mean of 8 | 69 (65 to 77) |
+
+These are means of fixed scenes. In play, the first mission still falls into the 40s at some places. How it was measured is in the [journal](docs/journal.md).
+
+## Getting started
+
+**You need**
+
+- Windows 10 or 11, or Linux, on x86-64, and a processor with AVX2 (from about 2013 on).
+- A graphics card with Vulkan 1.3 and a current driver.
+- About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
+- Your own **decrypted disc image** (`.iso`), USA or European version.
+- One folder with these files, **decrypted**, from your own disc and console. Folders inside it are searched too.
+
+| File | From |
+|---|---|
+| `EBOOT.elf` | The disc's `EBOOT.BIN`. It has to be of the same version as the disc image |
+| `script.bhd.sdat.unedat`, `script.bdt.sdat.unedat` | The disc |
+| `libsre.prx`, `libspurs_jq.prx` | The console's firmware |
+| `flashMP3.pic` | The console's firmware. Without it there is no sound |
+
+This project cannot give you these files, tell you where to get them, or decrypt them. Please do not ask for them in issues.
+
+**Build it** with [Rust](https://rustup.rs) 1.100 or later. On Linux, the headers of ALSA, udev, Wayland and xkbcommon are needed too
+(`libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev` on Debian and Ubuntu).
+
+    git clone https://github.com/Dimi-Sama/MechanizedRecomp
+    cd MechanizedRecomp
+    cargo build --release -p mech-launcher
+
+**Start** `target/release/MechanizedRecomp`, choose the disc image and the folder, and take **Sortie**. The first start compiles the game, which took 22 seconds
+on a Steam Deck, and then installs it. Shaders are made when they are first needed, so the first visit to a place can stutter.
+
+Everything it writes goes to `%LOCALAPPDATA%\MechanizedRecomp`, on Linux to `~/.local/share/MechanizedRecomp`. With an empty file `portable.txt`
+beside the program it goes to a folder `data` there.
+
+**On a Steam Deck** do this once in desktop mode, then take **Tools > Add to Steam**. After that it runs in gaming mode.
+Where Steam cannot be asked (Windows, and Steam from Flatpak or Snap), the launcher writes to Steam's list of other games, keeps the
+old list beside it, and Steam has to be started again.
+
+## Profiles and saves
+
+**Profile** in the launcher switches between profiles with left and right. Enter opens the rest: a name, a new profile, **Export saves**, which
+writes a zip into the folder `shared`, and **Import saves**. What comes in always gets a new profile, so your own saves are never written over.
+You can also drop such a zip on the window. A profile that you remove goes to the folder `removed profiles`; nothing is deleted.
+
+Pilot and team names are in the saves. Trophies stay with the profile and are not in the zip.
+
+## Report a problem
+
+![The launcher's page to report a problem, here without a disc image](docs/images/launcher-report.png)
+
+1. Look into the [known limitations](docs/known-limitations.md) and the [issues](https://github.com/Dimi-Sama/MechanizedRecomp/issues).
+2. In the launcher: **Tools > Report a problem**, choose the kind, and **Make the zip**. It gets the logs of the last three starts, the settings, and what
+   computer it is. Your folders are replaced by words like `<data>`. If the problem is at one place of the game, put the saves in too.
+3. Look into the zip. Everyone can read what is attached to an issue.
+4. **Open GitHub** opens the right form with version and computer filled in. Drag the zip into it.
+
+The launcher sends nothing by itself. If its window does not open, `MechanizedRecomp --report` makes the same zip, and `--report=saves` one with saves.
+
+## Settings
+
+Without a choice the game looks as on the console.
 
 | Setting | In `settings.toml` | For one start |
 |---|---|---|
-| Resolution, 854x480 to 3840x2160; the file takes any size from 480x360 to 7680x4320 | `resolution = "1280x800"` | `MECH_SIZE=1280x800` |
+| Most pictures per second in missions, 30 to 1000 | `rate = 60` | `MECH_RATE=60` |
+| Resolution; the file takes any size from 480x360 to 7680x4320 | `resolution = "1280x800"` | `MECH_SIZE=1280x800` |
 | Sharpness of shadows in percent, 25 to 400 | `shadows = 100` | `MECH_SHADOWS=100` |
 | Texture filter, 1 to 16 | `filtering = 1` | `MECH_ANISOTROPY=1` |
-| Language that the game is told | `language = "french"` | `MECH_LANGUAGE=french` |
+| Language; the USA disc shows English for German and Italian | `language = "french"` | `MECH_LANGUAGE=french` |
 
-Both discs have English, French and Spanish texts, and the European one German and Italian too. With any other language they show
-English.
+Wide pictures show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below. Menus and the display in fights keep
+their shape in the middle, and movies have black borders. A resolution above the screen's makes edges smoother.
 
-Wide pictures, like 21:9 and 32:9, show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below.
-Menus and the display in fights keep their shape in the middle, and movies have black borders. A resolution above the screen's makes
-edges smoother.
+## Controls
+
+Gamepads work without setup, in the launcher too, and vibrate as the game asks (its option is "Vibration Function").
 
 | Pad | Keyboard | Pad | Keyboard |
 |---|---|---|---|
@@ -65,19 +136,34 @@ edges smoother.
 | L3, R3 | F, G | Direction pad | Arrows |
 | Start | Enter | Select | Backspace |
 
-When the game asks for a text, a keyboard comes up: AZERTY in French, QWERTY otherwise. Cross types, Square deletes, Triangle is
-the space, L2 the capitals (twice to keep them), L3 signs and accents, L1 and R1 move the cursor, R2 or Start is OK, and Circle cancels.
-A real keyboard works too.
+- **Leave the game:** hold Select and Start (View and Menu on a Steam Deck) for a second.
+- **Full screen:** F11.
+- **Typing with a controller:** Cross types, Square deletes, Triangle is the space, L2 the capitals (twice to keep them), L3 signs and accents, L1 and R1 move the
+  cursor, R2 or Start is OK, Circle cancels. The letters are AZERTY in French and QWERTY otherwise. A real keyboard works too.
 
-F11 switches to full screen. Gamepads work without setup, in the launcher too, and vibrate as the game asks (its option is
-"Vibration Function"). The screen stays on while the game runs.
+## For developers
 
-"Add to Steam" in the launcher puts it into Steam's library, for the gaming mode of a Steam Deck among others. Where Steam cannot
-be asked to do it (Windows, and Steam from Flatpak or Snap), the launcher writes to Steam's list of other games, keeps the old
-list beside it, and Steam has to be started again. In gaming mode the launcher and the game take the full screen.
+Work happens on [`dev`](CONTRIBUTING.md#branches), `beta` is what is being tried, and `main` is the last release. Pull requests go to `dev`.
 
-## Read more
+    cargo test --release        # needs no game data
+    MechanizedRecomp --play     # without the launcher; --prepare only checks the files
+    mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>
+    mech check <EBOOT.elf> [every Nth function] [seed]
+    mech bench <EBOOT.elf> [every Nth function] [seed]
+    mech audit <disc.iso> <EBOOT.elf> <manifest.json>
+    mech compare <a.iso> <a.elf> <b.iso> <b.elf> <report.md>
+    mech report <manifest.json>... <report directory>
+    mech recompile <EBOOT.elf> <output file>
 
-[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Prior art](docs/prior-art.md) ·
-[Decision: compile directly with Cranelift](docs/adr/0001-direct-native-code.md) · [Journal](docs/journal.md) ·
-[Third-party code](THIRD_PARTY.md) · [Contributing](CONTRIBUTING.md) · generated reports in `reports/`
+`recomplauncher.json` describes the program to [RecompLauncher](https://recomplauncher.com). Started from there, the game also tells it about trophies, for its
+[Recomp Achievements](https://github.com/elripalda/RecompAchievements).
+
+[Architecture](ARCHITECTURE.md) · [Roadmap](ROADMAP.md) · [Contributing](CONTRIBUTING.md) · [Journal](docs/journal.md) · [Prior art](docs/prior-art.md) ·
+[Decision: compile directly with Cranelift](docs/adr/0001-direct-native-code.md) · generated reports in `reports/`
+
+## Thanks and licences
+
+Built on [Cranelift](https://cranelift.dev), [ash](https://github.com/ash-rs/ash), [naga](https://github.com/gfx-rs/wgpu), [egui](https://github.com/emilk/egui) and many other
+crates: see [third-party code](THIRD_PARTY.md). [RPCS3](https://rpcs3.net) served to compare pictures; no code comes from it.
+
+**This project has no licence yet**, so for now all rights are reserved by its author.

@@ -50,6 +50,8 @@ pub struct Settings {
     pub volume: u32,
     pub gpu: String,
     pub language: String,
+    /// Whose saves are used: the number of a profile.
+    pub profile: u32,
 }
 impl Default for Settings {
     fn default() -> Settings {
@@ -65,6 +67,7 @@ impl Default for Settings {
             volume: 100,
             gpu: String::new(),
             language: LANGUAGES[0].0.into(),
+            profile: 1,
         }
     }
 }
@@ -87,6 +90,7 @@ impl Settings {
                 ("resolution", Some(v)) => s.size = mech_runtime::parse_size(v).unwrap_or(s.size),
                 ("shadows", _) => s.shadows = number.filter(|n| (25..=400).contains(n)).unwrap_or(s.shadows),
                 ("filtering", _) => s.filter = number.filter(|n| (1..=16).contains(n)).unwrap_or(s.filter),
+                ("profile", _) => s.profile = number.filter(|n| (1..=99_999_999).contains(n)).unwrap_or(s.profile),
                 ("volume", _) => s.volume = number.map_or(s.volume, |n| n.min(100)),
                 ("fullscreen", _) => s.fullscreen = value.as_bool().unwrap_or(s.fullscreen),
                 _ => {}
@@ -115,6 +119,8 @@ fullscreen = {}
 volume = {}
 # Part of the graphics card's name. Empty takes the fastest kind.
 gpu = {}
+# Whose saves are used: the number of a folder in dev_hdd0/home.
+profile = {}
 # The disc image, and the folder with the decrypted files.
 disc = {}
 files = {}
@@ -127,8 +133,24 @@ files = {}
             self.fullscreen,
             self.volume,
             quoted(&self.gpu),
+            self.profile,
             path(&self.disc),
             path(&self.files)
+        )
+    }
+
+    /// What matters for a report, in one line and without paths.
+    pub fn short(&self) -> String {
+        let [w, h] = self.size;
+        let s = self;
+        format!(
+            "{w}x{h}, up to {} pictures per second, shadows {} %, filter {}x, {}, {}, volume {} %",
+            s.rate,
+            s.shadows,
+            s.filter,
+            if s.fullscreen { "full screen" } else { "window" },
+            s.language,
+            s.volume
         )
     }
 
@@ -161,6 +183,7 @@ mod tests {
             volume: 35,
             gpu: "Radeon".into(),
             language: "french".into(),
+            profile: 3,
         };
         assert_eq!(Settings::parse(&s.text()), s);
     }
@@ -184,10 +207,11 @@ mod tests {
     #[test]
     fn a_bad_line_loses_only_itself() {
         let s = Settings::parse(
-            "disc = \"C:\\Users\\x.iso\"\nrate = fast\nresolution = \"big\"\nshadows = 0\nvolume=250\nlanguage = \"klingon\"\n[oops\nfullscreen = true\nnew = 1",
+            "disc = \"C:\\Users\\x.iso\"\nrate = fast\nresolution = \"big\"\nshadows = 0\nvolume=250\nlanguage = \"klingon\"\n[oops\nfullscreen = true\nprofile = 0\nnew = 1",
         );
         assert_eq!(s.disc, Path::new(r"C:\Users\x.iso"));
         assert_eq!((s.rate, s.volume, s.fullscreen), (30, 100, true));
         assert_eq!((s.size, s.shadows, &*s.language), ([1280, 720], 100, "english"));
+        assert_eq!(s.profile, 1);
     }
 }

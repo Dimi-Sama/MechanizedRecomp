@@ -58,6 +58,12 @@ fn date(day: i64) -> (i64, i64, i64) {
     (y, m, day - days(y, m, 1) + 1)
 }
 
+/// The time here, like `2026-12-27 18:05`.
+pub fn now_text() -> String {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    text(t.map_or(0, |t| t.as_secs()))
+}
+
 /// A time of the host's file system, in seconds since 1970, for people to read.
 pub fn text(unix: u64) -> String {
     let unix = unix.saturating_add_signed(*ZONE as i64 * 60);

@@ -7,6 +7,8 @@ use std::path::{Path, PathBuf};
 pub enum Want {
     Disc,
     Folder,
+    /// A zip with saves.
+    Saves,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
@@ -59,7 +61,7 @@ impl Browser {
     /// Begins at what is chosen now, if it is still there.
     pub fn open(want: Want, now: &Path) -> Browser {
         let mut b = Browser { want, folder: None, entries: Vec::new(), at: 0 };
-        let start = now.ancestors().skip((want == Want::Disc) as usize).find(|p| p.is_absolute() && p.is_dir());
+        let start = now.ancestors().skip((want != Want::Folder) as usize).find(|p| p.is_absolute() && p.is_dir());
         b.go(start.map(Path::to_path_buf), Some(now));
         b
     }
@@ -70,9 +72,10 @@ impl Browser {
             None => places().into_iter().map(Entry::Folder).collect(),
             Some(f) => {
                 let (folders, files) = inside(f);
-                let disc = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
+                let end = if self.want == Want::Saves { "zip" } else { "iso" };
+                let fits = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
                 let first = if self.want == Want::Folder { vec![Entry::Here, Entry::Up] } else { vec![Entry::Up] };
-                let files = files.into_iter().filter(|p| self.want == Want::Disc && disc(p)).map(Entry::File);
+                let files = files.into_iter().filter(|p| self.want != Want::Folder && fits(p)).map(Entry::File);
                 first.into_iter().chain(files).chain(folders.into_iter().map(Entry::Folder)).collect()
             }
         };

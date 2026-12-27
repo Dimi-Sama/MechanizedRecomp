@@ -1,0 +1,5 @@
+blank_issues_enabled: false
+contact_links:
+  - name: What is known not to work
+    url: https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/known-limitations.md
+    about: Please look here before you report something

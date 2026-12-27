@@ -1,0 +1,45 @@
+name: Package
+
+# Builds the archives for one version. Used by beta.yml and release.yml.
+on:
+  workflow_call:
+    inputs:
+      version:
+        required: true
+        type: string
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: ${{ matrix.system }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      matrix:
+        include:
+          - { os: windows-latest, system: Windows-x64, target: x86_64-pc-windows-msvc, program: MechanizedRecomp.exe }
+          # An old one on purpose: the program runs on this version of glibc and later ones, so on SteamOS too.
+          - { os: ubuntu-22.04, system: Linux-x64, target: x86_64-unknown-linux-gnu, program: MechanizedRecomp }
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - name: Libraries for sound, controllers and windows
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - run: rustup toolchain install stable --profile minimal --target ${{ matrix.target }} && rustup default stable
+      - run: cargo build --release --locked --target ${{ matrix.target }} -p mech-launcher
+        env:
+          MECH_VERSION: ${{ inputs.version }}
+      - run: python tools/package.py target/${{ matrix.target }}/release/${{ matrix.program }} ${{ matrix.system }} ${{ matrix.target }} dist ${{ inputs.version }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.system }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 5

@@ -33,6 +33,17 @@ pub fn init(image: &Path, data: &Path, firmware: &Path, sdata: &Path) -> Result<
     assert!(FILES.set(f).is_ok());
     Ok(())
 }
+/// The console keeps what belongs to each of its users in a folder with an 8-digit number. The program is always told
+/// about the first one, and gets the folder of the one who plays.
+const HOME: [&str; 3] = ["dev_hdd0", "home", "00000001"];
+fn with_user(parts: &[&str], user: u32) -> Vec<String> {
+    let mut all: Vec<String> = parts.iter().map(|p| p.to_string()).collect();
+    if parts.starts_with(&HOME) {
+        all[2] = format!("{:08}", user.max(1));
+    }
+    all
+}
+
 pub fn files() -> &'static Files {
     FILES.get().unwrap()
 }
@@ -65,7 +76,10 @@ pub fn resolve(path: &str) -> Option<Place> {
         "dev_bdvd" => Some(Place::Disc(rest(1))),
         "app_home" => Some(Place::Disc("/PS3_GAME/USRDIR".to_string() + &rest(1))),
         "dev_flash" => Some(Place::Flash(flash(&files().firmware, &parts))),
-        "dev_hdd0" | "dev_hdd1" => Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x)))),
+        "dev_hdd0" | "dev_hdd1" => {
+            let parts = with_user(&parts, crate::options().user);
+            Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x))))
+        }
         _ => None,
     }
 }
@@ -171,5 +185,20 @@ impl Handle {
                 Ok(*at)
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn each_user_has_a_folder() {
+        let of = |path: &str, user| with_user(&path.split('/').collect::<Vec<_>>(), user).join("/");
+        assert_eq!(of("dev_hdd0/home/00000001/savedata/A", 3), "dev_hdd0/home/00000003/savedata/A");
+        // Nothing chosen is the first one, where saves were before there was a choice.
+        assert_eq!(of("dev_hdd0/home/00000001", 0), "dev_hdd0/home/00000001");
+        assert_eq!(of("dev_hdd0/game/00000001", 3), "dev_hdd0/game/00000001");
+        assert_eq!(of("dev_hdd0/home", 3), "dev_hdd0/home");
     }
 }

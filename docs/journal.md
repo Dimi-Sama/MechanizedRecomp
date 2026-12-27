@@ -742,3 +742,20 @@ seconds (4 in one run) and one was left later in the other, so it helps and does
 **Tried without gain.** The thread that reads the chip's commands got a faster loop for stores and asks less often whether there is more; SPU programs that wait look at the clock without a system call and sleep
 after 10 instead of 50 microseconds. In an earlier comparison of these alone, with fights taking turns, they made no difference beyond 1 % (60.3 and 60.2 pictures/s). They stay, as they do less work.
 A second copy of the native code, 153 MB, stayed in memory for the whole game and is freed now.
+
+## 2026-12-27: profiles, reports about problems, and a repository for others
+
+**Profiles** are the console's own idea: users, each with a numbered folder in `dev_hdd0/home` and a file `localusername`. The game is always told about user 1, and
+`vfs.rs` gives it the folder of the one who was chosen. So saves from before there were profiles are those of the first one, and nothing had to be moved.
+
+**Saves go out and in as a zip** with `saves/<folder>/<file>`. What comes in is from strangers, so only names that a save of this game can have are taken, sizes are
+counted while unpacking instead of believed, and it always gets a new profile. `every_kind_has_a_form` and `takes_nothing_else_from_a_zip` hold the two ends together.
+
+**A report** has the logs of three starts, the settings, facts about the computer, and the saves if the player wants. Folders of the user are replaced in all of it. The
+picture album and the records of fights are left out, because no progress is in them.
+
+**Found on the way.** Opening a shorter page stopped the launcher: rows were laid out before the key was handled and drawn after it. The tests had only called the
+functions behind the keys. Now one draws each page while it changes.
+
+**Branches** are as in the author's other project: `dev`, `beta`, `main`. Checks run on Windows and Linux without any file of the game. The workflows were checked with
+actionlint 1.7, but have never run on GitHub, because the repository is not there yet.

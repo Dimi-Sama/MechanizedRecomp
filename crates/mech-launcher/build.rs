@@ -40,8 +40,30 @@ fn png(side: u32) -> Vec<u8> {
     out
 }
 
+/// Reports about problems name the commit. Without Git, like in an archive of the source, it is not known.
+fn commit() {
+    let git = |a: &[&str]| {
+        let out = std::process::Command::new("git").args(a).output().ok().filter(|o| o.status.success())?;
+        Some(String::from_utf8_lossy(&out.stdout).trim().to_string())
+    };
+    let name = git(&["rev-parse", "--short=10", "HEAD"]).unwrap_or_else(|| "unknown commit".into());
+    let changed = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
+    // A beta is told its number by the workflow that builds it.
+    let version = std::env::var("MECH_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+    println!("cargo:rerun-if-env-changed=MECH_VERSION");
+    println!("cargo:rustc-env=MECH_VERSION={version}");
+    println!("cargo:rustc-env=MECH_COMMIT={name}{}", if changed { ", changed" } else { "" });
+    // A new commit writes to the first, and `git add` or another branch to the second or third.
+    for file in ["logs/HEAD", "index", "HEAD"] {
+        if let Some(path) = git(&["rev-parse", "--path-format=absolute", "--git-path", file]) {
+            println!("cargo:rerun-if-changed={path}");
+        }
+    }
+}
+
 fn main() {
     println!("cargo:rerun-if-changed=build.rs");
+    commit();
     println!("cargo:rerun-if-changed=../mech-runtime/src/icon.rs");
     if std::env::var("CARGO_CFG_TARGET_ENV").as_deref() != Ok("msvc") {
         return;

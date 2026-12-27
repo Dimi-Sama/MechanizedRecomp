@@ -7,8 +7,8 @@ available under a permissive license.
 
 | License | Crates |
 |---|---|
-| MIT OR Apache-2.0 (any spelling, also with others as a further choice) | 259 |
-| MIT | 74 |
+| MIT OR Apache-2.0 (any spelling, also with others as a further choice) | 262 |
+| MIT | 75 |
 | Apache-2.0 WITH LLVM-exception | 15: cranelift-assembler-x64, cranelift-assembler-x64-meta, cranelift-bforest, cranelift-bitset, cranelift-codegen, cranelift-codegen-meta, cranelift-codegen-shared, cranelift-control, cranelift-entity, cranelift-frontend, cranelift-isle, cranelift-srcgen, regalloc2, target-lexicon, wasmtime-internal-core |
 | Apache-2.0 | 15: ab_glyph, ab_glyph_rasterizer, codespan-reporting, cpal, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, owned_ttf_parser, spirv, unicode-general-category, winit |
 | Unicode-3.0 | 4: yoke, yoke-derive, zerofrom, zerofrom-derive |
@@ -17,11 +17,11 @@ available under a permissive license.
 | BSD-3-Clause | 2: tiny-skia, tiny-skia-path |
 | BSL-1.0 | 2: clipboard-win, error-code |
 | BSD-2-Clause | 1: arrayref |
-| Others with MIT or Apache-2.0 as a choice | 5: byteorder-lite, memchr, moxcms, pxfm, self_cell |
+| Others with MIT or Apache-2.0 as a choice | 6: byteorder-lite, constant_time_eq, memchr, moxcms, pxfm, self_cell |
 | More than one at once | 4: dpi, epaint_default_fonts, unicode-ident, unicode-properties |
 
 The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs (gamepads), cpal (sound), egui and
-eframe (launcher), rfd (file dialogs), ab_glyph (letters over the game), png.
+eframe (launcher), rfd (file dialogs), ab_glyph (letters over the game), png, zip (saves and reports).
 The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
 A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
@@ -35,6 +35,8 @@ A binary release has to carry their notices. `tools/package.py` collects them fr
 
 The launcher shows a picture and the logo of the game. It reads them from the user's own disc image each time. They are neither
 in this repository nor in a release, and pictures of the launcher that show them do not belong here either.
+
+`docs/images` holds a few pictures of the game running with this project, for the README. The art in them belongs to its owners.
 
 ## Data
 

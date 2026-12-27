@@ -9,6 +9,8 @@ mod files;
 mod look;
 mod output;
 mod pad;
+mod profiles;
+mod report;
 mod settings;
 mod steam;
 mod window;
@@ -22,6 +24,9 @@ const USAGE: &str = "\
 MechanizedRecomp                 opens the launcher
 MechanizedRecomp --play          starts the game at once
 MechanizedRecomp --prepare       checks the files, without a window
+MechanizedRecomp --report        makes a zip about a problem, without a window
+MechanizedRecomp --report=saves  the same, with the saves of the profile in it
+MechanizedRecomp --import=<zip>  makes a profile with the saves of such a zip
   --game=<disc.iso>              the decrypted disc image, USA or European version
   --files=<folder>               the folder with the decrypted files
   --data=<folder>                where saves, settings, caches and logs go";
@@ -31,11 +36,13 @@ const WRONG_FILES: u8 = 2;
 /// Another game with the same data folder is running.
 const RUNNING: u8 = 3;
 
-#[derive(Clone, Copy, PartialEq, Debug)]
+#[derive(Clone, PartialEq, Debug)]
 enum Mode {
     Window,
     Play,
     Prepare,
+    Report { saves: bool },
+    Import(PathBuf),
 }
 #[derive(PartialEq, Debug)]
 struct Arguments {
@@ -53,6 +60,9 @@ impl Arguments {
             match (name, value) {
                 ("--play", None) => a.mode = Mode::Play,
                 ("--prepare", None) => a.mode = Mode::Prepare,
+                ("--report", None) => a.mode = Mode::Report { saves: false },
+                ("--report", Some("saves")) => a.mode = Mode::Report { saves: true },
+                ("--import", Some(v)) => a.mode = Mode::Import(v.into()),
                 ("--game", Some(v)) => a.game = Some(v.into()),
                 ("--files", Some(v)) => a.files = Some(v.into()),
                 ("--data", Some(v)) => a.data = Some(v.into()),
@@ -149,6 +159,7 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         shadows: Some(s.shadows),
         anisotropy: s.filter,
         language: s.language,
+        user: s.profile,
     };
     let Err(e) = mech_runtime::run(mech_runtime::Config {
         disc: s.disc,
@@ -167,7 +178,7 @@ fn stopped(end: std::process::ExitStatus, data: &Path) -> String {
     if end.code() == Some(RUNNING.into()) {
         return "The game is already running.".into();
     }
-    format!("The game stopped. {}", output::reason(data))
+    format!("The game stopped. {} Tools can make a report about it.", output::reason(data))
 }
 
 /// Shows the window until the user leaves, or a game that they started ends well.
@@ -178,6 +189,7 @@ fn launcher(mut s: Settings, data: PathBuf) -> Result<()> {
         s = new;
         let Some(mut game) = game else { return Ok(()) };
         let end = game.wait()?;
+        output::last_line(&data, end);
         if end.success() {
             return Ok(());
         }
@@ -190,6 +202,7 @@ fn main() -> ExitCode {
         eprintln!("{USAGE}");
         return ExitCode::FAILURE;
     };
+    let window = a.mode == Mode::Window;
     let run = || -> Result<ExitCode> {
         let data = data_folder(a.data)?;
         let mut s = Settings::load(&data);
@@ -201,7 +214,24 @@ fn main() -> ExitCode {
         };
         take(|s| &mut s.disc, a.game)?;
         take(|s| &mut s.files, a.files)?;
+        let told = |done: Result<String, String>| match done {
+            Ok(text) => {
+                println!("{text}");
+                ExitCode::SUCCESS
+            }
+            Err(why) => {
+                eprintln!("Error: {why}");
+                ExitCode::FAILURE
+            }
+        };
         Ok(match a.mode {
+            Mode::Report { saves } => {
+                let version = files::check_disc(&s.disc).ok();
+                told(report::make(&data, &s, version, report::KINDS.len() - 1, saves).map(|p| p.display().to_string()))
+            }
+            Mode::Import(zip) => {
+                told(profiles::import(&data, &zip).map(|p| format!("profile {}: {}", p.number, p.name)))
+            }
             Mode::Prepare => prepare(&s),
             Mode::Play => {
                 // Before the log, which belongs to the other one.
@@ -221,7 +251,7 @@ fn main() -> ExitCode {
     };
     run().unwrap_or_else(|e| {
         eprintln!("Error: {e:#}");
-        if a.mode == Mode::Window {
+        if window {
             let text = format!("{e:#}");
             rfd::MessageDialog::new().set_title("MechanizedRecomp").set_description(text).show();
         }
@@ -251,6 +281,9 @@ mod tests {
             (Mode::Play, Some("C:/a=b.iso".into()), None, Some("x y".into()))
         );
         assert_eq!(parse(&[]).unwrap().mode, Mode::Window);
+        assert_eq!(parse(&["--report=saves"]).unwrap().mode, Mode::Report { saves: true });
+        assert_eq!(parse(&["--import=a.zip"]).unwrap().mode, Mode::Import("a.zip".into()));
+        assert_eq!(parse(&["--report=all"]), None);
         assert_eq!(parse(&["--game"]), None);
         assert_eq!(parse(&["something.iso"]), None);
     }

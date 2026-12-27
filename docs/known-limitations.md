@@ -20,6 +20,8 @@
 - JPEG encoding, voice and most of the online libraries are missing. A library function that is missing stops the program and
   says its name. The lists for choosing and deleting saves are written but have not been seen in the game.
 - What was drawn into the graphics chip's local memory reaches guest memory only when the game locks it as a texture.
+- Profiles, exporting and importing saves, and reports have been tried with files of a script and by tests, not by players. In gaming mode the form on GitHub cannot be
+  opened, so its address is shown.
 - The way into the game installs 5.2 GB to the data folder, as on the console.
 - Textures, and vertices in local memory, are looked at once in each frame, when they are first used. A program that changes them
   and draws with them again in the same frame would see the old ones the second time. Nothing like that has been seen yet.

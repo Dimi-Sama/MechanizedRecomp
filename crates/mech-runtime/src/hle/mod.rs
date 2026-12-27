@@ -17,7 +17,7 @@ mod system;
 pub mod sysutil;
 mod trophy;
 
-pub use rtc::ZONE;
+pub use rtc::{ZONE, now_text};
 
 use crate::lv2::{self, R};
 use crate::{mem, stop, thread};

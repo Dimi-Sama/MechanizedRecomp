@@ -6,6 +6,7 @@ members = ["crates/*"]
 version = "0.0.1"
 edition = "2024"
 publish = false
+repository = "https://github.com/Dimi-Sama/MechanizedRecomp"
 # No license is selected yet: see THIRD_PARTY.md.
 
 [workspace.dependencies]

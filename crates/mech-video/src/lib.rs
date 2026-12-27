@@ -23,7 +23,7 @@ pub mod texture;
 mod transfer;
 pub mod vertex;
 
-pub use gpu::{Window, names as gpu_names, prefer, window_size};
+pub use gpu::{Card, Window, cards, prefer, window_size};
 pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
 pub use scale::{Quality, quality, set_quality};

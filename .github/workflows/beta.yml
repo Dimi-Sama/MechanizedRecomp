@@ -1,0 +1,69 @@
+name: Beta
+
+# Every push to the branch `beta` becomes a pre-release: v<version of Cargo.toml>-beta.<n>.
+on:
+  push:
+    branches: [beta]
+
+permissions:
+  contents: read
+
+concurrency:
+  group: beta
+  cancel-in-progress: false
+
+jobs:
+  checks:
+    uses: ./.github/workflows/checks.yml
+
+  version:
+    needs: checks
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.next.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - id: next
+        run: |
+          set -euo pipefail
+          base=$(sed -n 's/^version = "\(.*\)"$/\1/p' Cargo.toml | head -1)
+          if git rev-parse -q --verify "refs/tags/v$base" > /dev/null; then
+            echo "::error::v$base is released already: raise the version in Cargo.toml first."; exit 1
+          fi
+          last=$(git tag -l "v$base-beta.*" | sed 's/.*-beta\.//' | sort -n | tail -1)
+          echo "version=$base-beta.$(( ${last:-0} + 1 ))" >> "$GITHUB_OUTPUT"
+
+  package:
+    needs: version
+    uses: ./.github/workflows/package.yml
+    with:
+      version: ${{ needs.version.outputs.version }}
+
+  publish:
+    needs: [version, package]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      GH_REPO: ${{ github.repository }}
+      TAG: v${{ needs.version.outputs.version }}
+    steps:
+      - uses: actions/checkout@v5
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish it whole, or not at all
+        run: |
+          set -euo pipefail
+          (cd dist && sha256sum -- * > SHA256SUMS.txt)
+          python3 tools/notes.py beta > notes.md
+          gh release create "$TAG" dist/* --draft --prerelease --target "$GITHUB_SHA" --title "MechanizedRecomp $TAG" --notes-file notes.md
+          gh release edit "$TAG" --draft=false --prerelease --latest=false

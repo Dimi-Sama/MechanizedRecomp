@@ -3,6 +3,7 @@ name = "mech-launcher"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
+repository.workspace = true
 
 [dependencies]
 mech-disc.workspace = true
@@ -15,9 +16,10 @@ eframe = { version = "0.38", default-features = false, features = ["glow", "defa
 png = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+zip = { version = "9.10", default-features = false, features = ["deflate-flate2-zlib-rs"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

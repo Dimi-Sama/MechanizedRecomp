@@ -72,18 +72,36 @@ pub fn prefer(name: &str) {
     *WANTED.lock().unwrap() = name.into();
 }
 
-/// Names of all GPUs that can be used.
-pub fn names() -> Result<Vec<String>> {
+/// A GPU that can be used.
+pub struct Card {
+    pub name: String,
+    /// The driver's name and version, and that of Vulkan.
+    pub driver: String,
+}
+
+pub fn cards() -> Result<Vec<Card>> {
     // SAFETY: the calls follow the Vulkan specification, and the instance is not used after its end.
     unsafe {
         let entry = Entry::load().context("no Vulkan driver")?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None)?;
         let all = instance.enumerate_physical_devices().map(|all| {
-            let all = all.into_iter().map(|p| instance.get_physical_device_properties(p));
-            all.filter(|p| p.api_version >= vk::API_VERSION_1_3)
-                .map(|p| p.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned())
-                .collect()
+            let new =
+                |p: &vk::PhysicalDevice| instance.get_physical_device_properties(*p).api_version >= vk::API_VERSION_1_3;
+            let card = |p| {
+                let mut more = vk::PhysicalDeviceVulkan12Properties::default();
+                let mut props = vk::PhysicalDeviceProperties2::default().push_next(&mut more);
+                instance.get_physical_device_properties2(p, &mut props);
+                let props = props.properties;
+                let text =
+                    |t: std::result::Result<&std::ffi::CStr, _>| t.unwrap_or(c"?").to_string_lossy().into_owned();
+                let v = props.api_version;
+                let vulkan = [vk::api_version_major(v), vk::api_version_minor(v), vk::api_version_patch(v)];
+                let [name, info] = [text(more.driver_name_as_c_str()), text(more.driver_info_as_c_str())];
+                let driver = format!("{name} {info}, Vulkan {}.{}.{}", vulkan[0], vulkan[1], vulkan[2]);
+                Card { name: text(props.device_name_as_c_str()), driver }
+            };
+            all.into_iter().filter(new).map(card).collect()
         });
         instance.destroy_instance(None);
         Ok(all?)
