@@ -13,23 +13,16 @@ pub struct Files {
     /// Holds `dev_hdd0` and `dev_hdd1`.
     pub data: PathBuf,
     /// Holds `dev_flash` with the few firmware files that programs open themselves.
-    pub firmware: PathBuf,
     /// Decrypted copies of the disc's SDATA files, made by the user.
     pub sdata: PathBuf,
 }
 static FILES: OnceLock<Files> = OnceLock::new();
 
-pub fn init(image: &Path, data: &Path, firmware: &Path, sdata: &Path) -> Result<()> {
+pub fn init(image: &Path, data: &Path, sdata: &Path) -> Result<()> {
     for d in ["dev_hdd0/game", "dev_hdd1"] {
         std::fs::create_dir_all(data.join(d))?;
     }
-    let f = Files {
-        image: image.into(),
-        disc: Disc::open(image)?,
-        data: data.into(),
-        firmware: firmware.into(),
-        sdata: sdata.into(),
-    };
+    let f = Files { image: image.into(), disc: Disc::open(image)?, data: data.into(), sdata: sdata.into() };
     let id = f.disc.disc_id.replace('-', "");
     if matches!(id.as_str(), "BLUS31194" | "BLES01898") {
         let game = data.join("dev_hdd0/game");
@@ -143,8 +136,6 @@ pub enum Place {
     /// Path on the disc, starting with `/`.
     Disc(String),
     Host(PathBuf),
-    /// A firmware file: read-only.
-    Flash(PathBuf),
     /// One that this program has its own in place of.
     Own(&'static [u8]),
 }
@@ -167,26 +158,16 @@ pub fn resolve(path: &str) -> Option<Place> {
         "dev_bdvd" => Some(Place::Disc(rest(1))),
         "app_home" => Some(Place::Disc("/PS3_GAME/USRDIR".to_string() + &rest(1))),
         "dev_flash" if parts.last() == Some(&"flashMP3.pic") => Some(Place::Own(crate::spu::mp3_decoder())),
-        "dev_flash" => Some(Place::Flash(flash(&files().firmware, &parts))),
+        "dev_flash" => {
+            eprintln!("note: the program looks for a firmware file, which is never there: {path}");
+            None
+        }
         "dev_hdd0" | "dev_hdd1" => {
             let parts = with_user(&parts, crate::options().user);
             Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x))))
         }
         _ => None,
     }
-}
-
-/// A firmware file is where the console has it, or beside the modules.
-fn flash(firmware: &Path, parts: &[&str]) -> PathBuf {
-    let whole = parts.iter().fold(firmware.to_path_buf(), |p, x| p.join(x));
-    let beside = firmware.join(parts[parts.len() - 1]);
-    if whole.exists() {
-        return whole;
-    }
-    if !beside.is_file() {
-        eprintln!("note: the program looks for a firmware file that is not there: /{}", parts.join("/"));
-    }
-    beside
 }
 
 /// Disc names are upper case; the program asks for them in any case.

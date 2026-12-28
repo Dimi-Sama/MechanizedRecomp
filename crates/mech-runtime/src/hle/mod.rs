@@ -12,12 +12,15 @@ mod picture;
 mod rtc;
 mod sail;
 mod save;
+mod spurs;
 mod sysprx;
 mod system;
 pub mod sysutil;
 mod trophy;
+mod watch;
 
 pub use rtc::{ZONE, now_text};
+pub use watch::install as join;
 
 use crate::lv2::{self, R};
 use crate::{mem, stop, thread};
@@ -46,6 +49,15 @@ impl Call<'_> {
     /// Calls back into the guest.
     pub fn guest(&mut self, descriptor: u32, args: &[u64]) -> u64 {
         thread::call(self.cpu, descriptor, args)
+    }
+    /// The same with more than eight arguments.
+    pub fn guest_with(&mut self, descriptor: u32, args: &[u64]) -> u64 {
+        // Those behind the eighth are on the stack, and `thread::call` makes a new frame.
+        let frame = self.cpu.gpr[1] as u32 - 0x100;
+        for (n, a) in args.iter().enumerate().skip(8) {
+            mem::w64(frame + 0x30 + 8 * n as u32, *a);
+        }
+        self.guest(descriptor, &args[..args.len().min(8)])
     }
 }
 
@@ -107,7 +119,8 @@ pub fn install(imports: Vec<Import>) -> usize {
             let at = block + n as u32 * 8;
             mem::w32(at, at);
             mem::w32(import.slot, at);
-            Entry { run: known.get(&(import.module.as_str(), import.nid)).copied(), import }
+            let run = known.get(&(import.module.as_str(), import.nid)).copied();
+            Entry { run: run.or_else(|| spurs::function(&import).map(|f| f.run)), import }
         })
         .collect();
     let n = entries.iter().filter(|e| e.run.is_some()).count();
@@ -131,6 +144,10 @@ pub fn own_descriptor(name: &'static str, f: Hle) -> u32 {
 pub fn jump(cpu: &mut Cpu, target: u32) -> bool {
     if let Some(n) = import_at(target) {
         call(cpu, n);
+        return true;
+    }
+    if let Some(r) = watch::call(&mut Call { cpu }, target) {
+        cpu.gpr[3] = r;
         return true;
     }
     let own = OWN.lock().unwrap().iter().find(|o| o.0 == target).copied();

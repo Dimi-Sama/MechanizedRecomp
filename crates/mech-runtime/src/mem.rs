@@ -204,6 +204,32 @@ pub fn line(addr: u32) -> &'static [AtomicU64; 16] {
     unsafe { &*at(addr & !127).cast::<[AtomicU64; 16]>() }
 }
 
+/// Changes a line of 128 bytes in one step, as a conditional store does. The function may refuse.
+pub fn try_change<T>(at: u32, f: impl FnOnce(&mut [u8; 128]) -> Result<T, u32>) -> Result<T, u32> {
+    let lock = lock_line(at);
+    let line = line(at);
+    let mut new = [0; 128];
+    for (to, from) in new.chunks_exact_mut(8).zip(line) {
+        to.copy_from_slice(&from.load(Ordering::Acquire).to_ne_bytes());
+    }
+    let before = new;
+    let r = f(&mut new);
+    if r.is_ok() && new != before {
+        for (n, to) in line.iter().enumerate().filter(|(n, _)| new[n * 8..n * 8 + 8] != before[n * 8..n * 8 + 8]) {
+            to.store(u64::from_ne_bytes(new[n * 8..n * 8 + 8].try_into().unwrap()), Ordering::SeqCst);
+        }
+        drop(lock);
+        line_changed(at);
+    }
+    r
+}
+pub fn change<T>(at: u32, f: impl FnOnce(&mut [u8; 128]) -> T) -> T {
+    match try_change(at, |l| Ok::<T, u32>(f(l))) {
+        Ok(v) => v,
+        Err(_) => unreachable!("the change does not refuse"),
+    }
+}
+
 /// Gets a line of 128 bytes as it was at one moment, as far as lines change under their locks.
 pub fn read_line(addr: u32, to: &mut Line) {
     use std::arch::x86_64::{__m128i, _mm_set_epi64x, _mm_store_si128};
@@ -253,6 +279,17 @@ pub fn line_changed(addr: u32) {
         let _g = w.gate.lock().unwrap();
         w.signal.notify_all();
     }
+}
+
+/// Sleeps until a line is not what it was, or for some time.
+pub fn wait_for_change(addr: u32, seen: &[u8; 128], limit: std::time::Duration) {
+    let (w, sleepers) = (line_wait(addr), sleepers(addr));
+    sleepers.fetch_add(1, Ordering::SeqCst);
+    let g = w.gate.lock().unwrap();
+    if bytes(addr, 128) == seen {
+        drop(w.signal.wait_timeout(g, limit).unwrap());
+    }
+    sleepers.fetch_sub(1, Ordering::SeqCst);
 }
 
 /// The user memory the console gives an application, and the ranges handed out so far.

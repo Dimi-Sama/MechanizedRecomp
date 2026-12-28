@@ -382,6 +382,16 @@ pub fn queue_by_key(key: u64) -> Option<Arc<EventQueue>> {
     let id = *QUEUE_KEYS.lock().unwrap().as_ref()?.get(&key)?;
     get(id).ok()
 }
+/// Removes a queue; threads that wait there go on with an error.
+pub fn destroy_queue(id: u32) -> R {
+    let q = get::<EventQueue>(id)?;
+    q.cancel_all();
+    if let Some(k) = QUEUE_KEYS.lock().unwrap().as_mut() {
+        k.remove(&q.key);
+    }
+    remove(id);
+    Ok(())
+}
 impl EventQueue {
     pub fn create(size: usize, protocol: u32, key: u64) -> u32 {
         insert(0x8d, Arc::new(EventQueue { state: Mutex::new((VecDeque::new(), Queue::new(protocol))), size, key }))
@@ -738,15 +748,10 @@ fn run(c: &mut Cpu, n: u32, a: [u64; 8], pc: u32) -> R {
             return made(id);
         }
         129 => {
-            let q = get::<EventQueue>(w[0])?;
-            if w[1] == 0 && !q.state.lock().unwrap().1.list.is_empty() {
+            if w[1] == 0 && !get::<EventQueue>(w[0])?.state.lock().unwrap().1.list.is_empty() {
                 return Err(EBUSY);
             }
-            q.cancel_all();
-            if let Some(k) = QUEUE_KEYS.lock().unwrap().as_mut() {
-                k.remove(&q.key);
-            }
-            remove(w[0]);
+            return destroy_queue(w[0]);
         }
         130 => {
             // The event comes back in registers; the library function stores it for its caller.

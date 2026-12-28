@@ -721,12 +721,12 @@ impl App {
                     Some(Err(why)) => why.clone(),
                     None => "Looking for it…".into(),
                 },
-                "Your RPCS3 decrypts what the game needs from your disc image. It must have the PlayStation 3 firmware installed.",
+                "Your RPCS3 decrypts what the game needs from your disc image. It needs no firmware for that.",
             ),
             Item::Choose => (
                 "Choose a folder",
                 String::new(),
-                "One with EBOOT.elf, libsre.prx, libspurs_jq.prx, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
+                "One with EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
             ),
             Item::Language => (
                 "Language",

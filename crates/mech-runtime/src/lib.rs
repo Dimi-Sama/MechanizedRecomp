@@ -55,7 +55,6 @@ pub struct Config {
     /// Decrypted executable from that disc.
     pub executable: PathBuf,
     /// Folder with decrypted firmware modules, and `dev_flash` for firmware files that the program opens.
-    pub firmware: PathBuf,
     /// Folder for everything the program writes.
     pub data: PathBuf,
     /// Folder with decrypted copies of the disc's SDATA files.
@@ -93,8 +92,12 @@ fn options() -> &'static Options {
     OPTIONS.get_or_init(Options::default)
 }
 
-/// Firmware modules that run as compiled code. SPURS schedules most of the game's work, so its exact behaviour matters
-/// more than that of any other library.
+/// `MECH_FIRMWARE=folder` runs these decrypted modules of the console's firmware as compiled code instead of our own
+/// functions (`hle/spurs.rs`), to compare. Nobody needs them to play.
+fn firmware() -> Option<&'static Path> {
+    static FOLDER: OnceLock<Option<PathBuf>> = OnceLock::new();
+    FOLDER.get_or_init(|| std::env::var_os("MECH_FIRMWARE").map(PathBuf::from)).as_deref()
+}
 const MODULES: [&str; 2] = ["libsre.prx", "libspurs_jq.prx"];
 const PROGRAM_PATH: &str = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
 
@@ -143,12 +146,15 @@ fn cache(data: &Path) -> PathBuf {
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
     processor::check()?;
-    vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
+    vfs::init(&config.disc, &config.data, &config.sdata)?;
     mech_video::prefer(&config.options.gpu);
     let _ = OPTIONS.set(config.options);
     screen::start();
     starting::begin();
-    let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
+    let modules = match firmware() {
+        Some(f) => MODULES.iter().map(|m| read(&f.join(m))).collect::<Result<Vec<_>>>()?,
+        None => Vec::new(),
+    };
     let mut executable = read(&config.executable)?;
     rate::adjust(&mut executable);
     room::adjust(&mut executable);
@@ -212,6 +218,7 @@ pub fn run(config: Config) -> Result<Infallible> {
     }
     let total = linked.imports.len();
     let written = hle::install(linked.imports);
+    hle::join(linked.joined);
     eprintln!("{written} of {total} imported functions are written");
 
     let param = elf.proc_param()?.context("the executable has no process parameters")?;

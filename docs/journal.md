@@ -983,4 +983,28 @@ Goal: players should need no firmware files. The game imports 49 functions of `l
 - The game now gets a file of our own, 632 bytes long, that hands each frame to the host. The launcher no longer asks for the
   firmware's.
 
-Next: SPURS, in the order task sets with event flags and queues, job chains, job queue.
+## 2026-12-28, night: SPURS is our own, and no firmware file is left
+
+All functions of `libsre` and `libspurs_jq` that the game imports are written here, and so is what ran on the SPUs below the game's
+programs. The structures in main memory stay those of the console, as the game's own SPU programs read and change them.
+
+- **Main side** (`hle/spurs.rs`): instances, event flags, task sets, queues, job chains, job queues. How each works was found by
+  recording the calls with the memory they change (`MECH_WATCH`) and by reading what the game's programs do with it.
+- **SPU side** (`spu/unit/kernel.rs`, `tasks.rs`, `jobs.rs`): the scheduler and the three modules run on the host. In the local store
+  there are three stops with a jump behind each. Jobs always go to the same address, so each program is compiled once.
+- `MECH_FIRMWARE=folder` still runs the firmware's modules, and `MECH_COMPARE=1` with it compares the simple functions.
+- **RPCS3 needs no firmware** to decrypt the three files of the disc: a copy without `dev_flash` made the same files, byte for byte.
+- **Checked:** both discs to the menu with only the three files; the European one also from nothing but the image and that RPCS3.
+  The scripted UNAC fight to its end, no gaps in the sound. One pair of fights with nothing else running: 226 pictures/s with our
+  code, 220 with the firmware's. Fights vary by 8 %, so this only says that nothing got visibly slower.
+- **Then** the first mission of the USA version by script (walking and flying for 45 s, not played to its end) and three more fights,
+  one with `MECH_SPOIL=1`: all to the end of the script, no gaps in the sound.
+- **Not checked:** Steam Deck, PS5 (it only compiles), whole missions, a game of hours. **Not there:** exit codes of SPU tasks (noted in the log), and jobs
+  that call the module of their queue (stops with a message); neither was seen in the game.
+
+**Saves on Windows:** a run lost its way because a save was refused: another program held the new files when the folder got its name.
+Renaming now waits up to 3 s, and a save that still fails puts the one from before back. Until now the next save would have
+deleted that one, the only good copy, before the new one was complete. A test holds a file open meanwhile.
+
+**A wrong recording:** the run `fight_peek` with the firmware was no fight, only menus (0.9 million draws instead of 6 to 12), so it
+says nothing about what jobs of fights read. Look at the pictures of a run before using it.

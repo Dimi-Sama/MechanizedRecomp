@@ -1,4 +1,4 @@
-//! What the user brings: the disc image, and a folder with the files of it and of the firmware that they decrypted.
+//! What the user brings: the disc image, and a folder with the files of it that they decrypted.
 
 use crate::{Disc, iso, sfo};
 use std::io::Read;
@@ -48,7 +48,6 @@ pub fn check_disc(path: &Path) -> Result<Version, String> {
 pub struct Decrypted {
     /// One of each version at most, and one at least.
     executables: Vec<(Version, PathBuf)>,
-    pub firmware: PathBuf,
     pub sdata: PathBuf,
 }
 impl Decrypted {
@@ -91,12 +90,11 @@ fn together(found: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
 }
 
 pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
-    const FIRMWARE: [&str; 2] = ["libsre.prx", "libspurs_jq.prx"];
     const SDATA: [&str; 2] = ["script.bhd.sdat.unedat", "script.bdt.sdat.unedat"];
     if !folder.is_dir() {
         return Err("There is no such folder.".into());
     }
-    let found = search(folder, &["EBOOT.elf", FIRMWARE[0], SDATA[0]]);
+    let found = search(folder, &["EBOOT.elf", SDATA[0]]);
     let mut executables: Vec<(Version, PathBuf)> = Vec::new();
     let mut other = false;
     for p in found.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elf"))) {
@@ -121,11 +119,9 @@ pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
         }
         .into());
     }
-    let firmware = together(&found, &FIRMWARE)
-        .ok_or("libsre.prx and libspurs_jq.prx are missing: two modules of the firmware, decrypted.")?;
     let sdata = together(&found, &SDATA)
         .ok_or("script.bhd.sdat.unedat and script.bdt.sdat.unedat are missing: two files of the disc, decrypted.")?;
-    Ok(Decrypted { executables, firmware, sdata })
+    Ok(Decrypted { executables, sdata })
 }
 
 #[cfg(test)]
@@ -140,17 +136,16 @@ mod tests {
         assert!(check_decrypted(&top).unwrap_err().contains("EBOOT.elf is missing"));
         std::fs::write(deep.join("eboot.ELF"), b"something else").unwrap();
         assert!(check_decrypted(&top).unwrap_err().contains("is not the program"));
-        std::fs::write(deep.join("libsre.prx"), b"").unwrap();
-        let found = search(&top, &["libsre.prx"]);
-        assert_eq!(found, [deep.join("libsre.prx")]);
-        let of =
-            |v| Decrypted { executables: vec![(v, deep.join("eboot.ELF"))], firmware: top.clone(), sdata: top.clone() };
+        std::fs::write(deep.join("one.sdat"), b"").unwrap();
+        let found = search(&top, &["one.sdat"]);
+        assert_eq!(found, [deep.join("one.sdat")]);
+        let of = |v| Decrypted { executables: vec![(v, deep.join("eboot.ELF"))], sdata: top.clone() };
         assert!(of(Version::Europe).executable(Version::Europe).is_ok());
         assert!(of(Version::Europe).executable(Version::Usa).unwrap_err().contains("BLES01898) than"));
         // One of two is not enough.
-        assert_eq!(together(&found, &["libsre.prx", "libspurs_jq.prx"]), None);
-        assert_eq!(together(&found, &["libsre.prx"]), Some(deep.clone()));
-        assert!(check_disc(&deep.join("libsre.prx")).unwrap_err().contains("not a PlayStation 3"));
+        assert_eq!(together(&found, &["one.sdat", "two.sdat"]), None);
+        assert_eq!(together(&found, &["one.sdat"]), Some(deep.clone()));
+        assert!(check_disc(&deep.join("one.sdat")).unwrap_err().contains("not a PlayStation 3"));
         assert!(check_disc(&top).is_err());
         std::fs::remove_dir_all(&top).unwrap();
     }

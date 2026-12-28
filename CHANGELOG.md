@@ -9,7 +9,8 @@ First 0.1 beta. The game starts and can be played, but has not been played from 
 - Both discs, USA and Europe, with menus, saves, movies, workshop, missions, sound and trophies. No online play.
 - Up to 60, 90 or 120 pictures per second, resolutions from 854x480 to 3840x2160, 16:10, 21:9 and 32:9, sharper shadows and textures.
 - The launcher can let your own RPCS3 decrypt what the game needs, so that you only choose your disc image.
-- The sound no longer needs a file of the console's firmware (`flashMP3.pic`): the project has its own MP3 decoder now.
+- Nothing of the console's firmware is needed any more: the project has its own MP3 decoder and its own scheduler for the SPUs.
+- Saving no longer fails, on Windows, when another program reads the new files at that moment.
 - The language can be changed in the menu over the game, for the next start.
 - Confirming an empty pilot name no longer stops the game.
 - A launcher that works with mouse, keyboard and controller, and adds itself to Steam.

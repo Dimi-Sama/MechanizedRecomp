@@ -31,6 +31,8 @@ pub struct Linked {
     pub elf: Elf,
     pub modules: Vec<Module>,
     pub imports: Vec<Import>,
+    /// Those that a module provides, each with the descriptor there.
+    pub joined: Vec<(Import, u32)>,
 }
 
 pub fn link(mut elf: Elf, prx: &[Vec<u8>]) -> Result<Linked> {
@@ -43,15 +45,18 @@ pub fn link(mut elf: Elf, prx: &[Vec<u8>]) -> Result<Linked> {
         base = Some(m.end);
         modules.push(m);
     }
-    let mut left = Vec::new();
+    let (mut left, mut joined) = (Vec::new(), Vec::new());
     imports.extend(modules.iter().flat_map(|m: &Module| m.imports.clone()));
     for i in imports {
         match modules.iter().find_map(|m| m.exports.get(&(i.module.clone(), i.nid))) {
-            Some(descriptor) => elf.write_u32(i.slot, *descriptor)?,
+            Some(descriptor) => {
+                elf.write_u32(i.slot, *descriptor)?;
+                joined.push((i, *descriptor));
+            }
             None => left.push(i),
         }
     }
-    Ok(Linked { elf, modules, imports: left })
+    Ok(Linked { elf, modules, imports: left, joined })
 }
 
 fn place(elf: &mut Elf, data: &[u8], base: u32) -> Result<Module> {
@@ -147,6 +152,9 @@ fn place(elf: &mut Elf, data: &[u8], base: u32) -> Result<Module> {
 
 impl Module {
     pub fn export(&self, library: &str, name: &str) -> Option<u32> {
-        self.exports.get(&(library.to_string(), nid::hash(name))).copied()
+        self.export_by_nid(library, nid::hash(name))
+    }
+    pub fn export_by_nid(&self, library: &str, nid: u32) -> Option<u32> {
+        self.exports.get(&(library.to_string(), nid)).copied()
     }
 }

@@ -35,13 +35,15 @@ impl Mailbox {
     }
 }
 
+/// Entry point, segments (kind, local address, size, source), arguments.
+type Program = (u32, Vec<[u32; 4]>, [u64; 4]);
 /// What other threads can reach of one SPU thread.
 pub struct Spu {
     pub id: u32,
     pub name: String,
     memory: *mut u8,
-    /// Work to load at the start: entry point, segments (kind, local address, size, source), arguments.
-    program: Mutex<Option<(u32, Vec<[u32; 4]>, [u64; 4])>>,
+    /// What to load at the start.
+    program: Mutex<Option<Program>>,
     pub inbox: Mailbox,
     pub outbox: Mailbox,
     /// Signal notification registers, with whether each holds a value, and whether writes add up.
@@ -150,12 +152,18 @@ fn initialize(a: [u32; 8]) -> R {
         .filter(|s| s[0] != 4)
         .collect();
     let args = std::array::from_fn(|n| mem::r64(a[5] + n as u32 * 8));
+    let t = new_thread(&g, a[2], mem::cstr(mem::r32(attributes)), (entry, segments, args));
+    mem::w32(a[0], t.id);
+    *slot = Some(t);
+    Ok(())
+}
+fn new_thread(g: &Arc<Group>, index: u32, name: String, program: Program) -> Arc<Spu> {
     static NEXT: AtomicU32 = AtomicU32::new(0);
     let t = Arc::new(Spu {
-        id: 0x0600_0000 | NEXT.fetch_add(1, Ordering::Relaxed) << 8 | a[2],
-        name: mem::cstr(mem::r32(attributes)),
+        id: 0x0600_0000 | NEXT.fetch_add(1, Ordering::Relaxed) << 8 | index,
+        name,
         memory: new_store(),
-        program: Mutex::new(Some((entry, segments, args))),
+        program: Mutex::new(Some(program)),
         inbox: Mailbox::new(4),
         outbox: Mailbox::new(1),
         signals: Mutex::new([(0, false); 2]),
@@ -164,14 +172,54 @@ fn initialize(a: [u32; 8]) -> R {
         gate: Mutex::new(()),
         ports: Mutex::new([const { None }; 64]),
         queues: Mutex::new(Vec::new()),
-        group: OnceLock::from(Arc::downgrade(&g)),
+        group: OnceLock::from(Arc::downgrade(g)),
         status: AtomicU32::new(0),
         pc: AtomicU32::new(0),
     });
-    mem::w32(a[0], t.id);
     THREADS.lock().unwrap().push(t.clone());
-    *slot = Some(t);
-    Ok(())
+    t
+}
+fn new_group(name: String, size: u32) -> u32 {
+    let id = lv2::next_id(0x04);
+    let g = Group {
+        id,
+        name,
+        size,
+        threads: Mutex::new(vec![None; 8]),
+        run: Default::default(),
+        ended: Condvar::new(),
+        ending: AtomicBool::new(false),
+        events: Mutex::new([None, None]),
+    };
+    lv2::insert_as(id, Arc::new(g));
+    id
+}
+
+/// The threads that work for an instance of [`kernel`]. Returns the group.
+pub fn start_kernel(name: &str, spus: u32, instance: u32) -> Result<u32, u32> {
+    static PROGRAM: OnceLock<u32> = OnceLock::new();
+    let code = kernel::program();
+    let size = code.len() as u32;
+    let program = *PROGRAM.get_or_init(|| {
+        let at = mem::system_aligned(size, 128);
+        mem::bytes(at, size).copy_from_slice(&code);
+        at
+    });
+    let id = new_group(format!("{name}Group"), spus);
+    let g = lv2::get::<Group>(id)?;
+    for n in 0..spus {
+        let segments = vec![[1, kernel::ENTRY, size, program]];
+        let args = [instance as u64, n as u64, 0, 0];
+        g.threads.lock().unwrap()[n as usize] =
+            Some(new_thread(&g, n, format!("{name}{n}"), (kernel::ENTRY, segments, args)));
+    }
+    start(g)?;
+    Ok(id)
+}
+pub fn end_kernel(group: u32) -> R {
+    let g = lv2::get::<Group>(group)?;
+    g.end(4, 0);
+    join(&g, 0, 0)
 }
 
 fn start(g: Arc<Group>) -> R {
@@ -278,19 +326,7 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
             if !(1..=8).contains(&a[1]) {
                 return Err(EINVAL);
             }
-            let id = lv2::next_id(0x04);
-            let g = Group {
-                id,
-                name: mem::cstr(mem::r32(a[3] + 4)),
-                size: a[1],
-                threads: Mutex::new(vec![None; 8]),
-                run: Default::default(),
-                ended: Condvar::new(),
-                ending: AtomicBool::new(false),
-                events: Mutex::new([None, None]),
-            };
-            lv2::insert_as(id, Arc::new(g));
-            mem::w32(a[0], id);
+            mem::w32(a[0], new_group(mem::cstr(mem::r32(a[3] + 4)), a[1]));
         }
         171 => {
             let g = lv2::get::<Group>(a[0])?;
@@ -369,28 +405,32 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
             let t = find(a[0])?;
             t.queues.lock().unwrap().retain(|q| q.0 != a[1]);
         }
-        251 => {
-            // The first port from the allowed set that is free in every thread. The group stays locked until the port is
-            // taken: two threads that connect at the same time must not get the same one.
-            let (g, q) = (lv2::get::<Group>(a[0])?, lv2::get::<EventQueue>(a[1])?);
-            let members = g.threads.lock().unwrap();
-            let members = || members.iter().flatten();
-            let free = |p: u32| long[2] >> p & 1 != 0 && members().all(|t| t.port(p).is_none());
-            let port = (0..64).find(|p| free(*p)).ok_or(lv2::EISCONN)?;
-            log(PORTS, || format!("port {port} goes to queue {:x}", a[1]));
-            for t in members() {
-                t.ports.lock().unwrap()[port as usize] = Some(q.clone());
-            }
-            mem::w8(a[3], port as u8);
-        }
-        252 => {
-            let g = lv2::get::<Group>(a[0])?;
-            log(PORTS, || format!("port {} goes nowhere", a[1]));
-            for t in g.threads.lock().unwrap().iter().flatten() {
-                *t.ports.lock().unwrap().get_mut(a[1] as usize).ok_or(EINVAL)? = None;
-            }
-        }
+        251 => mem::w8(a[3], connect_group(a[0], a[1], long[2])?),
+        252 => disconnect_group(a[0], a[1] as u8)?,
         _ => stop(&format!("SPU system call {n} is not implemented; arguments {a:x?}")),
+    }
+    Ok(())
+}
+
+/// Connects the first port from the allowed set that is free in every thread of a group. The group stays locked until the
+/// port is taken: two threads that connect at the same time must not get the same one.
+pub fn connect_group(group: u32, queue: u32, allowed: u64) -> Result<u8, u32> {
+    let (g, q) = (lv2::get::<Group>(group)?, lv2::get::<EventQueue>(queue)?);
+    let members = g.threads.lock().unwrap();
+    let members = || members.iter().flatten();
+    let free = |p: u32| allowed >> p & 1 != 0 && members().all(|t| t.port(p).is_none());
+    let port = (0..64).find(|p| free(*p)).ok_or(lv2::EISCONN)?;
+    log(PORTS, || format!("port {port} goes to queue {queue:x}"));
+    for t in members() {
+        t.ports.lock().unwrap()[port as usize] = Some(q.clone());
+    }
+    Ok(port as u8)
+}
+pub fn disconnect_group(group: u32, port: u8) -> lv2::R {
+    let g = lv2::get::<Group>(group)?;
+    log(PORTS, || format!("port {port} goes nowhere"));
+    for t in g.threads.lock().unwrap().iter().flatten() {
+        *t.ports.lock().unwrap().get_mut(port as usize).ok_or(EINVAL)? = None;
     }
     Ok(())
 }
@@ -398,6 +438,7 @@ pub fn syscall(n: u32, long: [u64; 8]) -> R {
 /// Instead of an SPU in the log, for what happens to the ports of a whole group.
 const PORTS: u32 = 15;
 pub use unit::{LIBRARY, hurry, last_command, log, remember};
+pub use unit::{jobs, kernel};
 
 /// Says where every SPU thread is, for the report when the program stops.
 pub fn describe() {

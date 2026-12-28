@@ -3,7 +3,10 @@
 mod commands;
 mod geometry;
 mod inputs;
+pub mod jobs;
+pub mod kernel;
 pub mod sound;
+pub mod tasks;
 
 use super::{EVENT_EXCEPTION, EVENT_USER, GROUP_WINDOW, Group, Spu, WINDOW_STEP};
 use crate::lv2::{EBUSY, ENOTCONN};
@@ -74,6 +77,9 @@ struct Unit<'a> {
     decrementer: (u32, u64),
     pc: Cell<u32>,
     asked: Option<geometry::Asked>,
+    work: kernel::Work,
+    /// The job that runs, if it is from a queue.
+    taken: jobs::Taken,
 }
 struct Stalled {
     tag: u32,
@@ -134,6 +140,8 @@ pub fn run(me: &Spu, group: &Group, entry: u32, args: [u64; 4]) {
         decrementer: (0, thread::timebase()),
         pc: Cell::new(entry),
         asked: None,
+        work: kernel::Work::default(),
+        taken: jobs::Taken::default(),
     };
     LAST.set(Some(Last { spu: me.id, registers: &raw const s, slots: &raw const u.slots, code: &raw const u.code }));
     if *INTERPRET {
@@ -647,6 +655,10 @@ impl Environment for Unit<'_> {
             // Asks for a system module; there is none that the program has to wait for.
             0x120 => {}
             sound::DECODE => sound::decode(s, ls),
+            kernel::START => return self.start_kernel(s, ls),
+            kernel::TASK_ASKS => return self.asked_by_task(s, ls),
+            kernel::JOB_ENDED => return self.job_ended(s, ls),
+            kernel::JOB_CALLS => stop("an SPU job calls the module of its queue, which is not implemented"),
             _ => {
                 let q = self.group.events.lock().unwrap()[1].clone();
                 eprintln!("note: spu {:#x} stopped with code {code:#x} at {:#x}", self.me.id, s.pc);

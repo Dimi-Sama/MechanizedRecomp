@@ -77,7 +77,7 @@ fn prepare(top: &Path) -> Result<mech_runtime::Config, String> {
         language: s.language,
         user: s.profile,
     };
-    Ok(mech_runtime::Config { disc, executable, firmware: found.firmware, data, sdata: found.sdata, options })
+    Ok(mech_runtime::Config { disc, executable, data, sdata: found.sdata, options })
 }
 
 #[cfg(mech_ps5)]

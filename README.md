@@ -75,16 +75,15 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
 - Your own **decrypted disc image** (`.iso`), USA or European version.
-- [RPCS3](https://rpcs3.net) with the PlayStation 3 firmware installed in it (File > Install Firmware). The launcher starts it once,
-  under **Decrypted files > Make them with RPCS3**, and it decrypts what the game needs from your disc image. Playing does not need it.
+- [RPCS3](https://rpcs3.net), without any PlayStation 3 firmware. The launcher starts it once, under
+  **Decrypted files > Make them with RPCS3**, and it decrypts what the game needs from your disc image. Playing does not need it.
 
-Or, instead of RPCS3, one folder with these files, **decrypted**, from your own disc and console. Folders inside it are searched too:
+Or, instead of RPCS3, one folder with these files, **decrypted**, from your own disc. Folders inside it are searched too:
 
 | File | From |
 |---|---|
 | `EBOOT.elf` | The disc's `EBOOT.BIN`. It has to be of the same version as the disc image |
 | `script.bhd.sdat.unedat`, `script.bdt.sdat.unedat` | The disc |
-| `libsre.prx`, `libspurs_jq.prx` | The console's firmware |
 
 This project holds no keys and cannot give you these files or tell you where to get them. Please do not ask for them in issues.
 
@@ -171,7 +170,7 @@ Work happens on [`dev`](CONTRIBUTING.md#branches), `beta` is what is being tried
 
     cargo test --release        # needs no game data
     MechanizedRecomp --play     # without the launcher; --prepare only checks the files
-    mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>
+    mech run <disc.iso> <EBOOT.elf> <data folder> <decrypted SDATA folder>
     mech check <EBOOT.elf> [every Nth function] [seed]
     mech bench <EBOOT.elf> [every Nth function] [seed]
     mech audit <disc.iso> <EBOOT.elf> <manifest.json>

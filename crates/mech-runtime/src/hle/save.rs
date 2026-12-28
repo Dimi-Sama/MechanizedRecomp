@@ -83,7 +83,7 @@ fn read(name: &str) -> Result<Save, u32> {
         // Left behind only if the program was interrupted between the two renames of `write`.
         let old = s.path.with_extension("old");
         if !s.exists && old.is_dir() {
-            std::fs::rename(old, &s.path)?;
+            rename(&old, &s.path)?;
             s.exists = true;
         }
         if s.exists {
@@ -112,6 +112,25 @@ fn failed(name: &str, e: io::Error) -> u32 {
     ACCESS
 }
 
+/// On Windows a folder keeps its name for as long as another program, like a virus scanner, reads something in it. They do
+/// that right after files were written, and not for long.
+fn rename(from: &Path, to: &Path) -> io::Result<()> {
+    let begin = std::time::Instant::now();
+    loop {
+        match std::fs::rename(from, to) {
+            Err(e)
+                if cfg!(windows)
+                    && matches!(e.kind(), io::ErrorKind::PermissionDenied | io::ErrorKind::ResourceBusy)
+                    && begin.elapsed() < PATIENCE =>
+            {
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            done => return done,
+        }
+    }
+}
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(3);
+
 fn write(s: &mut Save) -> Result<(), u32> {
     for (k, v) in [("CATEGORY", "SD"), ("SAVEDATA_DIRECTORY", s.name.as_str())] {
         s.texts.insert(k.into(), v.into());
@@ -124,11 +143,12 @@ fn write(s: &mut Save) -> Result<(), u32> {
         f.sync_all()
     };
     let go = || -> io::Result<()> {
-        // Both are only ever made here: unfinished work, and a save that `s` has already replaced.
-        for p in [&new, &old] {
-            if p.exists() {
-                std::fs::remove_dir_all(p)?;
-            }
+        // Both are only ever made here. The old one is the only good one if there is no other.
+        if new.exists() {
+            std::fs::remove_dir_all(&new)?;
+        }
+        if old.exists() && s.path.exists() {
+            std::fs::remove_dir_all(&old)?;
         }
         std::fs::create_dir_all(&new)?;
         put(&new.join("PARAM.SFO"), &mech_disc::sfo::write(&texts))?;
@@ -136,12 +156,17 @@ fn write(s: &mut Save) -> Result<(), u32> {
             put(&new.join(n), d)?;
         }
         if s.path.exists() {
-            std::fs::rename(&s.path, &old)?;
+            rename(&s.path, &old)?;
         }
-        std::fs::rename(&new, &s.path)?;
-        if old.exists() {
-            std::fs::remove_dir_all(&old)?;
+        if let Err(e) = rename(&new, &s.path) {
+            // The save from before is better than none. If this fails too, `read` finds it.
+            if old.exists() {
+                let _ = rename(&old, &s.path);
+            }
+            return Err(e);
         }
+        // The save is there now. What is left of the old one goes next time.
+        let _ = std::fs::remove_dir_all(&old);
         Ok(())
     };
     go().map_err(|e| failed(&s.name, e))
@@ -483,7 +508,7 @@ fn delete(s: &Save) -> Result<(), u32> {
         }
         // Under another name first, so that an interruption never leaves half a save.
         let gone = s.path.with_extension("deleted");
-        std::fs::rename(&s.path, &gone)?;
+        rename(&s.path, &gone)?;
         std::fs::remove_dir_all(gone)
     };
     go().map_err(|e| failed(&s.name, e))
@@ -531,6 +556,36 @@ pub fn delete_any(_: &mut Call) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// As a virus scanner does it: reads a new file for a moment, while the folder should get its name.
+    #[cfg(windows)]
+    #[test]
+    fn a_save_waits_for_other_programs() {
+        let folder = std::env::temp_dir().join(format!("mech-busy-{}", std::process::id()));
+        std::fs::create_dir_all(&folder).unwrap();
+        let path = folder.join("A");
+        let mut s = Save {
+            name: "A".into(),
+            path: path.clone(),
+            exists: false,
+            files: BTreeMap::from([("DATA".to_string(), b"1".to_vec())]),
+            texts: BTreeMap::new(),
+            time: 0,
+        };
+        write(&mut s).unwrap();
+        s.files.insert("DATA".into(), b"2".to_vec());
+        let open = std::fs::File::open(path.join("DATA")).unwrap();
+        assert!(std::fs::rename(&path, folder.join("B")).is_err());
+        let reader = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            drop(open);
+        });
+        write(&mut s).unwrap();
+        reader.join().unwrap();
+        assert_eq!(std::fs::read(path.join("DATA")).unwrap(), b"2");
+        assert!(!path.with_extension("old").exists() && !path.with_extension("new").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
 
     #[test]
     fn only_the_chosen_save_is_deleted() {

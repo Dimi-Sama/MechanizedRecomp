@@ -25,7 +25,7 @@ mech recompile <EBOOT.elf> <output file>                      compile the PPU co
 mech check <EBOOT.elf> [every Nth function] [seed]            compare native code with the interpreter
 mech bench <EBOOT.elf> [every Nth function] [seed]            time native code against the interpreter
 mech link <EBOOT.elf> <module.prx>...                         link firmware modules and describe their code
-mech run <disc.iso> <EBOOT.elf> <firmware folder> <data folder> <decrypted SDATA folder>";
+mech run <disc.iso> <EBOOT.elf> <data folder> <decrypted SDATA folder>";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -38,10 +38,9 @@ fn main() -> Result<()> {
         ["recompile", elf, out] => recompile(elf, out),
         ["link", elf, prx @ ..] => link(elf, prx),
         ["check", elf, rest @ ..] => check(elf, rest),
-        ["run", disc, executable, firmware, data, sdata] => mech_runtime::run(mech_runtime::Config {
+        ["run", disc, executable, data, sdata] => mech_runtime::run(mech_runtime::Config {
             disc: disc.into(),
             executable: executable.into(),
-            firmware: firmware.into(),
             data: data.into(),
             sdata: sdata.into(),
             options: Default::default(),

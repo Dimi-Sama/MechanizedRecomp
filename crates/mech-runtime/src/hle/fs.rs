@@ -56,7 +56,7 @@ fn code(e: io::Error) -> u32 {
 fn host(path: &str) -> Result<std::path::PathBuf, u32> {
     match vfs::resolve(path).ok_or(ENOENT)? {
         Place::Host(p) => Ok(p),
-        Place::Disc(_) | Place::Flash(_) | Place::Own(_) => Err(EROFS),
+        Place::Disc(_) | Place::Own(_) => Err(EROFS),
     }
 }
 
@@ -77,9 +77,9 @@ fn handle(path: &str, flags: u32) -> Result<Handle, u32> {
             }
             Handle::disc(e).map_err(code)
         }
-        Place::Flash(_) | Place::Own(_) if flags & 3 != 0 => Err(EROFS),
+        Place::Own(_) if flags & 3 != 0 => Err(EROFS),
         Place::Own(all) => Ok(Handle::Memory(io::Cursor::new(all))),
-        Place::Host(p) | Place::Flash(p) => {
+        Place::Host(p) => {
             if p.is_dir() {
                 return Err(EISDIR);
             }
@@ -111,7 +111,7 @@ fn stat(path: &str) -> Result<Stat, u32> {
             Ok(Stat { folder: true, size: 2048, writable: false, time: 0 })
         }
         Place::Own(all) => Ok(Stat { folder: false, size: all.len() as u64, writable: false, time: 0 }),
-        Place::Host(p) | Place::Flash(p) => {
+        Place::Host(p) => {
             let m = p.metadata().map_err(code)?;
             let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
             let size = if m.is_dir() { 4096 } else { m.len() };
@@ -235,7 +235,7 @@ fn open_folder(path: &str) -> Result<u32, u32> {
     let list = match vfs::resolve(path).ok_or(ENOENT)? {
         Place::Disc(p) => vfs::disc_folder(&p).ok_or(ENOENT)?,
         Place::Own(_) => return Err(ENOTDIR),
-        Place::Host(p) | Place::Flash(p) => {
+        Place::Host(p) => {
             let mut v = Vec::new();
             for e in std::fs::read_dir(p).map_err(code)? {
                 let e = e.map_err(code)?;

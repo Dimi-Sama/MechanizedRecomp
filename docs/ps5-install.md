@@ -8,7 +8,7 @@ Nothing of the game is in here: you need your own disc image and your own decryp
 1. Copy the folder `PPSA99413` to `/data/homebrew/` with an FTP program. ShadowMountPlus then shows it on the home screen.
 2. Make a folder `game` in it, and copy into that:
    - your decrypted disc image, `BLUS31194` or `BLES01898`, as one `.iso` file;
-   - `EBOOT.elf`, `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat` from the disc, and `libsre.prx` and `libspurs_jq.prx` from the firmware. The launcher on a PC makes them with your RPCS3 (**Decrypted files**), in the folder `decrypted` of its data folder.
+   - `EBOOT.elf`, `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat` from the disc. The launcher on a PC makes them with your RPCS3 (**Decrypted files**), in the folder `decrypted` of its data folder.
 3. Recommended: the game installs 5.2 GB at its first start, and the console lets a program write that much only very slowly, over half an hour. If the game is
    installed on your PC already, copy `dev_hdd0` from the data folder there (**Tools > Open data folder** in the launcher) to `PPSA99413/data/dev_hdd0`. This takes your saves along too.
 4. Start it. The first start prepares the game and takes longer.
