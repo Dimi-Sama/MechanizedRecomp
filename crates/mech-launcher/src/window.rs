@@ -7,7 +7,7 @@ use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, 
 use crate::profiles::{self, Profile};
 use crate::report::{self, KINDS};
 use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, languages};
-use crate::{output, pad, steam};
+use crate::{output, pad, ps5, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
 use mech_runtime::FpsOverlay;
@@ -15,6 +15,8 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
 use std::rc::Rc;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, channel};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
@@ -46,6 +48,7 @@ enum Item {
     Remove,
     // Of the page with tools.
     Steam,
+    Ps5,
     Report,
     Folder,
     // Of the page to report a problem.
@@ -82,7 +85,7 @@ impl Page {
             Page::Profiles => {
                 &[Item::Profile, Item::Name, Item::New, Item::Export, Item::Import, Item::Remove, Item::Back]
             }
-            Page::Tools => &[Item::Steam, Item::Report, Item::Folder, Item::Back],
+            Page::Tools => &[Item::Steam, Item::Ps5, Item::Report, Item::Folder, Item::Back],
             Page::Report => &[Item::Kind, Item::Saves, Item::Make, Item::Web, Item::Back],
         };
         all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
@@ -196,6 +199,8 @@ struct App {
     kind: usize,
     with_saves: bool,
     work: Check<Done>,
+    /// How much of a long copy is done, in percent. 0 if nobody counts.
+    percent: Arc<AtomicU32>,
     news: Option<String>,
     /// Open while the user looks for a file.
     browser: Option<Browser>,
@@ -295,7 +300,7 @@ impl App {
         gpus.dedup();
         App {
             disc: Check::start(ctx, &settings.disc, check_disc_with_art),
-            files: Check::start(ctx, &settings.files, check_decrypted),
+            files: Check::start(ctx, ps5::decrypted(&settings.disc, &settings.files), check_decrypted),
             rpcs3: Check { coming: None, result: None },
             pad: listen(ctx.clone()),
             data: data.into(),
@@ -308,6 +313,7 @@ impl App {
             kind: 0,
             with_saves: false,
             work: Check { coming: None, result: None },
+            percent: Arc::default(),
             news: None,
             browser: None,
             steam: if crate::own_program().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
@@ -392,6 +398,23 @@ impl App {
             let file = report::make(&data, &s, version, kind, with_saves)?;
             let say =
                 format!("Written to the folder \"shared\": {}. Look into it before you attach it.", file_name(&file));
+            Ok(Done { say, new: None, files: None, show: Some(file) })
+        });
+    }
+    /// Makes the one file for the console.
+    fn for_ps5(&mut self, ctx: &egui::Context) {
+        if !self.disc.good() {
+            self.trouble = Some("Choose your disc image first.".into());
+            return;
+        }
+        let (s, data, percent) = (self.settings.clone(), self.data.clone(), self.percent.clone());
+        self.work(ctx, move || {
+            let file = ps5::make(&s.disc, &s.files, &data, &|part| {
+                percent.store((part * 100.0) as u32, Ordering::Relaxed);
+            });
+            percent.store(0, Ordering::Relaxed);
+            let file = file?;
+            let say = format!("Copy this one file into the folder \"game\" on the PS5: {}", file_name(&file));
             Ok(Done { say, new: None, files: None, show: Some(file) })
         });
     }
@@ -499,6 +522,7 @@ impl App {
 
     fn choose_disc(&mut self, ctx: &egui::Context, p: PathBuf) {
         self.disc = Check::start(ctx, &p, check_disc_with_art);
+        self.files = Check::start(ctx, ps5::decrypted(&p, &self.settings.files), check_decrypted);
         self.settings.disc = p;
         (self.back, self.logo) = (None, None);
     }
@@ -680,6 +704,7 @@ impl App {
             (Item::Import, None) => self.choose(ctx, Want::Saves, mouse),
             (Item::Remove, None) => self.remove_profile(),
             (Item::Tools, None) => self.open(Page::Tools, Item::Steam),
+            (Item::Ps5, None) => self.for_ps5(ctx),
             (Item::Report, None) => self.open(Page::Report, Item::Kind),
             (Item::Kind, by) => {
                 let all: Vec<usize> = (0..KINDS.len()).collect();
@@ -698,11 +723,7 @@ impl App {
     fn describe(&self, item: Item) -> (&'static str, String, &'static str) {
         let s = &self.settings;
         match item {
-            Item::Play => (
-                "Sortie",
-                String::new(),
-                "Starts the game. The first start installs 5.2 GB. In the game, hold Select + Start to leave it.",
-            ),
+            Item::Play => ("Sortie", String::new(), "Starts the game. In the game, hold Select + Start to leave it."),
             Item::Disc => (
                 "Disc image",
                 short(&s.disc, 38),
@@ -802,9 +823,11 @@ impl App {
                 self.profile().name,
                 "Each profile has its own saves and trophies. Enter shows more: a name, a new one, and saves as a zip.",
             ),
-            Item::Tools => {
-                ("Tools", String::new(), "Add to Steam, report a problem, and the folder with saves and logs.")
-            }
+            Item::Tools => (
+                "Tools",
+                String::new(),
+                "Add to Steam, prepare for a PS5, report a problem, and the folder with saves and logs.",
+            ),
             Item::Name => (
                 "Name",
                 self.name.as_ref().map_or_else(|| self.profile().name, |n| format!("{n}_")),
@@ -827,6 +850,11 @@ impl App {
                 "Remove profile",
                 String::new(),
                 "The saves are not deleted: they go to the folder \"removed profiles\".",
+            ),
+            Item::Ps5 => (
+                "Prepare for PS5",
+                self.busy(),
+                "Makes one file with all that the PS5 version needs. It takes as much space as your disc image, which stays as it is.",
             ),
             Item::Report => (
                 "Report a problem",
@@ -854,7 +882,11 @@ impl App {
     }
 
     fn busy(&self) -> String {
-        if self.work.coming.is_some() { "Working…".into() } else { String::new() }
+        match self.percent.load(Ordering::Relaxed) {
+            _ if self.work.coming.is_none() => String::new(),
+            0 => "Working…".into(),
+            n => format!("{n} %"),
+        }
     }
 
     fn row(&self, l: &Look, r: Rect, n: usize) {

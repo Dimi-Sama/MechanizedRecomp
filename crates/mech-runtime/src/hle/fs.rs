@@ -269,16 +269,9 @@ fn open_sdata(path: &str) -> Result<u32, u32> {
     let Some(Place::Disc(p)) = vfs::resolve(path) else { return Err(ENOENT) };
     vfs::on_disc(&p).ok_or(ENOENT)?;
     let name = format!("{}.unedat", p.rsplit('/').next().unwrap());
-    let folder = &vfs::files().sdata;
-    // The host's file names may care about case; the program's do not.
-    let copy = std::fs::read_dir(folder)
-        .into_iter()
-        .flatten()
-        .flatten()
-        .find(|e| e.file_name().to_string_lossy().eq_ignore_ascii_case(&name))
-        .unwrap_or_else(|| stop(&format!("{path} is encrypted and {} has no {name}", folder.display())))
-        .path();
-    let h = Handle::host(&copy, std::fs::OpenOptions::new().read(true)).map_err(code)?;
+    let copy = vfs::files().sdata.iter().find(|f| f.0.eq_ignore_ascii_case(&name));
+    let copy = copy.unwrap_or_else(|| stop(&format!("{path} is encrypted, and there is no {name}")));
+    let h = Handle::source(&copy.1).map_err(code)?;
     Ok(keep(h, None))
 }
 

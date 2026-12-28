@@ -1,6 +1,7 @@
 //! Files as the guest sees them: the disc image read in place, and a folder for everything that is written.
 
 use anyhow::Result;
+use mech_disc::pack::{Named, Source};
 use mech_disc::{Disc, iso::Entry};
 use std::fs::{File, OpenOptions};
 use std::io::{self, Read, Seek, SeekFrom, Write};
@@ -12,54 +13,51 @@ pub struct Files {
     pub disc: Disc,
     /// Holds `dev_hdd0` and `dev_hdd1`.
     pub data: PathBuf,
-    /// Holds `dev_flash` with the few firmware files that programs open themselves.
     /// Decrypted copies of the disc's SDATA files, made by the user.
-    pub sdata: PathBuf,
+    pub sdata: Vec<Named>,
+    /// The folder that the game installs itself to, if it is answered from the disc image, and what is in its `install.dat`.
+    installed: Option<(String, &'static [u8])>,
 }
 static FILES: OnceLock<Files> = OnceLock::new();
 
-pub fn init(image: &Path, data: &Path, sdata: &Path) -> Result<()> {
+pub fn init(image: &Path, data: &Path, sdata: Vec<Named>) -> Result<()> {
     for d in ["dev_hdd0/game", "dev_hdd1"] {
         std::fs::create_dir_all(data.join(d))?;
     }
-    let f = Files { image: image.into(), disc: Disc::open(image)?, data: data.into(), sdata: sdata.into() };
+    let mut f = Files { image: image.into(), disc: Disc::open(image)?, data: data.into(), sdata, installed: None };
     let id = f.disc.disc_id.replace('-', "");
-    if matches!(id.as_str(), "BLUS31194" | "BLES01898") {
-        let game = data.join("dev_hdd0/game");
-        let dir = game.join(format!("{id}_INSTALL"));
+    if let Some((_, date)) = DATES.iter().find(|d| d.0 == id) {
+        let name = format!("{id}_INSTALL");
         let mut archives = Vec::new();
         for name in ["dvdbnd5_layer0.bhd", "dvdbnd_layer0.bdt"] {
             let path = format!("/PS3_GAME/USRDIR/bind/{name}");
             let entry = f.disc.find(&path).ok_or_else(|| anyhow::anyhow!("Missing disc file {path}"))?;
             archives.push((name, entry.size));
         }
-        check_install(&dir, &archives, available(&game)?)?;
+        if whole(&data.join("dev_hdd0/game").join(&name), &archives) {
+            eprintln!("the game data was installed by an earlier version, and is used");
+        } else {
+            let text: Vec<u8> = date.encode_utf16().chain([0]).flat_map(u16::to_be_bytes).collect();
+            f.installed = Some((name, text.leak()));
+        }
     }
     assert!(FILES.set(f).is_ok());
     Ok(())
 }
-/// PARAM.SFO is written before the archives. Its presence alone cannot prove the copy finished.
-fn check_install(dir: &Path, archives: &[(&str, u64)], free: u64) -> Result<()> {
+/// The game copies two archives from the disc to the hard disk, 5.2 GB, and writes the date of its own data beside them. If the
+/// date is right it reads from there. As the copies are the same, they are read from the image instead.
+const DATES: [(&str, &str); 2] = [("BLUS31194", "2013/07/30_15:36:27.46"), ("BLES01898", "2013/08/24_10:29:29.34")];
+/// Whether a copy was made and finished. PARAM.SFO is written before the archives, so its presence alone cannot prove it.
+fn whole(dir: &Path, archives: &[(&str, u64)]) -> bool {
     let user = dir.join("USRDIR");
-    if dir.try_exists()? {
-        let complete = dir.join("PARAM.SFO").metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
-            && user.join("install.dat").metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
-            && archives.iter().all(|(name, size)| {
-                user.join("bind").join(name).metadata().is_ok_and(|m| m.is_file() && m.len() == *size)
-            });
-        anyhow::ensure!(
-            complete,
-            "Incomplete installation. Move only {} aside and restart to reinstall. Keep dev_hdd0/home for your saves.",
-            dir.display()
-        );
-    } else {
-        let needed = archives.iter().map(|x| x.1).sum::<u64>();
-        anyhow::ensure!(
-            free >= needed,
-            "Not enough disk space for installation. The archives need {needed} bytes, with {free} available. Free space and retry."
-        );
-    }
-    Ok(())
+    let size = |p: PathBuf| p.metadata().ok().filter(|m| m.is_file()).map_or(0, |m| m.len());
+    size(dir.join("PARAM.SFO")) > 0
+        && size(user.join("install.dat")) > 0
+        && archives.iter().all(|(name, bytes)| size(user.join("bind").join(name)) == *bytes)
+}
+/// Whether this folder of `/dev_hdd0/game` is answered from the image.
+pub fn from_image(name: &str) -> bool {
+    files().installed.as_ref().is_some_and(|i| i.0 == name)
 }
 
 /// The console keeps what belongs to each of its users in a folder with an 8-digit number. The program is always told
@@ -162,6 +160,10 @@ pub fn resolve(path: &str) -> Option<Place> {
             eprintln!("note: the program looks for a firmware file, which is never there: {path}");
             None
         }
+        "dev_hdd0" if parts.len() > 2 && parts[1] == "game" && from_image(parts[2]) => match parts[3..] {
+            ["USRDIR", "install.dat"] => files().installed.as_ref().map(|i| Place::Own(i.1)),
+            _ => Some(Place::Disc("/PS3_GAME".to_string() + &rest(3))),
+        },
         "dev_hdd0" | "dev_hdd1" => {
             let parts = with_user(&parts, crate::options().user);
             Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x))))
@@ -200,6 +202,14 @@ impl Handle {
     pub fn disc(e: &Entry) -> io::Result<Handle> {
         let extents = e.extents.iter().map(|x| (x.sector as u64 * 2048, x.bytes as u64)).collect();
         Ok(Handle::Disc { file: File::open(&files().image)?, extents, size: e.size, at: 0 })
+    }
+    pub fn source(s: &Source) -> io::Result<Handle> {
+        Ok(match s {
+            Source::File(p) => Handle::Host(File::open(p)?),
+            Source::Part { file, start, size } => {
+                Handle::Disc { file: File::open(file)?, extents: vec![(*start, *size)], size: *size, at: 0 }
+            }
+        })
     }
     pub fn host(path: &Path, options: &OpenOptions) -> io::Result<Handle> {
         options.open(path).map(Handle::Host)
@@ -270,24 +280,21 @@ mod tests {
     use super::*;
 
     #[test]
-    fn interrupted_install_keeps_the_partial_copy() {
+    fn only_a_whole_install_is_used() {
         let dir = std::env::temp_dir().join(format!("mech-install-{}", std::process::id()));
         let files = [("archive", 4)];
-        assert!(check_install(&dir, &files, 0).unwrap_err().to_string().contains("disk space"));
-        check_install(&dir, &files, 4).unwrap();
-        std::fs::create_dir(&dir).unwrap();
+        assert!(!whole(&dir, &files));
         let bind = dir.join("USRDIR/bind");
         std::fs::create_dir_all(&bind).unwrap();
         std::fs::write(dir.join("PARAM.SFO"), "metadata").unwrap();
         std::fs::write(dir.join("USRDIR/install.dat"), "marker").unwrap();
         let file = bind.join("archive");
         std::fs::write(&file, b"abc").unwrap();
-        assert!(check_install(&dir, &files, 4).unwrap_err().to_string().contains("Incomplete"));
-        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+        assert!(!whole(&dir, &files));
         std::fs::write(file, b"abcd").unwrap();
-        check_install(&dir, &files, 0).unwrap();
+        assert!(whole(&dir, &files));
         std::fs::write(dir.join("USRDIR/install.dat"), b"").unwrap();
-        assert!(check_install(&dir, &files, 4).is_err());
+        assert!(!whole(&dir, &files));
         std::fs::remove_dir_all(dir).unwrap();
     }
     #[test]

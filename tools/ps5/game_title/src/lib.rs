@@ -1,7 +1,8 @@
 //! The game as a title of the PS5.
 //!
 //! Everything is below the title's own folder, which the console shows it as `/app0`:
-//! - `game`: the disc image, under any name that ends with `.iso`, and the decrypted files, in any folders.
+//! - `game`: the one file that the launcher on a PC makes ("Prepare for PS5"), under any name that ends with `.iso`. Or a disc image and
+//!   the decrypted files, in any folders.
 //! - `data`: settings, saves, the installed game and what is made at the first start; the same as on a PC.
 //! - `data/last-run.txt`: what the last run said, and `data/run-before.txt` the one before.
 //! - `data/stats`: if a file of this name is there, the log also says now and then how the time was spent.
@@ -18,13 +19,14 @@ mod settings;
 use settings::Settings;
 use std::path::{Path, PathBuf};
 
-/// The first disc image in the folder, by name.
+/// The first disc image in the folder, by name. One that has the decrypted files with it comes before others.
 fn image(folder: &Path) -> Result<PathBuf, String> {
     let all = std::fs::read_dir(folder).map_err(|e| format!("The folder game cannot be read: {e}."))?;
     let is_image = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
     let mut found: Vec<_> = all.flatten().map(|e| e.path()).filter(is_image).collect();
-    found.sort();
-    found.into_iter().next().ok_or_else(|| "The disc image is missing: put your .iso into the folder game.".into())
+    found.sort_by_cached_key(|p| (!mech_disc::pack::is(p), p.clone()));
+    let missing = "The game file is missing. On a PC, choose Tools > Prepare for PS5 in the launcher, and copy the .iso into the folder game.";
+    found.into_iter().next().ok_or_else(|| missing.into())
 }
 
 /// Reads the settings, or writes the first ones: 4K, and the language of the console.
@@ -50,8 +52,8 @@ fn prepare(top: &Path) -> Result<mech_runtime::Config, String> {
     let (game, data) = (top.join("game"), top.join("data"));
     let disc = image(&game)?;
     let version = files::check_disc(&disc)?;
-    let found = files::check_decrypted(&game)?;
-    let executable = found.executable(version)?.to_path_buf();
+    let found = files::check_decrypted(if mech_disc::pack::is(&disc) { &disc } else { &game })?;
+    let executable = found.executable(version)?.clone();
     let s = settings(&data);
     let kept = data.clone();
     let keep = move |c: mech_runtime::Chosen| {

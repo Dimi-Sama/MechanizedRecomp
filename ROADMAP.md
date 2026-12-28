@@ -15,5 +15,4 @@ pipelines and SPU code kept on disk, a first run on a Steam Deck, native replace
 5. **Cheaper calls,** second part. Only registers that nobody reads any more are left out now, which was proven for the whole program. Keeping some in the
    host's registers across calls would be next. The calling convention cannot be relied on: the game breaks it (see the journal).
 6. **The European version** beyond the first mission. The launcher takes either disc.
-7. **No 5.2 GB copy:** answer reads of the installed files from the disc image.
-8. **Playing with others:** needs a server that does not exist, and the libraries for it.
+7. **Playing with others:** needs a server that does not exist, and the libraries for it.

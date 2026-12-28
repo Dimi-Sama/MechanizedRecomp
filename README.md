@@ -75,7 +75,7 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 
 - Windows 10 or 11, or Linux, on x86-64, with SSE3, SSSE3, SSE4.1/4.2, POPCNT, AVX, AVX2, FMA, BMI1/2 and LZCNT enabled.
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
-- About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
+- About 7 GB: 6 for the disc image, and some for caches. Nothing is installed from it: the game reads the image itself.
 - Your own **decrypted disc image** (`.iso`), USA or European version. **It is the only game file you have to provide.**
 - [RPCS3](https://rpcs3.net), for one step before the first start: it decrypts three files from your disc image. It needs no PlayStation 3
   firmware for that, and playing does not need RPCS3.
@@ -99,7 +99,7 @@ On Linux and the Steam Deck you can take the `.AppImage` instead: one file, noth
 3. Take **Sortie**.
 
 The first start compiles the game, which took 22 seconds
-on a Steam Deck, and then installs it. Shaders are made when they are first needed, so the first visit to a place can stutter.
+on a Steam Deck. Shaders are made when they are first needed, so the first visit to a place can stutter.
 
 <details><summary>Without RPCS3: use files that you decrypted yourself</summary>
 
@@ -112,8 +112,8 @@ Choose one folder with these files from your own disc under **Decrypted files**.
 
 </details>
 
-If installation is interrupted, keep the disc image and your saves. If the launcher reports an incomplete installation, move
-only the named `*_INSTALL` folder out of `dev_hdd0/game`, check free space, and restart. Leave `dev_hdd0/home` in place.
+**Coming from 0.1.1 or earlier?** The folder `dev_hdd0/game/BLUS31194_INSTALL` or `BLES01898_INSTALL` in the data folder is still used if it is there. It is not
+needed any more, and you can delete it to get 5.2 GB back. Leave `dev_hdd0/home` alone: your saves are in it.
 
 Everything it writes goes to `%LOCALAPPDATA%\MechanizedRecomp`, on Linux to `~/.local/share/MechanizedRecomp`. With an empty file `portable.txt`
 beside the program it goes to a folder `data` there.

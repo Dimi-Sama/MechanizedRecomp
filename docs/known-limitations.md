@@ -6,11 +6,8 @@
 - The renderer needs a Vulkan 1.3 graphics queue, presentation support and `VK_KHR_swapchain` for a window,
   `VK_KHR_push_descriptor`, independent blend, depth clamp, depth bias clamp, sampler anisotropy, BC texture compression,
   precise occlusion queries, dynamic rendering and synchronization2. The window must support opaque presentation and transfer destination images. A driver can still fail after device selection.
-- Startup checks the available bytes for the two archives. Leave additional space for caches and saves. The check for a partial
-  installation looks for the metadata and compares both archive sizes with the disc. Equal sizes do not prove file integrity.
-  Recovery is manual and keeps the existing files. A fresh European installation on Windows was interrupted and reinstalled.
-  The Deck rejected an empty data folder on a temporary filesystem with 1.55 GB available. Running out of space after
-  installation starts was not reproduced.
+- The game data is read from the disc image. An installation that an earlier version made is used if both archives have the size of those on the disc,
+  which does not prove that they are whole. One that is not complete is left alone and not used.
 - A [review of the remaining imports](beta-checklist.md#imported-functions) groups them by feature. Later offline missions may still hit an unimplemented call.
 
 ## The game
@@ -39,7 +36,8 @@
 - What was drawn into the graphics chip's local memory reaches guest memory only when the game locks it as a texture.
 - Profiles, exporting and importing saves, and reports have been tried with files of a script and by tests, not by players. In gaming mode the form on GitHub cannot be
   opened, so its address is shown.
-- The way into the game installs 5.2 GB to the data folder, as on the console.
+- The console installs 5.2 GB on the way into the game. Here the game is told that this was done, and its installed files are answered from the
+  disc image, where the same bytes are.
 - Textures, and vertices in local memory, are looked at once in each frame, when they are first used. A program that changes them
   and draws with them again in the same frame would see the old ones the second time. Nothing like that has been seen yet.
 - An SPU program that writes over instructions it is just running notices it only when it comes to a new region. Programs that

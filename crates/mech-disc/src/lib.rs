@@ -6,6 +6,7 @@
 pub mod bhd5;
 pub mod game_files;
 pub mod iso;
+pub mod pack;
 pub mod sfo;
 
 pub use iso::{Disc, DiscFile, Entry, Region};

@@ -6,6 +6,7 @@ use anyhow::{Context, Result, bail, ensure};
 use mech_analysis::functions::Code;
 use mech_analysis::{Analysis, Exit, analyze, matching};
 use mech_codegen::needs::Needs;
+use mech_disc::pack::Source;
 use mech_disc::{Disc, bhd5, iso, sfo};
 use mech_elf::{Elf, SelfHeader};
 use mech_ppu::decode;
@@ -40,9 +41,12 @@ fn main() -> Result<()> {
         ["check", elf, rest @ ..] => check(elf, rest),
         ["run", disc, executable, data, sdata] => mech_runtime::run(mech_runtime::Config {
             disc: disc.into(),
-            executable: executable.into(),
+            executable: Source::File(executable.into()),
             data: data.into(),
-            sdata: sdata.into(),
+            sdata: std::fs::read_dir(sdata)?
+                .flatten()
+                .map(|e| (e.file_name().to_string_lossy().into_owned(), Source::File(e.path())))
+                .collect(),
             options: Default::default(),
         })
         .map(|never| match never {}),

@@ -63,7 +63,7 @@ fn data_check(c: &mut Call) -> u64 {
         stop(&format!("game data check of kind {kind} for {name:?}"));
     }
     let dir = format!("/dev_hdd0/game/{name}");
-    let there = host(&dir).join("PARAM.SFO").exists();
+    let there = vfs::from_image(&name) || host(&dir).join("PARAM.SFO").exists();
     // An empty string is what the program gets for a folder that is not there.
     *CHECKED.lock().unwrap() = Some(if there { dir } else { String::new() });
     if there { 0 } else { NONE }

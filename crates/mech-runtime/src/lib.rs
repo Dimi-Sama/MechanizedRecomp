@@ -44,6 +44,7 @@ pub use menu::Chosen;
 
 use anyhow::{Context, Result};
 use mech_codegen::{Image, stored};
+use mech_disc::pack::{Named, Source};
 use mech_elf::{Elf, PT_LOAD, PT_TLS, prx};
 use std::convert::Infallible;
 use std::path::{Path, PathBuf};
@@ -53,11 +54,11 @@ use std::time::Instant;
 pub struct Config {
     pub disc: PathBuf,
     /// Decrypted executable from that disc.
-    pub executable: PathBuf,
+    pub executable: Source,
     /// Folder for everything the program writes.
     pub data: PathBuf,
-    /// Folder with decrypted copies of the disc's SDATA files.
-    pub sdata: PathBuf,
+    /// Decrypted copies of the disc's SDATA files, with `.unedat` behind the names.
+    pub sdata: Vec<Named>,
     pub options: Options,
 }
 
@@ -145,7 +146,7 @@ fn cache(data: &Path) -> PathBuf {
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
     processor::check()?;
-    vfs::init(&config.disc, &config.data, &config.sdata)?;
+    vfs::init(&config.disc, &config.data, config.sdata)?;
     mech_video::prefer(&config.options.gpu);
     let _ = OPTIONS.set(config.options);
     screen::start();
@@ -154,7 +155,7 @@ pub fn run(config: Config) -> Result<Infallible> {
         Some(f) => MODULES.iter().map(|m| read(&f.join(m))).collect::<Result<Vec<_>>>()?,
         None => Vec::new(),
     };
-    let mut executable = read(&config.executable)?;
+    let mut executable = config.executable.read().context("reading the decrypted program")?;
     rate::adjust(&mut executable);
     room::adjust(&mut executable);
     let look = look::adjust(&mut executable);

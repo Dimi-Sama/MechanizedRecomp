@@ -1040,3 +1040,13 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
   the AppImage's own path. `APPIMAGE` alone is not enough for that: programs that another AppImage starts inherit it.
 - On the Deck: 0.1.1 as an AppImage compiled the game and reached 266 pictures in 10 s, with `portable.txt` beside it. Unpacked, `--prepare`
   passed. **Not tried:** "Add to Steam" from an AppImage, and its launcher window.
+
+### 2026-12-29: no installation, and one file for the PS5
+
+- The two archives that the game copies to the hard disk (5.2 GB) are byte for byte those on the disc (compared for the European version). `vfs.rs` now
+  answers that folder from the disc image. The game only checks a date in `install.dat`, which differs between the two versions.
+- `mech-disc/src/pack.rs`: a copy of the disc image with the three decrypted files behind it, each with its SHA-256, and an end mark that a
+  copy which was cut off lacks. Making it took 11 s on a PC. Launcher: **Tools > Prepare for PS5**, or `--ps5`.
+- Started from empty data folders: European image, that one file alone, and the USA image. Each reached the menu with 50 MB in the data folder. The
+  first mission of the USA version ran by script with data from the image, without gaps in the sound.
+- **Not tried yet:** all of this on the console and on the Deck, and the new row in the launcher's window by hand.

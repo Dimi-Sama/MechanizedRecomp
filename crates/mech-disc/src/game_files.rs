@@ -1,5 +1,6 @@
 //! What the user brings: the disc image, and a folder with the files of it that they decrypted.
 
+use crate::pack::{self, Named, Source};
 use crate::{Disc, iso, sfo};
 use std::io::Read;
 use std::path::{Path, PathBuf};
@@ -47,13 +48,14 @@ pub fn check_disc(path: &Path) -> Result<Version, String> {
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decrypted {
     /// One of each version at most, and one at least.
-    executables: Vec<(Version, PathBuf)>,
-    pub sdata: PathBuf,
+    executables: Vec<(Version, Source)>,
+    /// The disc's SDATA files.
+    pub sdata: Vec<Named>,
 }
 impl Decrypted {
-    pub fn executable(&self, disc: Version) -> Result<&Path, String> {
+    pub fn executable(&self, disc: Version) -> Result<&Source, String> {
         let found = self.executables.iter().find(|e| e.0 == disc);
-        found.map(|e| &*e.1).ok_or_else(|| {
+        found.map(|e| &e.1).ok_or_else(|| {
             let has = self.executables[0].0.name();
             format!("EBOOT.elf is from another version ({has}) than the disc image ({}).", disc.name())
         })
@@ -89,26 +91,50 @@ fn together(found: &[PathBuf], names: &[&str]) -> Option<PathBuf> {
     folders.into_iter().find(|f| names.iter().all(|n| f.join(n).is_file())).map(Path::to_path_buf)
 }
 
+const PROGRAM: &str = "EBOOT.elf";
+const SDATA: [&str; 2] = ["script.bhd.sdat.unedat", "script.bdt.sdat.unedat"];
+
+/// Writes one file with the disc image and what belongs to it.
+pub fn write_pack(disc: &Path, found: &Decrypted, to: &Path, progress: &dyn Fn(f32)) -> Result<(), String> {
+    let mut files = vec![(PROGRAM, found.executable(check_disc(disc)?)?)];
+    files.extend(found.sdata.iter().map(|(name, source)| (name.as_str(), source)));
+    pack::write(disc, &files, to, progress)
+}
+/// What is behind a disc image, if there is anything.
+fn check_pack(path: &Path) -> Result<Decrypted, String> {
+    let not = "This is a disc image without the decrypted files, or a copy of one that was cut off.";
+    let files = pack::open(path)?.ok_or(not)?.files;
+    let find = |name: &str| files.iter().find(|f| f.0 == name).cloned().ok_or(not);
+    let program = find(PROGRAM)?.1;
+    let version = program.read().ok().and_then(|p| version_of(&mut &p[..])).ok_or(not)?;
+    Ok(Decrypted { executables: vec![(version, program)], sdata: vec![find(SDATA[0])?, find(SDATA[1])?] })
+}
+fn version_of(program: &mut dyn Read) -> Option<Version> {
+    match iso::hash(program).ok()?.as_str() {
+        USA_PROGRAM => Some(Version::Usa),
+        EUROPE_PROGRAM => Some(Version::Europe),
+        _ => None,
+    }
+}
+
+/// `folder` can also be a disc image that has the files behind it.
 pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
-    const SDATA: [&str; 2] = ["script.bhd.sdat.unedat", "script.bdt.sdat.unedat"];
+    if folder.is_file() {
+        return check_pack(folder);
+    }
     if !folder.is_dir() {
         return Err("There is no such folder.".into());
     }
-    let found = search(folder, &["EBOOT.elf", SDATA[0]]);
-    let mut executables: Vec<(Version, PathBuf)> = Vec::new();
+    let found = search(folder, &[PROGRAM, SDATA[0]]);
+    let mut executables: Vec<(Version, Source)> = Vec::new();
     let mut other = false;
     for p in found.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elf"))) {
-        let hash = std::fs::File::open(p).ok().and_then(|mut f| iso::hash(&mut f).ok());
-        let version = match hash.as_deref() {
-            Some(USA_PROGRAM) => Version::Usa,
-            Some(EUROPE_PROGRAM) => Version::Europe,
-            _ => {
-                other = true;
-                continue;
-            }
+        let Some(version) = std::fs::File::open(p).ok().and_then(|mut f| version_of(&mut f)) else {
+            other = true;
+            continue;
         };
         if executables.iter().all(|e| e.0 != version) {
-            executables.push((version, p.clone()));
+            executables.push((version, Source::File(p.clone())));
         }
     }
     if executables.is_empty() {
@@ -121,6 +147,7 @@ pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
     }
     let sdata = together(&found, &SDATA)
         .ok_or("script.bhd.sdat.unedat and script.bdt.sdat.unedat are missing: two files of the disc, decrypted.")?;
+    let sdata = SDATA.map(|n| (n.to_string(), Source::File(sdata.join(n)))).into();
     Ok(Decrypted { executables, sdata })
 }
 
@@ -139,7 +166,7 @@ mod tests {
         std::fs::write(deep.join("one.sdat"), b"").unwrap();
         let found = search(&top, &["one.sdat"]);
         assert_eq!(found, [deep.join("one.sdat")]);
-        let of = |v| Decrypted { executables: vec![(v, deep.join("eboot.ELF"))], sdata: top.clone() };
+        let of = |v| Decrypted { executables: vec![(v, Source::File(deep.join("eboot.ELF")))], sdata: Vec::new() };
         assert!(of(Version::Europe).executable(Version::Europe).is_ok());
         assert!(of(Version::Europe).executable(Version::Usa).unwrap_err().contains("BLES01898) than"));
         // One of two is not enough.
@@ -147,6 +174,7 @@ mod tests {
         assert_eq!(together(&found, &["one.sdat"]), Some(deep.clone()));
         assert!(check_disc(&deep.join("one.sdat")).unwrap_err().contains("not a PlayStation 3"));
         assert!(check_disc(&top).is_err());
+        assert!(check_decrypted(&deep.join("eboot.ELF")).unwrap_err().contains("without the decrypted files"));
         std::fs::remove_dir_all(&top).unwrap();
     }
 }

@@ -10,6 +10,7 @@ mod look;
 mod output;
 mod pad;
 mod profiles;
+mod ps5;
 mod report;
 mod settings;
 mod steam;
@@ -28,6 +29,7 @@ MechanizedRecomp --prepare       checks the files, without a window
 MechanizedRecomp --report        makes a zip about a problem, without a window
 MechanizedRecomp --report=saves  the same, with the saves of the profile in it
 MechanizedRecomp --import=<zip>  makes a profile with the saves of such a zip
+MechanizedRecomp --ps5           makes the one file for the PS5 version, without a window
   --game=<disc.iso>              the decrypted disc image, USA or European version
   --files=<folder>               the folder with the decrypted files
   --data=<folder>                where saves, settings, caches and logs go";
@@ -44,6 +46,7 @@ enum Mode {
     Prepare,
     Report { saves: bool },
     Import(PathBuf),
+    Ps5,
 }
 #[derive(PartialEq, Debug)]
 struct Arguments {
@@ -61,6 +64,7 @@ impl Arguments {
             match (name, value) {
                 ("--play", None) => a.mode = Mode::Play,
                 ("--prepare", None) => a.mode = Mode::Prepare,
+                ("--ps5", None) => a.mode = Mode::Ps5,
                 ("--report", None) => a.mode = Mode::Report { saves: false },
                 ("--report", Some("saves")) => a.mode = Mode::Report { saves: true },
                 ("--import", Some(v)) => a.mode = Mode::Import(v.into()),
@@ -130,6 +134,7 @@ fn prepare(s: &Settings, data: &Path) -> ExitCode {
         Err(why) => return wrong("game", why),
     };
     let files = match decrypt::in_folder(&s.files) {
+        _ if mech_disc::pack::is(&s.disc) => s.disc.clone(),
         None => s.files.clone(),
         Some(rpcs3) => {
             println!("progress 0.3 RPCS3 decrypts the files");
@@ -178,8 +183,8 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
     let found = found.and_then(|version| {
         // RecompLauncher gives the same folder here as for the preparation.
         let made = decrypt::in_folder(&s.files).map(|_| decrypt::folder(&data));
-        let all = files::check_decrypted(made.as_deref().unwrap_or(&s.files));
-        let all = all.and_then(|f| f.executable(version).map(Path::to_path_buf).map(|e| (e, f)));
+        let all = files::check_decrypted(ps5::decrypted(&s.disc, made.as_deref().unwrap_or(&s.files)));
+        let all = all.and_then(|f| f.executable(version).cloned().map(|e| (e, f)));
         all.map_err(|why| format!("{}: {why}", s.files.display()))
     });
     let (executable, found) = match found {
@@ -268,6 +273,7 @@ fn main() -> ExitCode {
             Mode::Import(zip) => {
                 told(profiles::import(&data, &zip).map(|p| format!("profile {}: {}", p.number, p.name)))
             }
+            Mode::Ps5 => told(ps5::make(&s.disc, &s.files, &data, &|_| {}).map(|p| p.display().to_string())),
             Mode::Prepare => prepare(&s, &data),
             Mode::Play => {
                 // Before the log, which belongs to the other one.
@@ -332,6 +338,7 @@ mod tests {
         );
         assert_eq!(parse(&[]).unwrap().mode, Mode::Window);
         assert_eq!(parse(&["--report=saves"]).unwrap().mode, Mode::Report { saves: true });
+        assert_eq!(parse(&["--ps5"]).unwrap().mode, Mode::Ps5);
         assert_eq!(parse(&["--import=a.zip"]).unwrap().mode, Mode::Import("a.zip".into()));
         assert_eq!(parse(&["--report=all"]), None);
         assert_eq!(parse(&["--game"]), None);
