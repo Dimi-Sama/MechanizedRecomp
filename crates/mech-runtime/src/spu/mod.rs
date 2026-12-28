@@ -2,6 +2,8 @@
 
 mod unit;
 
+pub use unit::sound::file as mp3_decoder;
+
 use crate::lv2::{self, EBUSY, EINVAL, ESRCH, ESTAT, EventQueue, R};
 use crate::{mem, stop};
 use mech_spu::interp::{LS_SIZE, LocalStore};

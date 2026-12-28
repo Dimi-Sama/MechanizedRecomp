@@ -10,6 +10,7 @@ use mech_analysis::{Analysis, Function};
 use mech_elf::Elf;
 use rayon::prelude::*;
 use std::collections::BTreeMap;
+use std::sync::atomic::{AtomicU32, Ordering::Relaxed};
 
 #[derive(Debug, Default, Clone)]
 pub struct Stats {
@@ -78,12 +79,21 @@ pub fn spoil() -> bool {
     std::env::var_os("MECH_SPOIL").is_some()
 }
 
+/// How many functions of [`compile_functions`] are done, and of how many, for whoever shows it.
+pub static PROGRESS: [AtomicU32; 2] = [const { AtomicU32::new(0) }; 2];
+
 /// With `needs`, only registers that something may read again are kept up to date in the shared state.
 pub fn compile_functions(code: &Code, list: &[&Function], optimize: bool, needs: Option<&Needs>) -> Result<Image> {
     let isa = target(optimize)?;
     let (base, end) = code.span();
-    let results: Vec<Result<Compiled, String>> =
-        list.par_iter().map_init(|| Translator::new(&*isa), |t, f| t.function(f, code, needs)).collect();
+    PROGRESS[0].store(0, Relaxed);
+    PROGRESS[1].store(list.len() as u32, Relaxed);
+    let one = |t: &mut Translator, f: &&Function| {
+        let r = t.function(f, code, needs);
+        PROGRESS[0].fetch_add(1, Relaxed);
+        r
+    };
+    let results: Vec<Result<Compiled, String>> = list.par_iter().map_init(|| Translator::new(&*isa), one).collect();
 
     let mut stats = Stats { functions: list.len(), ..Default::default() };
     let mut out: Vec<u8> = Vec::new();

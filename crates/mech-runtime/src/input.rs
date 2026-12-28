@@ -354,6 +354,12 @@ fn gamepads() {
     }
 }
 
+/// The controller goes on being heard of from here.
+#[cfg(mech_ps5)]
+fn gamepads() {
+    rumble::follow(|p| update(1, |to| *to = p.unwrap_or(MIDDLE)));
+}
+
 /// No key is down any more.
 #[cfg(feature = "desktop")]
 pub fn let_go() {
@@ -364,7 +370,7 @@ pub fn start() {
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };
-    #[cfg(feature = "desktop")]
+    #[cfg(any(mech_ps5, feature = "desktop"))]
     spawn("gamepads", Box::new(gamepads));
     spawn("leaving", Box::new(leave::watch));
     if let Ok(text) = std::env::var("MECH_INPUT") {

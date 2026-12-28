@@ -1,5 +1,7 @@
 """Makes a release archive: python tools/package.py <program> <system, like Windows-x64> <Rust target> <output folder> [version]
 
+For the PS5 the program is the title's folder that tools/ps5/link_title.sh made, the system PS5 and the target x86_64-unknown-freebsd.
+
 The archive holds the program, recomplauncher.json at its top, and the notices of everything that is built into the
 program. Nothing of the game is in it. A .zip for Windows, a .tar.gz for others, where the program has to stay executable.
 """
@@ -16,13 +18,13 @@ ROOT = Path(__file__).parent.parent
 FILES = ("license", "licence", "copying", "notice", "copyright", "unlicense", "ofl", "ufl")
 
 
-def notices(target):
-    """The license files of all crates that the launcher is built from."""
-    command = ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target]
+def notices(target, manifest="Cargo.toml", program="mech-launcher"):
+    """The license files of all crates that the program is built from."""
+    command = ["cargo", "metadata", "--format-version=1", "--locked", "--filter-platform", target, "--manifest-path", manifest]
     data = json.loads(subprocess.run(command, cwd=ROOT, check=True, capture_output=True).stdout)
     packages = {p["id"]: p for p in data["packages"]}
     nodes = {n["id"]: n for n in data["resolve"]["nodes"]}
-    todo = [i for i, p in packages.items() if p["name"] == "mech-launcher"]
+    todo = [i for i, p in packages.items() if p["name"] == program]
     version = packages[todo[0]]["version"]
     seen = set()
     while todo:
@@ -52,7 +54,26 @@ def notices(target):
     return version, ("\n\n" + "=" * 100 + "\n\n").join(parts) + "\n"
 
 
+def title(folder, target, out, version):
+    """The archive for the PS5: the title's folder with the notices in it."""
+    folder = Path(folder)
+    own, text = notices(target, "tools/ps5/game_title/Cargo.toml", "mech-game-title")
+    native = folder.with_name(f"{folder.name}-native-notices.txt").read_text(encoding="utf-8", errors="replace")
+    path = Path(out) / f"MechanizedRecomp-v{version or own}-PS5.zip"
+    Path(out).mkdir(parents=True, exist_ok=True)
+    # By name, so that nothing gets in that was only lying there.
+    files = ["eboot.bin", "sce_module/libc.prx", "sce_sys/icon0.png", "sce_sys/param.json"]
+    with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
+        for f in files:
+            z.write(folder / f, f"{folder.name}/{f}")
+        z.write(ROOT / "docs/ps5-install.md", f"{folder.name}/README.txt")
+        z.writestr(f"{folder.name}/THIRD-PARTY-NOTICES.txt", native + text)
+    print(f"{path}: {path.stat().st_size} bytes, {len(native + text)} characters of notices")
+
+
 def main(program, system, target, out, version=None):
+    if system == "PS5":
+        return title(program, target, out, version)
     own, text = notices(target)
     version = version or own
     program = Path(program)

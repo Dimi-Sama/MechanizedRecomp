@@ -26,6 +26,17 @@ The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
 A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
 
+## The PS5 archive
+
+It is linked with parts that the other archives do not have: PS5_PayloadSDK's platform layer and PS5_Vulkan's start code and `libc.prx` (**GPL-3.0-or-later**), RADV from Mesa (MIT and
+others for each file), and LLVM's C++ runtime (Apache-2.0 WITH LLVM-exception). So this archive can only be given to others under terms that agree with GPL-3.0, with
+its source: AGPL-3.0, GPL-3.0 or a permissive license for this project would do. `tools/ps5/link_title.sh` collects their notices with the exact revisions.
+
+## Code taken over
+
+`crates/mech-mp3` is adapted from nanomp3-core 0.2.0 by Robert B. Langer, a port of minimp3 (CC0) to Rust. It is used under the MIT
+license, whose text is in `crates/mech-mp3/LICENSE-MIT`. What was changed is described at the top of `src/layer3.rs`.
+
 ## Fonts
 
 `crates/mech-launcher/fonts` holds Michroma and Jura (the game uses Jura too, for its keyboard and questions), unchanged, under the SIL Open Font License 1.1; its text lies beside them.

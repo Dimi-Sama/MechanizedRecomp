@@ -1,0 +1,20 @@
+[package]
+name = "mech-first-title"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+anyhow = "1"
+mech-codegen = { path = "../../../crates/mech-codegen" }
+mech-memory = { path = "../../../crates/mech-memory" }
+mech-spu = { path = "../../../crates/mech-spu" }
+mech-video = { path = "../../../crates/mech-video", default-features = false }
+
+[lib]
+crate-type = ["staticlib"]
+[profile.release]
+panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mech_ps5)"] }
+
+[workspace]

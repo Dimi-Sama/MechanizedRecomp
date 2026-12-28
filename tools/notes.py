@@ -8,7 +8,7 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
-BETA = """**0.1 testing build for Windows and Linux x86-64, including Steam Deck.**
+BETA = """**0.1 testing build for Windows and Linux x86-64, including Steam Deck.** A PS5 archive, if there is one below, is experimental.
 
 Back up saves before testing. The campaign has not been played through. Please try losing and retrying a mission,
 saving and reloading. The European test save showed Free Battle disabled offline. On Deck, start at 60 fps.

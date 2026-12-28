@@ -56,7 +56,7 @@ fn code(e: io::Error) -> u32 {
 fn host(path: &str) -> Result<std::path::PathBuf, u32> {
     match vfs::resolve(path).ok_or(ENOENT)? {
         Place::Host(p) => Ok(p),
-        Place::Disc(_) | Place::Flash(_) => Err(EROFS),
+        Place::Disc(_) | Place::Flash(_) | Place::Own(_) => Err(EROFS),
     }
 }
 
@@ -77,7 +77,8 @@ fn handle(path: &str, flags: u32) -> Result<Handle, u32> {
             }
             Handle::disc(e).map_err(code)
         }
-        Place::Flash(_) if flags & 3 != 0 => Err(EROFS),
+        Place::Flash(_) | Place::Own(_) if flags & 3 != 0 => Err(EROFS),
+        Place::Own(all) => Ok(Handle::Memory(io::Cursor::new(all))),
         Place::Host(p) | Place::Flash(p) => {
             if p.is_dir() {
                 return Err(EISDIR);
@@ -109,6 +110,7 @@ fn stat(path: &str) -> Result<Stat, u32> {
             vfs::disc_folder(&p).ok_or(ENOENT)?;
             Ok(Stat { folder: true, size: 2048, writable: false, time: 0 })
         }
+        Place::Own(all) => Ok(Stat { folder: false, size: all.len() as u64, writable: false, time: 0 }),
         Place::Host(p) | Place::Flash(p) => {
             let m = p.metadata().map_err(code)?;
             let time = m.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok());
@@ -203,13 +205,13 @@ pub const LIBRARY: Library = &[
     ("cellFsFsync", |c| {
         done(opened(c.arg(0)).and_then(|f| match &*f.handle.lock().unwrap() {
             Handle::Host(h) => h.sync_all().map_err(code),
-            Handle::Disc { .. } => Err(EROFS),
+            Handle::Disc { .. } | Handle::Memory(_) => Err(EROFS),
         }))
     }),
     ("cellFsFtruncate", |c| {
         done(opened(c.arg(0)).and_then(|f| match &*f.handle.lock().unwrap() {
             Handle::Host(h) => h.set_len(c.long(1)).map_err(code),
-            Handle::Disc { .. } => Err(EROFS),
+            Handle::Disc { .. } | Handle::Memory(_) => Err(EROFS),
         }))
     }),
     ("cellFsOpendir", |c| done(open_folder(&c.text(0)).map(|fd| mem::w32(c.arg(1), fd)))),
@@ -232,6 +234,7 @@ pub const LIBRARY: Library = &[
 fn open_folder(path: &str) -> Result<u32, u32> {
     let list = match vfs::resolve(path).ok_or(ENOENT)? {
         Place::Disc(p) => vfs::disc_folder(&p).ok_or(ENOENT)?,
+        Place::Own(_) => return Err(ENOTDIR),
         Place::Host(p) | Place::Flash(p) => {
             let mut v = Vec::new();
             for e in std::fs::read_dir(p).map_err(code)? {

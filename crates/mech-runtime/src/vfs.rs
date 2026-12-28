@@ -129,6 +129,10 @@ fn available_space_is_signed_kib() {
     available(Path::new(".")).unwrap();
 }
 
+/// Whether the disc is the one of the USA, which has fewer languages.
+pub fn usa() -> bool {
+    FILES.get().is_some_and(|f| f.disc.disc_id.starts_with("BLUS"))
+}
 pub fn files() -> &'static Files {
     FILES.get().unwrap()
 }
@@ -141,6 +145,8 @@ pub enum Place {
     Host(PathBuf),
     /// A firmware file: read-only.
     Flash(PathBuf),
+    /// One that this program has its own in place of.
+    Own(&'static [u8]),
 }
 
 pub fn resolve(path: &str) -> Option<Place> {
@@ -160,6 +166,7 @@ pub fn resolve(path: &str) -> Option<Place> {
     match *parts.first()? {
         "dev_bdvd" => Some(Place::Disc(rest(1))),
         "app_home" => Some(Place::Disc("/PS3_GAME/USRDIR".to_string() + &rest(1))),
+        "dev_flash" if parts.last() == Some(&"flashMP3.pic") => Some(Place::Own(crate::spu::mp3_decoder())),
         "dev_flash" => Some(Place::Flash(flash(&files().firmware, &parts))),
         "dev_hdd0" | "dev_hdd1" => {
             let parts = with_user(&parts, crate::options().user);
@@ -206,6 +213,7 @@ pub fn disc_folder(path: &str) -> Option<Vec<(String, bool)>> {
 pub enum Handle {
     Disc { file: File, extents: Vec<(u64, u64)>, size: u64, at: u64 },
     Host(File),
+    Memory(io::Cursor<&'static [u8]>),
 }
 impl Handle {
     pub fn disc(e: &Entry) -> io::Result<Handle> {
@@ -219,12 +227,14 @@ impl Handle {
         match self {
             Handle::Disc { size, .. } => Ok(*size),
             Handle::Host(f) => Ok(f.metadata()?.len()),
+            Handle::Memory(m) => Ok(m.get_ref().len() as u64),
         }
     }
     /// Reads until the buffer is full or the file ends.
     pub fn read(&mut self, mut out: &mut [u8]) -> io::Result<usize> {
         let mut total = 0;
         match self {
+            Handle::Memory(m) => total = m.read(out)?,
             Handle::Host(f) => {
                 while total < out.len() {
                     match f.read(&mut out[total..])? {
@@ -254,12 +264,13 @@ impl Handle {
     pub fn write(&mut self, d: &[u8]) -> io::Result<()> {
         match self {
             Handle::Host(f) => f.write_all(d),
-            Handle::Disc { .. } => Err(io::ErrorKind::ReadOnlyFilesystem.into()),
+            Handle::Disc { .. } | Handle::Memory(_) => Err(io::ErrorKind::ReadOnlyFilesystem.into()),
         }
     }
     pub fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
         match self {
             Handle::Host(f) => f.seek(to),
+            Handle::Memory(m) => m.seek(to),
             Handle::Disc { size, at, .. } => {
                 let v = match to {
                     SeekFrom::Start(n) => n as i64,

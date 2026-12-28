@@ -49,6 +49,9 @@ pub fn stop(why: &str) -> ! {
             eprintln!("  {line:08x} {}", v.join(" "));
         }
     }
+    #[cfg(mech_ps5)]
+    crate::give_up(why);
+    #[cfg(not(mech_ps5))]
     std::process::exit(3)
 }
 
@@ -109,7 +112,37 @@ pub fn guard_thread() {
     unsafe { windows_sys::Win32::System::Threading::SetThreadStackGuarantee(&mut n) };
 }
 
-#[cfg(not(windows))]
+/// Names the guest address, as nobody sees the console's own report. Where the code was is in the guest's registers only.
+#[cfg(mech_ps5)]
+pub fn install() {
+    extern "C" fn handler(signal: i32, about: *mut libc::siginfo_t, _: *mut libc::c_void) {
+        // A second fault, in the report itself, has to end the process.
+        // SAFETY: the system passes a valid record, and the default action is a valid one.
+        let at = unsafe {
+            libc::signal(signal, libc::SIG_DFL);
+            (*about).si_addr as usize
+        };
+        let guest = at.wrapping_sub(mem::base() as usize);
+        let what = match guest_function(at) {
+            _ if guest < 1 << 32 => format!("fault at guest address {guest:#x}"),
+            Some(f) => format!("fault in guest function {f:#x}"),
+            None => format!("fault at host address {at:#x}"),
+        };
+        stop(&format!("{what}, signal {signal}"));
+    }
+    for signal in [libc::SIGSEGV, libc::SIGBUS, libc::SIGILL, libc::SIGFPE] {
+        // SAFETY: the handler has the signature that SA_SIGINFO asks for, and stays valid.
+        unsafe {
+            let mut a: libc::sigaction = std::mem::zeroed();
+            a.sa_sigaction = handler as *const () as usize;
+            a.sa_flags = libc::SA_SIGINFO | libc::SA_ONSTACK;
+            if libc::sigaction(signal, &a, std::ptr::null_mut()) != 0 {
+                eprintln!("note: signal {signal} is not described: {}", std::io::Error::last_os_error());
+            }
+        }
+    }
+}
+#[cfg(not(any(windows, mech_ps5)))]
 pub fn install() {
     // Without a handler a fault still ends the process; it only says less. The report needs a SIGSEGV handler.
     eprintln!("note: guest faults are not described on this system yet");

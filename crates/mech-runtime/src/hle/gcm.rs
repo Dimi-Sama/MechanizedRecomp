@@ -228,7 +228,9 @@ fn init(c: &mut Call) -> u64 {
     let spawn = |name: &str, f: fn()| {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };
-    spawn("rsx", rsx::run);
+    if !crate::starting::over() {
+        spawn("rsx", rsx::run);
+    }
     LIMIT.store(crate::rate::LIMIT.unwrap_or(0) as u64, Ordering::Relaxed);
     REFRESH.store(59_940 * crate::rate::blanks() as u64, Ordering::Relaxed);
     spawn("vblank", vertical_blank);

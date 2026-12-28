@@ -5,6 +5,7 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod browse;
+mod decrypt;
 mod look;
 mod output;
 mod pad;
@@ -103,7 +104,7 @@ fn couch() -> bool {
     big_picture() || steam::gaming_mode()
 }
 
-fn prepare(s: &Settings) -> ExitCode {
+fn prepare(s: &Settings, data: &Path) -> ExitCode {
     let wrong = |input: &str, why: String| {
         println!("wrong-input {input} {why}");
         ExitCode::from(WRONG_FILES)
@@ -113,8 +114,18 @@ fn prepare(s: &Settings) -> ExitCode {
         Ok(v) => v,
         Err(why) => return wrong("game", why),
     };
+    let files = match decrypt::in_folder(&s.files) {
+        None => s.files.clone(),
+        Some(rpcs3) => {
+            println!("progress 0.3 RPCS3 decrypts the files");
+            match decrypt::make(&rpcs3, &s.disc, data) {
+                Ok(made) => made,
+                Err(why) => return wrong("files", why),
+            }
+        }
+    };
     println!("progress 0.5 Checking your decrypted files");
-    if let Err(why) = files::check_decrypted(&s.files).and_then(|f| f.executable(version).map(|_| ())) {
+    if let Err(why) = files::check_decrypted(&files).and_then(|f| f.executable(version).map(|_| ())) {
         return wrong("files", why);
     }
     println!("progress 1 Everything is there");
@@ -139,7 +150,8 @@ fn alone(data: &Path) -> std::io::Result<bool> {
 fn keep_in(data: PathBuf) -> impl Fn(mech_runtime::Chosen) {
     move |c| {
         let old = Settings::load(&data);
-        let new = Settings { size: c.picture, shadows: c.shadows, fps_overlay: c.fps_overlay, ..old };
+        let language = c.language().into();
+        let new = Settings { size: c.picture, shadows: c.shadows, fps_overlay: c.fps_overlay, language, ..old };
         if let Err(e) = new.save(&data) {
             eprintln!("note: the settings could not be kept: {e}");
         }
@@ -149,7 +161,9 @@ fn keep_in(data: PathBuf) -> impl Fn(mech_runtime::Chosen) {
 fn play(s: Settings, data: PathBuf) -> ExitCode {
     let found = files::check_disc(&s.disc).map_err(|why| format!("{}: {why}", s.disc.display()));
     let found = found.and_then(|version| {
-        let all = files::check_decrypted(&s.files);
+        // RecompLauncher gives the same folder here as for the preparation.
+        let made = decrypt::in_folder(&s.files).map(|_| decrypt::folder(&data));
+        let all = files::check_decrypted(made.as_deref().unwrap_or(&s.files));
         let all = all.and_then(|f| f.executable(version).map(Path::to_path_buf).map(|e| (e, f)));
         all.map_err(|why| format!("{}: {why}", s.files.display()))
     });
@@ -245,7 +259,7 @@ fn main() -> ExitCode {
             Mode::Import(zip) => {
                 told(profiles::import(&data, &zip).map(|p| format!("profile {}: {}", p.number, p.name)))
             }
-            Mode::Prepare => prepare(&s),
+            Mode::Prepare => prepare(&s, &data),
             Mode::Play => {
                 // Before the log, which belongs to the other one.
                 if !alone(&data).with_context(|| format!("writing to {}", data.display()))? {

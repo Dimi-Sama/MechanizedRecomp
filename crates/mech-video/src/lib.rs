@@ -729,6 +729,42 @@ impl Renderer {
         self.turn_record()
     }
 
+    /// Shows a panel as the whole picture, before the program has one.
+    pub fn still(&mut self, p: &Panel) -> Result<()> {
+        self.flips += 1;
+        // Before anything is recorded, since it may start a new command buffer.
+        let at = self.upload(p.bytes(), 16)?;
+        let usage = vk::ImageUsageFlags::TRANSFER_SRC | vk::ImageUsageFlags::TRANSFER_DST;
+        if self.composed.as_ref().is_none_or(|i| i.size[..2] != p.size) {
+            let size = [p.size[0], p.size[1], 1];
+            let new = self.gpu.image(vk::ImageType::TYPE_2D, vk::Format::B8G8R8A8_UNORM, size, 1, false, usage)?;
+            if let Some(old) = self.composed.replace(new) {
+                self.now().images.push(old);
+            }
+        }
+        let main = self.main()?;
+        let ring = self.now().ring.buffer;
+        let to = self.composed.as_mut().unwrap();
+        let (from_l, to_l) = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
+        let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
+        let whole = vk::BufferImageCopy::default()
+            .buffer_offset(at)
+            .image_subresource(layers)
+            .image_extent(vk::Extent3D { width: p.size[0], height: p.size[1], depth: 1 });
+        barrier(&self.gpu, main, to.image, to.aspect, vk::ImageLayout::UNDEFINED, to_l);
+        // SAFETY: the image is in the named layout and as large as the panel, and the buffer holds the pixels.
+        unsafe { self.gpu.device.cmd_copy_buffer_to_image(main, ring, to.image, to_l, &[whole]) };
+        barrier(&self.gpu, main, to.image, to.aspect, to_l, from_l);
+        to.layout = from_l;
+        let image = to.image;
+        self.picture(image, p.size)?;
+        self.show(image, p.size)?;
+        if self.recording {
+            self.submit(None)?;
+        }
+        Ok(())
+    }
+
     fn show(&mut self, image: vk::Image, size: [u32; 2]) -> Result<()> {
         if !self.has_window {
             return Ok(());

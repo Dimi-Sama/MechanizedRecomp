@@ -1,7 +1,7 @@
 /* What Rust's standard library for FreeBSD asks for and the console's libraries do not have. */
 #include <stddef.h>
 extern int scePthreadRename(void *thread, const char *name);
-int pthread_setname_np(void *thread, const char *name) { return scePthreadRename(thread, name); }
+int mech12_pthread_setname_np(void *thread, const char *name) { return scePthreadRename(thread, name); }
 /* Tells of no loaded object, so a backtrace has addresses and no names. */
 int dl_iterate_phdr(int (*tell)(void *, size_t, void *), void *data) { (void)tell; (void)data; return 0; }
 
@@ -63,16 +63,17 @@ int mech12_fstatat(int folder, const char *path, struct stat12 *to, int flags) {
     struct stat s;
     return widen(fstatat(folder, path, &s, flags), &s, to);
 }
-/* The entry is good until the next call on the same thread. Rust copies it before that. */
+/* The entry is good until the next call on the same thread. Rust copies it before that.
+ * In a title the platform layer reads folders, and gives neither the number nor the length of the name. Rust passes over entries without a number. */
 struct dirent12 *mech12_readdir(DIR *folder) {
     static _Thread_local struct dirent12 to;
     const struct dirent *from = readdir(folder);
     if (!from) return NULL;
     memset(&to, 0, sizeof to);
-    to.number = from->d_fileno;
+    to.number = from->d_fileno ? from->d_fileno : 1;
     to.length = sizeof to;
     to.type = from->d_type;
-    to.name_length = from->d_namlen;
-    memcpy(to.name, from->d_name, from->d_namlen);
+    to.name_length = (uint16_t)strnlen(from->d_name, sizeof to.name - 1);
+    memcpy(to.name, from->d_name, to.name_length);
     return &to;
 }

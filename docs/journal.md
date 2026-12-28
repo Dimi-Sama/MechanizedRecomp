@@ -924,3 +924,63 @@ renderer waited for the game most of the time.
 
 **Without a desktop.** Window, controllers and sound output became the feature `desktop` of `mech-runtime`. The rest passes `cargo check` for `x86_64-unknown-freebsd`, after one flag that only Linux has.
 What the PS5 allows was read in the guides of the tools for it, and is in the [plan](ps5-port.md). The most important answer: a title may run code that it makes itself.
+
+## 2026-12-28, evening: the PS5's graphics driver, two titles, and the archives of 0.1
+
+**Third run of the payload on the console:** all seven steps good, now also file sizes and numbers below the smallest usual one on a new thread.
+
+**Driver and titles.** RADV was built from source, as an ordinary user of an Ubuntu below Windows. With it two titles link and are signed: a test (picture, controller, sound, end, and the steps of the
+payload once more) and the game with its whole engine. Found on the way: the last link must keep the driver whole and still drop what Rust's library never uses, so the Rust part is sorted out in a link
+of its own; optional functions of the driver need `--no-dynamic-linker`; stacks of threads must come from direct memory. **Neither title has run.** The thread code made 1,200 threads on Linux, three times without a fault.
+
+**Archives.** Windows, Linux and PS5 pass `tools/check_release.py`. The program from the Windows archive ran for 45 seconds in a window at up to 60 pictures a second: no sound block late, no gap. The same build played the UNAC test
+fight by script to its end, at 183 to 231 pictures a second on the development computer, without a window. The Linux one was only built this time.
+
+**Absent functions.** Of those that are not for the network, the JPEG encoder is the only one with a known purpose that a player could reach. Nothing in the parts played so far calls it, so it stays a stop with a name.
+
+## 2026-12-28, later: the whole game runs on a PS5
+
+The user started the first title and then the whole game (PPSA99413, European version) on their console, firmware 14.00.
+By their report picture, sound, rumble and controller work, and the tutorial at 3840x2160 is at 60 most of the time. The driver's own counts in the log give 53 to 59
+pictures per second there, over windows of about ten seconds. Not measured yet: the first mission, and what limits those moments.
+
+What stood in the way, one start after the other:
+
+- A title may not lead its messages into a file with `dup2`. `tools/ps5/log.c` sends what Rust writes to the file instead.
+- The platform layer's `readdir` gives neither an entry's number nor the length of its name, and Rust passes over entries
+  without a number. The folder with the disc image looked empty. `std_gaps.c` fills in both.
+- `current_exe` finds nothing there. The key of the compiled code now takes the size and time of `/app0/eboot.bin`.
+
+**The keyboard that did not come back.** Confirming an empty pilot name left the game waiting forever, on every platform. We
+answered with result 3, no text. The game's handler (0x150d950) knows only 0, 1 and 2. An empty text is now confirmed as
+0, and the game says itself that the name is blank. Repeated on the PC before and after.
+
+**New.** A picture with a bar during the preparation (`starting.rs`), where before there was only the system's first picture; the language in the
+menu over the game, for the next start; and the console's own language at the first start. Tried on the PC in a run without a window;
+on the console only built and copied so far.
+
+## 2026-12-28, evening: the player's RPCS3 decrypts the files
+
+The launcher's new page "Decrypted files" starts the player's own RPCS3 with `--decrypt`, once for each file, on copies in the data
+folder (`decrypt.rs`). Both discs with firmware 4.46: about a second, and all files are the same as the ones used so far. The game
+starts with them. Choosing the folder of RPCS3 instead of one with files does the same, also by way of RecompLauncher. Not tried:
+Linux, with an AppImage or a Flatpak. This project still holds no keys. Other PlayStation 3 projects either ask for the same step by
+hand, or bring or download the console's keys.
+
+## 2026-12-28, evening: the first firmware file replaced by our own code
+
+Goal: players should need no firmware files. The game imports 49 functions of `libsre` and `libspurs_jq` (35 cellSpurs, 13 cellSpursJq,
+1 cellSync), and its sound library loads `flashMP3.pic`, an SPU program that decodes MP3. That one is done.
+
+- **How it is called** was found from outside: registers and local store were recorded before and after each call of a real run. A
+  frame goes in, 1152 or 576 samples of 16 bits come out, the second channel 0x1000 bytes behind the first.
+- **Our decoder** (`crates/mech-mp3`) is adapted from nanomp3-core (MIT). Up to 16 kHz it gave the same sound at once. The
+  console's decoder differs in two ways, both taken over: it leaves out the highest band of long blocks, which has no scale
+  of its own, and it cuts samples to whole numbers instead of rounding.
+- **Compared** with the firmware's decoder in the interpreter, on the first 40 frames of up to six sounds of each of the ten formats
+  in the game (1, 2 and 6 channels, 16 to 48 kHz): 1771 frames, 2,787,840 samples, 0.6 % of them differ, none by more than 1.
+  Two sounds recorded from the running game: 62 of 96,000 samples differ, by 1. The test fight ran to its end with music, voices and effects.
+- The game now gets a file of our own, 632 bytes long, that hands each frame to the host. The launcher no longer asks for the
+  firmware's.
+
+Next: SPURS, in the order task sets with event flags and queues, job chains, job queue.

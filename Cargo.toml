@@ -15,6 +15,7 @@ mech-disc = { path = "crates/mech-disc" }
 mech-elf = { path = "crates/mech-elf" }
 mech-ppu = { path = "crates/mech-ppu" }
 mech-movie = { path = "crates/mech-movie" }
+mech-mp3 = { path = "crates/mech-mp3" }
 mech-spu = { path = "crates/mech-spu" }
 mech-analysis = { path = "crates/mech-analysis" }
 mech-codegen = { path = "crates/mech-codegen" }

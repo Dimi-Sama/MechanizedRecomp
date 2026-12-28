@@ -1,0 +1,18 @@
+[package]
+name = "mech-game-title"
+version = "0.1.0"
+edition = "2024"
+[dependencies]
+mech-disc = { path = "../../../crates/mech-disc" }
+mech-runtime = { path = "../../../crates/mech-runtime", default-features = false }
+toml = { version = "1", default-features = false, features = ["parse", "display", "serde", "std"] }
+
+[lib]
+crate-type = ["staticlib"]
+[profile.release]
+panic = "abort"
+
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(mech_ps5)"] }
+
+[workspace]

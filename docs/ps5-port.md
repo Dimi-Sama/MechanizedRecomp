@@ -72,6 +72,33 @@ Read on 2026-12-28, for facts and not for code: [Skate 3](https://github.com/elr
 Done on 2026-12-28: window, controllers and sound of a desktop are optional now (feature `desktop` of `mech-runtime`), and everything else, with the
 compiler, passes `cargo check` for FreeBSD, the relative of the console's system. It has not been linked or run there.
 
+With `--cfg mech_ps5` the runtime takes the console's own way for the screen (`Window` in `mech-video/src/gpu.rs`, Vulkan from the linked driver), the controller and its motors
+(`mech-runtime/src/ps5/pad.rs`), sound (`speaker.rs`), the system's first picture and the end of the program (`window.rs`). This compiles and has not been linked or run.
+Select is the touch pad's button.
+
+### The first title
+
+`tools/ps5/first_title/` shows a moving picture through `mech-video`, reads the controller, plays a tone and ends properly. It uses the runtime's own files for these
+and nothing of the game. Its test draws on a PC. Its title ID is PPSA99412. To build it:
+
+1. The driver, in Linux as an ordinary user: `setup-native-dependencies.sh`, `build-radv.sh release` and `rebuild-libc.sh` of PS5_Vulkan (7f492b4c), beside checkouts of PS5_PayloadSDK
+   and PS5_Mesa. Then `ps5/tools/setup-sdk.sh` of PS5_VulkanTemplate (91179df7): its newer kit has `readlink` and `mkstemp`, which a title lacks otherwise.
+2. The Rust part, on any system: in its folder `cargo build --release -Z build-std=std,panic_abort --target x86_64-unknown-freebsd` with `RUSTC_BOOTSTRAP=1` and
+   `RUSTFLAGS="-Z tls-model=emulated -C relocation-model=pic -C target-cpu=znver2 --cfg mech_ps5"`.
+3. In Linux `tools/ps5/link_title.sh PS5_VULKAN PS5_VULKANTEMPLATE/.deps/native/ps5-payload-sdk libmech_first_title.a tools/ps5/first_title OUT`, which makes the folder to copy to `/data/homebrew/`.
+
+It has not run on the console yet. When the picture is closed it repeats the engine's steps of `rust_probe`, now as a title.
+
+### The game as a title
+
+`tools/ps5/game_title/` is the whole engine with a `main`: PPSA99413, built with the same three steps. It looks for the disc image and the decrypted files in `/app0/game`, keeps everything
+else in `/app0/data`, and names what is missing in a notification and in `data/last-run.txt`. [What a player does](ps5-install.md) is written down.
+`python tools/package.py OUT/PPSA99413 PS5 x86_64-unknown-freebsd DIST` makes the archive with all notices. It links and is signed; it has **not run** yet.
+
+- Threads get their stacks from direct memory (`threads.c`; `threads_test.c` tries it on Linux with 1,200 threads from six others at once).
+- The slow installation is avoided by copying `dev_hdd0` from a PC. Reading the archives from the disc image is still open.
+- Our waits already spin before they sleep. What they cost on the console has to be measured.
+
 | Area | Work | Evidence before testing missions |
 |---|---|---|
 | Startup | Add a PS5 entry point for `mech-runtime::run`. Build the Rust core against the SDK with the same ABI as the native title. Exclude the desktop window, controller and audio dependencies from that build. | The title identifies the build, shows an input error and exits cleanly. |
@@ -99,6 +126,39 @@ shipping PS5 metadata. If that path fails, use a small separate PS5 setup app to
 their locations. The game then starts from RecompStore with that setup. Windows and Linux continue to
 ship their current manifest. See the [RecompStore overview](https://www.recompstore.com/how?lang=en-GB)
 and [submission page](https://www.recompstore.com/submit).
+
+### What the store does, read from its source and its public list
+
+Read on 2026-12-28 from RecompStore 4.0.3 and `catalog.json` of its site. Nothing of this has been tried with our title yet.
+
+- It installs the zip of a **public** GitHub release into `/data/homebrew/<title ID>`. Under "Your own sources" a player can add any
+  GitHub repository, marked as not checked. That is the way to try ours before it is listed.
+- A listing says in `setup` which files the player picks, and the store copies or moves them into the title's folder. PPSA99413 was
+  not in the list on that day.
+- `keep` names what an update leaves alone, `saves` what "delete but keep saves" and backups cover, `logs` what a report takes.
+- The store has kinds for Xbox 360 discs, which it unpacks. A PlayStation 3 image has to be a plain `file`, as the title reads it whole.
+
+A listing for this title, as a draft for the submission page:
+
+```json
+{
+  "id": "PPSA99413",
+  "setup": {
+    "dataDir": "",
+    "slots": [
+      { "key": "game", "label": "Game disc (USA or Europe)", "kind": "file", "ext": ".iso", "to": "game", "move": true, "required": true },
+      { "key": "files", "label": "Your folder with the decrypted files", "kind": "folder", "pick": "EBOOT.elf", "to": "game/files", "required": true }
+    ]
+  },
+  "saves": ["data/dev_hdd0/home", "data/settings.toml"],
+  "logs": ["data/*.txt"],
+  "keep": ["game", "data"],
+  "minStore": "2.6.0"
+}
+```
+
+The title finds the image in `game` and the decrypted files in any folder below it. The hard step for players is the second one: other
+titles in the list need only a disc image, ours also needs files that the player decrypts on a PC.
 
 ## Measure and package
 
@@ -145,10 +205,10 @@ thread-local values, the clock and writing a file work from Rust there. This was
 | Code that is added while other code of the same memory can run | good, 100 functions |
 | Local store seen in three places | good |
 | SPU compiler: a small program of our own, compiled by Cranelift, each result compared with the interpreter | good, 1.2 ms with compiling, then 37 µs for 30,000 rounds (500 µs and 13 µs on the PC) |
-| Size of a file | wrong: 0 |
+| Size of a file | wrong: 0. Good in the third run, after the correction below |
 
 - Without a running application all memory steps failed with `0x80020002`: a payload borrows direct memory from the application. A title has its own, and that way has not been tried yet.
-- The size was wrong because the console has the file structures from before FreeBSD 12 and Rust expects those after. `std_gaps.c` translates now, and `build_probe.sh` leads Rust's calls there. This version is built and has not run on the console yet.
+- The size was wrong because the console has the file structures from before FreeBSD 12 and Rust expects those after. `std_gaps.c` translates now, and `build_probe.sh` leads Rust's calls there. In a third run that day all steps were good, also numbers below the smallest usual one on a new thread.
 - The engine's side is `crates/mech-memory/src/console.rs`, used with `--cfg mech_ps5`; the second flag `mech_ps5_payload` is for programs of a payload loader.
 
 Linux is still needed once, for the graphics driver: its build uses tools (`mesa_clc`) that need LLVM's development files. What comes out is one archive to link with, so any Linux can make it.

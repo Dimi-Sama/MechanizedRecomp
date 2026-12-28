@@ -219,10 +219,10 @@ pub fn unload(c: &mut Call) -> u64 {
     mech_video::show_panel(None);
     if let Some(e) = ENTRY.lock().unwrap().take() {
         let units: Vec<u16> = e.text.iter().collect::<String>().encode_utf16().take(e.limit).collect();
-        let result = match e.result {
-            Some(0) if units.is_empty() => 3,
-            r => r.unwrap_or(2),
-        };
+        // There is a result for no text at all, 3, but this program does not know it and waits forever after it. An empty
+        // text is confirmed like any other.
+        let result = e.result.unwrap_or(2);
+        eprintln!("text entry is over: result {result}, {} letters", units.len());
         mem::w32(out, result);
         let at = mem::r32(out + 8);
         if at != 0 && result == 0 {

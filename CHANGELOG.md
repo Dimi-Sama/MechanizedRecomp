@@ -8,11 +8,16 @@ First 0.1 beta. The game starts and can be played, but has not been played from 
 
 - Both discs, USA and Europe, with menus, saves, movies, workshop, missions, sound and trophies. No online play.
 - Up to 60, 90 or 120 pictures per second, resolutions from 854x480 to 3840x2160, 16:10, 21:9 and 32:9, sharper shadows and textures.
+- The launcher can let your own RPCS3 decrypt what the game needs, so that you only choose your disc image.
+- The sound no longer needs a file of the console's firmware (`flashMP3.pic`): the project has its own MP3 decoder now.
+- The language can be changed in the menu over the game, for the next start.
+- Confirming an empty pilot name no longer stops the game.
 - A launcher that works with mouse, keyboard and controller, and adds itself to Steam.
 - Resolution and shadows can be changed while you play: Select + L3, or F9.
 - An optional in-game FPS overlay with the slowest frame of the last second and a detailed frame-time graph. Set it in the launcher or cycle it with F10 or Select + R3.
 - Profiles with saves of their own. Saves can be exported to and imported from a zip.
 - "Report a problem" makes a zip with logs, settings and facts about the computer.
 - On a Steam Deck the first mission still falls into the 40s at some places, and eight earlier UNAC test fights averaged 69 fps.
+- PS5, experimental: an archive for consoles that run homebrew. It runs on firmware 14.00, tried up to the tutorial. See [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
 - Startup checks CPU features, Vulkan features and extensions, available space for the archives and incomplete installation files.
 - Graphics errors include the command offset and flip count. Diagnostic logs can include CPU time by guest thread.

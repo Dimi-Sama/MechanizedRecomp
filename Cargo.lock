@@ -1722,6 +1722,10 @@ dependencies = [
 ]
 
 [[package]]
+name = "mech-mp3"
+version = "0.1.0"
+
+[[package]]
 name = "mech-ppu"
 version = "0.1.0"
 
@@ -1740,6 +1744,7 @@ dependencies = [
  "mech-elf",
  "mech-memory",
  "mech-movie",
+ "mech-mp3",
  "mech-ppu",
  "mech-spu",
  "mech-video",

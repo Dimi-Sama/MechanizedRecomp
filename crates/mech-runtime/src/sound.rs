@@ -25,7 +25,7 @@ const LOOK: Duration = Duration::from_secs(2);
 struct Queue {
     frames: VecDeque<[f32; 2]>,
     /// False until the queue has filled up, at the start and after it ran empty.
-    #[cfg_attr(not(feature = "desktop"), expect(dead_code, reason = "a device sets and reads it"))]
+    #[cfg_attr(not(any(mech_ps5, feature = "desktop")), expect(dead_code, reason = "a device sets and reads it"))]
     going: bool,
     /// How often it ran empty.
     empty: u32,
@@ -190,8 +190,11 @@ fn wav_head(bytes: u32) -> Vec<u8> {
 #[cfg(feature = "desktop")]
 #[path = "speaker.rs"]
 mod speaker;
+#[cfg(mech_ps5)]
+#[path = "ps5/speaker.rs"]
+mod speaker;
 /// No device in a build without a desktop's sound.
-#[cfg(not(feature = "desktop"))]
+#[cfg(not(any(mech_ps5, feature = "desktop")))]
 mod speaker {
     pub struct Stream;
     pub fn open() -> anyhow::Result<(Stream, super::Shared)> {

@@ -12,8 +12,8 @@
     },
     {
       "id": "files",
-      "label": "Your folder with decrypted files",
-      "help": "EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat from the disc; libsre.prx, libspurs_jq.prx and flashMP3.pic from your console's firmware.",
+      "label": "Your RPCS3 folder, or a folder with decrypted files",
+      "help": "RPCS3 with the PlayStation 3 firmware installed decrypts what the game needs. Or choose a folder with EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat from the disc; libsre.prx and libspurs_jq.prx from your console's firmware.",
       "role": "other",
       "formats": [{ "type": "folder" }]
     }

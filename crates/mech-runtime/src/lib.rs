@@ -22,16 +22,19 @@ mod profile;
 mod rate;
 mod room;
 mod rsx;
-#[cfg_attr(not(feature = "desktop"), path = "no_rumble.rs")]
+#[cfg_attr(mech_ps5, path = "ps5/pad.rs")]
+#[cfg_attr(not(any(mech_ps5, feature = "desktop")), path = "no_rumble.rs")]
 mod rumble;
 mod screen;
 pub use screen::parse_size;
 mod search;
 mod sound;
 mod spu;
+mod starting;
 mod thread;
 mod vfs;
-#[cfg_attr(not(feature = "desktop"), path = "no_window.rs")]
+#[cfg_attr(mech_ps5, path = "ps5/window.rs")]
+#[cfg_attr(not(any(mech_ps5, feature = "desktop")), path = "no_window.rs")]
 mod window;
 
 pub use fault::stop;
@@ -98,7 +101,27 @@ const PROGRAM_PATH: &str = "/dev_bdvd/PS3_GAME/USRDIR/EBOOT.BIN";
 pub fn exit_process(code: i32) -> ! {
     rumble::end();
     eprintln!("the program ended with code {code} after {:.2?}", thread::since_boot());
+    #[cfg(mech_ps5)]
+    window::leave();
+    #[cfg(not(mech_ps5))]
     std::process::exit(code)
+}
+
+/// The language of the console's owner, as in [`Options::language`], if the game has it.
+#[cfg(mech_ps5)]
+pub fn system_language() -> Option<&'static str> {
+    window::language()
+}
+/// Shows a text of the system over whatever is on the screen.
+#[cfg(mech_ps5)]
+pub fn tell(text: &str) {
+    window::tell(text);
+}
+/// Shows why the program cannot go on, and ends it.
+#[cfg(mech_ps5)]
+pub fn give_up(why: &str) -> ! {
+    window::tell(&format!("MechanizedRecomp stopped: {why}"));
+    window::leave()
 }
 
 fn read(p: &Path) -> Result<Vec<u8>> {
@@ -124,6 +147,7 @@ pub fn run(config: Config) -> Result<Infallible> {
     mech_video::prefer(&config.options.gpu);
     let _ = OPTIONS.set(config.options);
     screen::start();
+    starting::begin();
     let modules = MODULES.iter().map(|m| read(&config.firmware.join(m))).collect::<Result<Vec<_>>>()?;
     let mut executable = read(&config.executable)?;
     rate::adjust(&mut executable);

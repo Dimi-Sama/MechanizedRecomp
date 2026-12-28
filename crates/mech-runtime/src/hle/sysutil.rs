@@ -43,6 +43,17 @@ pub enum Speech {
     German,
     Italian,
 }
+impl Speech {
+    /// The first three are on every disc, the others only on the European one.
+    pub const ALL: [Speech; 5] = [Speech::English, Speech::French, Speech::Spanish, Speech::German, Speech::Italian];
+    /// As in `Options::language`.
+    pub fn word(self) -> &'static str {
+        ["english", "french", "spanish", "german", "italian"][self as usize]
+    }
+    pub fn own_name(self) -> &'static str {
+        ["English", "Français", "Español", "Deutsch", "Italiano"][self as usize]
+    }
+}
 /// The console's number for the language its owner speaks. The program picks its texts by it, and English ones for those that
 /// it does not have.
 static LANGUAGE: LazyLock<u32> = LazyLock::new(|| {

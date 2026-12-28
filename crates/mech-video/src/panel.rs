@@ -40,7 +40,7 @@ impl Panel {
         Panel { size, pixels, scale: self.scale * by }
     }
 
-    fn bytes(&self) -> &[u8] {
+    pub(crate) fn bytes(&self) -> &[u8] {
         // SAFETY: the pixels are plain numbers, with four bytes each and no padding.
         unsafe { std::slice::from_raw_parts(self.pixels.as_ptr().cast::<u8>(), self.pixels.len() * 4) }
     }

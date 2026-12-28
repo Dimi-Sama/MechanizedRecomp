@@ -1,6 +1,7 @@
 //! The launcher's window: one list that a mouse, a keyboard or a controller moves through.
 
 use crate::browse::{Browser, Entry, Want};
+use crate::decrypt::{self, Rpcs3};
 use crate::files::{Decrypted, Version, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
 use crate::profiles::{self, Profile};
@@ -21,6 +22,10 @@ enum Item {
     Play,
     Disc,
     Files,
+    // Of the page about the decrypted files.
+    Decrypt,
+    Choose,
+    // Of the first page again.
     Language,
     Rate,
     FpsOverlay,
@@ -54,6 +59,7 @@ enum Item {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
     Main,
+    Files,
     Profiles,
     Tools,
     Report,
@@ -62,6 +68,7 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Main => "Mechanized Recomp",
+            Page::Files => "Mechanized Recomp / Decrypted files",
             Page::Profiles => "Mechanized Recomp / Profiles",
             Page::Tools => "Mechanized Recomp / Tools",
             Page::Report => "Mechanized Recomp / Report a problem",
@@ -71,6 +78,7 @@ impl Page {
     fn items(self, steam: bool) -> Vec<Item> {
         let all: &[Item] = match self {
             Page::Main => &ITEMS,
+            Page::Files => &[Item::Decrypt, Item::Choose, Item::Back],
             Page::Profiles => {
                 &[Item::Profile, Item::Name, Item::New, Item::Export, Item::Import, Item::Remove, Item::Back]
             }
@@ -168,6 +176,8 @@ struct Done {
     say: String,
     /// The profile that was made.
     new: Option<Profile>,
+    /// The folder with decrypted files that was made.
+    files: Option<PathBuf>,
     /// A file to show to the user.
     show: Option<PathBuf>,
 }
@@ -195,6 +205,8 @@ struct App {
     back: Option<TextureHandle>,
     logo: Option<TextureHandle>,
     files: Check<Decrypted>,
+    /// The player's RPCS3, which can decrypt the files.
+    rpcs3: Check<Rpcs3>,
     gpus: Vec<String>,
     trouble: Option<String>,
     pad: Receiver<Action>,
@@ -284,6 +296,7 @@ impl App {
         App {
             disc: Check::start(ctx, &settings.disc, check_disc_with_art),
             files: Check::start(ctx, &settings.files, check_decrypted),
+            rpcs3: Check { coming: None, result: None },
             pad: listen(ctx.clone()),
             data: data.into(),
             page: Page::Main,
@@ -334,6 +347,7 @@ impl App {
     fn back(&mut self) -> bool {
         match self.page {
             Page::Main => return false,
+            Page::Files => self.open(Page::Main, Item::Files),
             Page::Profiles => self.open(Page::Main, Item::Profile),
             Page::Tools => self.open(Page::Main, Item::Tools),
             Page::Report => self.open(Page::Tools, Item::Report),
@@ -358,6 +372,7 @@ impl App {
             Ok(Done {
                 say: format!("Written to the folder \"shared\": {}", file_name(&file)),
                 new: None,
+                files: None,
                 show: Some(file),
             })
         });
@@ -367,7 +382,7 @@ impl App {
         self.work(ctx, move || {
             let new = profiles::import(&data, &zip)?;
             let say = format!("The saves are in a new profile: {}. It is chosen now.", new.name);
-            Ok(Done { say, new: Some(new), show: None })
+            Ok(Done { say, new: Some(new), files: None, show: None })
         });
     }
     fn report(&mut self, ctx: &egui::Context) {
@@ -377,14 +392,32 @@ impl App {
             let file = report::make(&data, &s, version, kind, with_saves)?;
             let say =
                 format!("Written to the folder \"shared\": {}. Look into it before you attach it.", file_name(&file));
-            Ok(Done { say, new: None, show: Some(file) })
+            Ok(Done { say, new: None, files: None, show: Some(file) })
         });
     }
-    fn follow_work(&mut self) {
+    /// Lets the player's RPCS3 decrypt what the game needs.
+    fn decrypt(&mut self, ctx: &egui::Context, rpcs3: Rpcs3) {
+        if !self.disc.good() {
+            self.trouble = Some("Choose your disc image first.".into());
+            return;
+        }
+        let (disc, data) = (self.settings.disc.clone(), self.data.clone());
+        self.work(ctx, move || {
+            let made = decrypt::make(&rpcs3, &disc, &data)?;
+            let say = "RPCS3 has decrypted the files. The game can start now.".into();
+            Ok(Done { say, new: None, files: Some(made), show: None })
+        });
+    }
+    fn follow_work(&mut self, ctx: &egui::Context) {
+        self.rpcs3.look();
         self.work.look();
         match self.work.result.take() {
             Some(Ok(done)) => {
                 self.news = Some(done.say);
+                if let Some(p) = done.files {
+                    self.choose_files(ctx, p);
+                    self.open(Page::Main, Item::Play);
+                }
                 if let Some(p) = done.new {
                     self.settings.profile = p.number;
                     self.profiles = profiles::list(&self.data);
@@ -470,6 +503,10 @@ impl App {
         (self.back, self.logo) = (None, None);
     }
     fn choose_files(&mut self, ctx: &egui::Context, p: PathBuf) {
+        if let Some(rpcs3) = decrypt::in_folder(&p) {
+            self.rpcs3 = Check { coming: None, result: Some(Ok(rpcs3.clone())) };
+            return self.decrypt(ctx, rpcs3);
+        }
         self.files = Check::start(ctx, &p, check_decrypted);
         self.settings.files = p;
     }
@@ -524,7 +561,7 @@ impl App {
         let d = rfd::FileDialog::new();
         let chosen = match want {
             Want::Disc => d.set_title("Your disc image").add_filter("Disc image", &["iso", "ISO"]).pick_file(),
-            Want::Folder => d.set_title("The folder with your decrypted files").pick_folder(),
+            Want::Folder => d.set_title("The folder with your decrypted files, or with RPCS3").pick_folder(),
             Want::Saves => d.set_title("A zip with saves").add_filter("Zip", &["zip", "ZIP"]).pick_file(),
         };
         if let Some(p) = chosen {
@@ -598,7 +635,19 @@ impl App {
         match (item, by) {
             (Item::Play, None) if ready => self.start(ctx.input(|i| i.time)),
             (Item::Disc, None) => self.choose(ctx, Want::Disc, mouse),
-            (Item::Files, None) => self.choose(ctx, Want::Folder, mouse),
+            (Item::Files, None) => {
+                self.open(Page::Files, Item::Decrypt);
+                if self.rpcs3.coming.is_none() && !self.rpcs3.good() {
+                    self.rpcs3 =
+                        Check::run(ctx, || decrypt::find().ok_or_else(|| "Not found: choose its folder".into()));
+                }
+            }
+            (Item::Decrypt, None) => match &self.rpcs3.result {
+                Some(Ok(r)) => self.decrypt(ctx, r.clone()),
+                Some(Err(_)) => self.choose(ctx, Want::Folder, mouse),
+                None => {}
+            },
+            (Item::Choose, None) => self.choose(ctx, Want::Folder, mouse),
             (Item::Steam, None) if matches!(self.steam, InSteam::No | InSteam::Silent) => {
                 self.add_to_steam(ctx.input(|i| i.time));
             }
@@ -662,7 +711,22 @@ impl App {
             Item::Files => (
                 "Decrypted files",
                 short(&s.files, 38),
-                "A folder with EBOOT.elf, libsre.prx, libspurs_jq.prx, flashMP3.pic, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
+                "What the disc and the console keep encrypted. Your RPCS3 can make these files, or you choose a folder with them.",
+            ),
+            Item::Decrypt => (
+                "Make them with RPCS3",
+                match &self.rpcs3.result {
+                    _ if self.work.coming.is_some() => "Working…".into(),
+                    Some(Ok(r)) => short(Path::new(&r.name()), 28),
+                    Some(Err(why)) => why.clone(),
+                    None => "Looking for it…".into(),
+                },
+                "Your RPCS3 decrypts what the game needs from your disc image. It must have the PlayStation 3 firmware installed.",
+            ),
+            Item::Choose => (
+                "Choose a folder",
+                String::new(),
+                "One with EBOOT.elf, libsre.prx, libspurs_jq.prx, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
             ),
             Item::Language => (
                 "Language",
@@ -833,7 +897,7 @@ impl App {
         } else if item == Item::Steam {
             let color = if matches!(self.steam, InSteam::Yes | InSteam::Restart) { GREEN } else { YELLOW };
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, color);
-        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make) {
+        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make | Item::Decrypt) {
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, if item == Item::Name { LIGHT } else { YELLOW });
         } else if !value.is_empty() {
             // Between two arrows at fixed places, so that they stay below the pointer.
@@ -899,7 +963,7 @@ impl App {
             }
         }
         self.follow(&ctx);
-        self.follow_work();
+        self.follow_work(&ctx);
 
         let mut actions: Vec<Action> = self.pad.try_iter().collect();
         let mut clicks = Vec::new();
@@ -1042,7 +1106,7 @@ impl App {
             None => match &self.browser {
                 Some(b) if b.want == Want::Saves => (self.describe(Item::Import).2, YELLOW),
                 Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso), USA or Europe.", YELLOW),
-                Some(_) => (self.describe(Item::Files).2, YELLOW),
+                Some(_) => ("The folder with your decrypted files, or the one with RPCS3.", YELLOW),
                 None => (self.describe(self.items[self.at]).2, YELLOW),
             },
         };
@@ -1245,10 +1309,12 @@ mod tests {
         assert!(app.browser.is_none());
         assert_eq!((app.items[app.at], &app.settings.disc), (Item::Disc, &top.join("disc/game.iso")));
         // The first line takes the folder that is shown; B changes nothing.
-        go(&mut app, &[Move(1), Use, Action::Page(1), Change(1), Use]);
+        go(&mut app, &[Move(1), Use, Move(1), Use, Action::Page(1), Change(1), Use]);
         assert_eq!(app.settings.files, top.join("disc"));
         go(&mut app, &[Use, Change(-1), Leave]);
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
+        go(&mut app, &[Leave]);
+        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Files));
         go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1)]);
         assert_eq!(app.settings.language, "spanish");
         assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
@@ -1322,7 +1388,7 @@ mod tests {
     fn all_rows_fit_into_the_menu() {
         for (steam, page) in [false, true]
             .into_iter()
-            .flat_map(|s| [Page::Main, Page::Profiles, Page::Tools, Page::Report].map(|p| (s, p)))
+            .flat_map(|s| [Page::Main, Page::Files, Page::Profiles, Page::Tools, Page::Report].map(|p| (s, p)))
         {
             let all = places(&page.items(steam));
             assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));

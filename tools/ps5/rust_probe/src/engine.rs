@@ -8,8 +8,9 @@ use std::sync::atomic::{AtomicBool, AtomicU32, Ordering::Relaxed};
 use std::time::Instant;
 
 type Step = (&'static str, fn(&str) -> Result<String, String>);
-const STEPS: [Step; 6] = [
+const STEPS: [Step; 7] = [
     ("file sizes", file_sizes),
+    ("small numbers", small_numbers),
     ("memory of the game", guest_memory),
     ("code that stays", code_that_stays),
     ("code that is added", code_that_is_added),
@@ -53,6 +54,12 @@ fn file_sizes(path: &str) -> Result<String, String> {
     let entry = folder.flatten().find(|e| Some(e.file_name().as_os_str()) == path.file_name());
     same("listed with its size", entry.and_then(|e| e.metadata().ok()).map(|m| m.len()), Some(LEN as u64))?;
     Ok(format!("{LEN} bytes"))
+}
+
+fn small_numbers(_: &str) -> Result<String, String> {
+    let half = std::hint::black_box(f32::MIN_POSITIVE) / std::hint::black_box(2.0);
+    same("half of the smallest usual number", half.to_bits(), 0x40_0000)?;
+    Ok("kept on a new thread".into())
 }
 
 fn guest_memory(_: &str) -> Result<String, String> {

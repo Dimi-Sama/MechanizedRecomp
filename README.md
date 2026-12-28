@@ -55,6 +55,7 @@ The launcher. Logo and background are read from your own disc image, and are not
 | Online play, voice chat | Not there |
 | Windows 11 with an NVIDIA card, Steam Deck OLED | Tried |
 | Other cards, other Linux systems | Not tried. Reports are welcome |
+| PlayStation 5 with homebrew | Experimental. The program is built, but has [not run on a console yet](docs/ps5-install.md) |
 
 Speed on a Steam Deck OLED at 1280x800 without a limit, 2026-12-26:
 
@@ -74,16 +75,18 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
 - Your own **decrypted disc image** (`.iso`), USA or European version.
-- One folder with these files, **decrypted**, from your own disc and console. Folders inside it are searched too.
+- [RPCS3](https://rpcs3.net) with the PlayStation 3 firmware installed in it (File > Install Firmware). The launcher starts it once,
+  under **Decrypted files > Make them with RPCS3**, and it decrypts what the game needs from your disc image. Playing does not need it.
+
+Or, instead of RPCS3, one folder with these files, **decrypted**, from your own disc and console. Folders inside it are searched too:
 
 | File | From |
 |---|---|
 | `EBOOT.elf` | The disc's `EBOOT.BIN`. It has to be of the same version as the disc image |
 | `script.bhd.sdat.unedat`, `script.bdt.sdat.unedat` | The disc |
 | `libsre.prx`, `libspurs_jq.prx` | The console's firmware |
-| `flashMP3.pic` | The console's firmware. Without it there is no sound |
 
-This project cannot give you these files, tell you where to get them, or decrypt them. Please do not ask for them in issues.
+This project holds no keys and cannot give you these files or tell you where to get them. Please do not ask for them in issues.
 
 **Build it** with [Rust](https://rustup.rs) 1.100 or later. On Linux, the headers of ALSA, udev, Wayland and xkbcommon are needed too
 (`libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev` on Debian and Ubuntu).

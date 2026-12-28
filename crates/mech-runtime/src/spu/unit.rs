@@ -3,6 +3,7 @@
 mod commands;
 mod geometry;
 mod inputs;
+pub mod sound;
 
 use super::{EVENT_EXCEPTION, EVENT_USER, GROUP_WINDOW, Group, Spu, WINDOW_STEP};
 use crate::lv2::{EBUSY, ENOTCONN};
@@ -628,7 +629,7 @@ impl Environment for Unit<'_> {
         }
     }
 
-    fn stop(&mut self, s: &mut Registers, _: &mut LocalStore, code: u32) -> Option<()> {
+    fn stop(&mut self, s: &mut Registers, ls: &mut LocalStore, code: u32) -> Option<()> {
         self.pc.set(s.pc);
         match code {
             0x100 => std::thread::yield_now(),
@@ -645,6 +646,7 @@ impl Environment for Unit<'_> {
             0x111 => return self.receive_event(false),
             // Asks for a system module; there is none that the program has to wait for.
             0x120 => {}
+            sound::DECODE => sound::decode(s, ls),
             _ => {
                 let q = self.group.events.lock().unwrap()[1].clone();
                 eprintln!("note: spu {:#x} stopped with code {code:#x} at {:#x}", self.me.id, s.pc);

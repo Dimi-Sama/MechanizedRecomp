@@ -1,0 +1,10 @@
+[package]
+name = "mech-mp3"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+license = "MIT"
+description = "Decodes single MP3 frames as the console's own decoder does. Adapted from nanomp3-core"
+
+[lints]
+workspace = true

@@ -32,10 +32,61 @@ impl Window {
         Ok(unsafe { ash_window::create_surface(entry, instance, self.display, self.window, None)? })
     }
 }
+/// The screen of a PS5, which there is one of.
+#[cfg(mech_ps5)]
+pub struct Window;
+#[cfg(mech_ps5)]
+impl Window {
+    fn extensions(&self) -> Result<&'static [*const std::ffi::c_char]> {
+        static NAMES: [&CStr; 2] = [khr::surface::NAME, khr::display::NAME];
+        Ok(Box::leak(NAMES.map(CStr::as_ptr).into()))
+    }
+    /// # Safety
+    /// The instance must have been made with [`Window::extensions`].
+    unsafe fn surface(&self, entry: &Entry, instance: &Instance) -> Result<vk::SurfaceKHR> {
+        let display = khr::display::Instance::new(entry, instance);
+        // SAFETY: as the caller promises; every value comes from the calls before.
+        unsafe {
+            for p in instance.enumerate_physical_devices()? {
+                let Some(d) = display.get_physical_device_display_properties(p)?.first().map(|d| d.display) else {
+                    continue;
+                };
+                // The largest and fastest one comes first.
+                let modes = display.get_display_mode_properties(p, d)?;
+                let mode = modes.first().context("the screen has no modes")?;
+                let size = mode.parameters.visible_region;
+                eprintln!("screen: {}x{} at {} mHz", size.width, size.height, mode.parameters.refresh_rate);
+                window_size([size.width, size.height]);
+                let info = vk::DisplaySurfaceCreateInfoKHR::default()
+                    .display_mode(mode.display_mode)
+                    .transform(vk::SurfaceTransformFlagsKHR::IDENTITY)
+                    .alpha_mode(vk::DisplayPlaneAlphaFlagsKHR::OPAQUE)
+                    .image_extent(size);
+                return Ok(display.create_display_plane_surface(&info, None)?);
+            }
+        }
+        bail!("no screen")
+    }
+}
+/// The driver is a part of the program there, and there is nothing to load.
+#[cfg(mech_ps5)]
+fn vulkan() -> Result<Entry> {
+    unsafe extern "system" {
+        fn vk_icdGetInstanceProcAddr(instance: vk::Instance, name: *const std::ffi::c_char) -> vk::PFN_vkVoidFunction;
+    }
+    let first = ash::StaticFn { get_instance_proc_addr: vk_icdGetInstanceProcAddr };
+    // SAFETY: the driver's own function, which stays.
+    Ok(unsafe { Entry::from_static_fn(first) })
+}
+#[cfg(not(mech_ps5))]
+fn vulkan() -> Result<Entry> {
+    // SAFETY: the system's Vulkan library, which every program may load.
+    unsafe { Entry::load() }.context("no Vulkan driver")
+}
 /// There is none in a build without the feature `window`.
-#[cfg(not(feature = "window"))]
+#[cfg(not(any(mech_ps5, feature = "window")))]
 pub enum Window {}
-#[cfg(not(feature = "window"))]
+#[cfg(not(any(mech_ps5, feature = "window")))]
 impl Window {
     fn extensions(&self) -> Result<&'static [*const std::ffi::c_char]> {
         match *self {}
@@ -110,7 +161,7 @@ pub struct Card {
 pub fn cards() -> Result<Vec<Card>> {
     // SAFETY: the calls follow the Vulkan specification, and the instance is not used after its end.
     unsafe {
-        let entry = Entry::load().context("no Vulkan driver")?;
+        let entry = vulkan()?;
         let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
         let instance = entry.create_instance(&vk::InstanceCreateInfo::default().application_info(&app), None)?;
         let all = instance.enumerate_physical_devices().map(|all| {
@@ -151,7 +202,7 @@ impl Gpu {
     pub fn new(window: Option<&Window>) -> Result<Gpu> {
         // SAFETY: the calls below follow the Vulkan specification; every pointer lives through its call.
         unsafe {
-            let entry = Entry::load().context("no Vulkan driver")?;
+            let entry = vulkan()?;
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
             let mut extensions = Vec::new();
             if let Some(w) = window {

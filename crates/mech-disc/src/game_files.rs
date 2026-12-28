@@ -44,9 +44,6 @@ pub fn check_disc(path: &Path) -> Result<Version, String> {
     Ok(version)
 }
 
-/// Where the codec for the game's sound can be, from the folder with the modules.
-const CODEC: [&str; 2] = ["flashMP3.pic", "dev_flash/sys/external/flashMP3.pic"];
-
 #[derive(Debug, Clone, PartialEq)]
 pub struct Decrypted {
     /// One of each version at most, and one at least.
@@ -126,10 +123,6 @@ pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
     }
     let firmware = together(&found, &FIRMWARE)
         .ok_or("libsre.prx and libspurs_jq.prx are missing: two modules of the firmware, decrypted.")?;
-    // The game goes on without this one, but with no sound at all.
-    if !CODEC.iter().any(|f| firmware.join(f).is_file()) {
-        return Err("flashMP3.pic is missing: a file of the firmware, for sound. Put it beside libsre.prx.".into());
-    }
     let sdata = together(&found, &SDATA)
         .ok_or("script.bhd.sdat.unedat and script.bdt.sdat.unedat are missing: two files of the disc, decrypted.")?;
     Ok(Decrypted { executables, firmware, sdata })

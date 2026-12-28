@@ -162,16 +162,21 @@ struct Processor {
 /// File for what [`Renderer::remember`] keeps.
 pub static REMEMBER: std::sync::OnceLock<std::path::PathBuf> = std::sync::OnceLock::new();
 
+pub fn renderer() -> Renderer {
+    Renderer::new(window::handles(), fetch, store, version).unwrap_or_else(|e| stop(&format!("graphics: {e:#}")))
+}
 /// Runs for as long as the program does.
 pub fn run() {
+    follow(renderer());
+}
+/// As [`run`], with a renderer that is there already.
+pub fn follow(mut renderer: Renderer) {
     crate::profile::watch("rsx", None, None);
     let control = CONTROL.load(Ordering::Relaxed);
     let mut state = State::default();
     for (at, v) in FIRST_VALUES {
         state.r[*at as usize / 4] = *v;
     }
-    let mut renderer =
-        Renderer::new(window::handles(), fetch, store, version).unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
     if let Some(file) = REMEMBER.get()
         && let Err(e) = renderer.remember(file, crate::processor::spare())
     {

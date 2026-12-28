@@ -17,13 +17,26 @@ const LEVEL: u8 = 4;
 /// Magic, key, and hash of the rest.
 const HEADER: usize = 8 + 32 + 32;
 
+/// What tells one build of the running program from another.
+#[cfg(not(mech_ps5))]
+fn program() -> Result<Vec<u8>> {
+    let path = std::env::current_exe().context("looking for the running program")?;
+    std::fs::read(path).context("reading the running program")
+}
+/// The system there does not say where the program is, but it is always at the same place. Its size and time are enough: a
+/// new one is copied there as a whole.
+#[cfg(mech_ps5)]
+fn program() -> Result<Vec<u8>> {
+    let m = std::fs::metadata("/app0/eboot.bin").context("looking at the running program")?;
+    Ok(format!("{} {} {:?}", env!("CARGO_PKG_VERSION"), m.len(), m.modified().ok()).into_bytes())
+}
 /// Stands for the compiler, which is part of the running program, and for the kind of code it makes.
 pub fn build() -> Result<[u8; 32]> {
     static KNOWN: OnceLock<[u8; 32]> = OnceLock::new();
     if let Some(b) = KNOWN.get() {
         return Ok(*b);
     }
-    let this = std::fs::read(std::env::current_exe()?).context("reading the running program")?;
+    let this = program()?;
     let b = Sha256::new().chain_update([crate::spu::native_loops() as u8]).chain_update(this).finalize().into();
     Ok(*KNOWN.get_or_init(|| b))
 }
