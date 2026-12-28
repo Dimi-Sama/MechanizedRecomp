@@ -74,7 +74,7 @@
   reproduced at will. Close the game and start it again. If it happens, `data/last-run.txt` helps, or `data/run-before.txt` if the game was
   started once more; with a file `data/control.txt` that has the lines `wait 12` and `state`, the log also says what every thread waits for.
 - The screen shows 60 pictures per second. A higher `rate` is possible, and the pictures in between are not shown.
-- Played there so far: the start of the story. Setup through RecompStore has not been tried.
+- Played there so far: the start of the story. RecompStore, with this repository as a source, installed 0.1.1 over a copy made by hand and kept `game` and `data`. A fresh setup through it has not been tried.
 
 ## Tools and code
 
