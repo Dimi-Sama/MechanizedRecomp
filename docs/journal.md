@@ -165,7 +165,7 @@ that go back because of a number are not compared in that mode. The pictures of 
 
 | Version | Start of the mission | Turned away |
 |---|---|---|
-| before (`6da0992`), two runs | 27.5 and 26.3 ms | 12.4 and 11.9 ms |
+| before (`e6e1387`), two runs | 27.5 and 26.3 ms | 12.4 and 11.9 ms |
 | new code, queue of 256 KB (with the inexact powers of two) | 24.4 ms | 11.2 ms |
 | the same, queue of 1 MB | 20.9 ms | 9.9 ms |
 | final version | 19.5 ms | 9.2 ms |
@@ -211,7 +211,7 @@ The pictures of both views look right.
 | Version | Start of the mission | Turned away |
 |---|---|---|
 | new, another program running beside it | 15.6 ms | 6.9 ms |
-| before (`629389d`), a program of about half a core beside it | 19.8 ms | 10.4 ms |
+| before (`f79695c`), a program of about half a core beside it | 19.8 ms | 10.4 ms |
 | new | 12.0 ms | 5.9 ms |
 | before | 16.9 ms | 8.0 ms |
 | new, with the added check, later | 12.4 ms | 5.8 ms |
@@ -296,7 +296,7 @@ development computer it is the drawing thread.
 Ticks of a region on the development computer, before and after: 0ef88 3,747 and 964; 0e5f0 6,393 and 3,074; 04560 68,992 and
 6,026.
 
-**Measured**, in milliseconds for a picture with `MECH_RATE=60`, not held back by the screen. "Before" is commit `8111344`.
+**Measured**, in milliseconds for a picture with `MECH_RATE=60`, not held back by the screen. "Before" is commit `1379a24`.
 
 | | start | turned away |
 |---|---|---|
