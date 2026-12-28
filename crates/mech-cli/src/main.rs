@@ -47,7 +47,6 @@ fn main() -> Result<()> {
                 .flatten()
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), Source::File(e.path())))
                 .collect(),
-            options: Default::default(),
         })
         .map(|never| match never {}),
         ["bench", elf, rest @ ..] => bench(elf, rest),

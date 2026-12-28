@@ -1050,3 +1050,15 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 - Started from empty data folders: European image, that one file alone, and the USA image. Each reached the menu with 50 MB in the data folder. The
   first mission of the USA version ran by script with data from the image, without gaps in the sound.
 - **Not tried yet:** all of this on the console and on the Deck, and the new row in the launcher's window by hand.
+
+### 2026-12-29: the PS5 asks for its file, and takes it from a USB drive
+
+- 0.1.2 ran on the console from the one file: nothing installed, 57 to 60 pictures per second.
+- A title sees `/data` and USB drives, as ShadowMountPlus mounts them for it. So the game file is looked for in `/data/mechanizedrecomp`, the
+  title's `game` and on drives. Until it is there, the screen says what to do (`starting.rs`). A drive that was plugged in meanwhile was found.
+- Copying from a hard disk to the console: about 2.6 GB fast, then 1.9 to 2.4 MB/s. After the title was started again it went on where it had
+  stopped, and wrote some 2.5 GB fast once more, so the limit seems to count for each start (seen once). Hence the choice between playing from the drive and copying.
+- The first start right after the copy was slow: 71 s for the SPU programs, and gaps in the sound for 15 s. The limit may still have held then. The
+  next one, without the drive: 1.1 s and 3.3 s, 60 pictures per second, no gaps.
+- `tools/ps5/presentation.py` makes the background for the home screen. Its size and header are like those of another title that shows one.
+- **Not tried:** a mission played from the drive, and the row "Prepare for PS5" by hand.

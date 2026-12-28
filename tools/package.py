@@ -63,6 +63,9 @@ def title(folder, target, out, version):
     Path(out).mkdir(parents=True, exist_ok=True)
     # By name, so that nothing gets in that was only lying there.
     files = ["eboot.bin", "sce_module/libc.prx", "sce_sys/icon0.png", "sce_sys/param.json"]
+    # Not every title has a background and music.
+    more = ["sce_sys/pic0.dds", "sce_sys/pic1.dds", "sce_sys/pic1.png", "sce_sys/snd0.at9"]
+    files += [f for f in more if (folder / f).exists()]
     with zipfile.ZipFile(path, "w", zipfile.ZIP_DEFLATED) as z:
         for f in files:
             z.write(folder / f, f"{folder.name}/{f}")

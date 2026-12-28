@@ -208,8 +208,8 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         language: s.language,
         user: s.profile,
     };
-    let Err(e) =
-        mech_runtime::run(mech_runtime::Config { disc: s.disc, executable, data, sdata: found.sdata, options });
+    mech_runtime::choose(options);
+    let Err(e) = mech_runtime::run(mech_runtime::Config { disc: s.disc, executable, data, sdata: found.sdata });
     eprintln!("Error: {e:#}");
     ExitCode::FAILURE
 }

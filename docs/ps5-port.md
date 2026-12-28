@@ -47,7 +47,7 @@ Except where it says so, nothing here has been tried by this project, and not on
 | Which pages were written? | Nothing found | Textures and vertices are compared for each picture, as on Linux before 6.7. This costs time and has to be measured |
 | Vulkan | RADV with 1.4, linked into the title, without a loader | `ash` needs `Entry::from_static_fn`, and a surface of `VK_KHR_display` |
 | Picture sizes on the screen | 3840x2160, 2560x1440 and 1920x1080, at 59.94 or 119.88 Hz | The game's own resolution is free. The menu over the game changes it while it runs |
-| Writing files | About 1.3 GiB fast, then 2 MiB/s. 22 MiB/s through the console's own FTP server | The game's installation of 5.2 GiB would take over half an hour. Reading it from the disc image (ROADMAP) would avoid it, or the store places it |
+| Writing files | About 1.3 GiB fast, then 2 MiB/s. Seen here too on 2026-12-29: after some 2.6 GB from a USB drive, 1.9 to 2.4 MB/s. 22 MiB/s through the console's own FTP server | The game's installation of 5.2 GiB would take over half an hour. Reading it from the disc image (ROADMAP) would avoid it, or the store places it |
 | Folders | `/app0` only, unless a daemon grants `/data` | Data root and inputs belong below `/app0` |
 | Thread-local storage | Emulated | Rust's standard library has to be built for it (`-Z build-std` and `-Z tls-model=emulated`). `tools/ps5/rust_probe` builds that way and has no other kind of thread-local access in it. Ran on the console on 2026-12-28, as a payload |
 | Rounding | Threads start with denormals flushed to zero | Each thread sets its own state first |

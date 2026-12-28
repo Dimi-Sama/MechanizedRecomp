@@ -1,13 +1,20 @@
 //! The game as a title of the PS5.
 //!
-//! Everything is below the title's own folder, which the console shows it as `/app0`:
-//! - `game`: the one file that the launcher on a PC makes ("Prepare for PS5"), under any name that ends with `.iso`. Or a disc image and
-//!   the decrypted files, in any folders.
+//! The game is the one file that the launcher on a PC makes ("Prepare for PS5"), under any name that ends with `.iso`. It is looked
+//! for in `/data/mechanizedrecomp`, in the folder `game` of the title, and on USB drives, from where it is copied to the first. In the first two, it
+//! can also be a disc image and the decrypted files, in any folders. While it is missing, the screen says so and it is looked for again.
+//!
+//! All else is below the title's own folder, which the console shows it as `/app0`:
 //! - `data`: settings, saves, the installed game and what is made at the first start; the same as on a PC.
 //! - `data/last-run.txt`: what the last run said, and `data/run-before.txt` the one before.
 //! - `data/stats`: if a file of this name is there, the log also says now and then how the time was spent.
 //! - `data/control.txt`: if it is there at the start, its lines are followed, also those that are added later, like `state`
 //!   (see `MECH_CONTROL`).
+
+#![cfg_attr(
+    not(mech_ps5),
+    allow(dead_code, reason = "only the console starts the game, and elsewhere there are only tests")
+)]
 
 mod files {
     pub use mech_disc::game_files::*;
@@ -16,17 +23,67 @@ mod files {
 #[path = "../../../../crates/mech-launcher/src/settings.rs"]
 mod settings;
 
+use mech_runtime::Missing;
 use settings::Settings;
 use std::path::{Path, PathBuf};
 
-/// The first disc image in the folder, by name. One that has the decrypted files with it comes before others.
-fn image(folder: &Path) -> Result<PathBuf, String> {
-    let all = std::fs::read_dir(folder).map_err(|e| format!("The folder game cannot be read: {e}."))?;
-    let is_image = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso"));
-    let mut found: Vec<_> = all.flatten().map(|e| e.path()).filter(is_image).collect();
-    found.sort_by_cached_key(|p| (!mech_disc::pack::is(p), p.clone()));
-    let missing = "The game file is missing. On a PC, choose Tools > Prepare for PS5 in the launcher, and copy the .iso into the folder game.";
-    found.into_iter().next().ok_or_else(|| missing.into())
+/// Where a player puts the game. The title's own folder is lost when the title is deleted, and this one is not.
+const FOLDER: &str = "/data/mechanizedrecomp/";
+
+/// A folder to look in, and whether it is only for this game. Others hold whatever their owner put there.
+type Place = (PathBuf, bool);
+
+fn places(top: &Path) -> Vec<Place> {
+    let drives = (0..8).map(|n| PathBuf::from(format!("/mnt/usb{n}")));
+    let drives = drives.flat_map(|d| [(d.join("mechanizedrecomp"), true), (d, false)]);
+    [(top.join("game"), true), (FOLDER.into(), true)].into_iter().chain(drives).collect()
+}
+
+struct Game {
+    disc: PathBuf,
+    executable: mech_disc::pack::Source,
+    sdata: Vec<mech_disc::pack::Named>,
+}
+
+/// The first game in these places that is whole. Otherwise, what is wrong with the first that is not.
+fn look(places: &[Place]) -> Result<Game, Missing> {
+    let mut wrong = Missing::Nowhere;
+    for (folder, own) in places {
+        let Ok(all) = std::fs::read_dir(folder) else { continue };
+        // Other systems leave files with a dot before the name of each file that they copy.
+        let hidden = |p: &Path| p.file_name().is_some_and(|n| n.to_string_lossy().starts_with('.'));
+        let is_image = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("iso")) && !hidden(p);
+        let mut found: Vec<_> = all.flatten().map(|e| e.path()).filter(is_image).collect();
+        found.sort_by_cached_key(|p| (!mech_disc::pack::is(p), p.clone()));
+        for disc in found {
+            match check(&disc, folder, *own) {
+                Ok(game) => return Ok(game),
+                Err(Some(m)) if wrong == Missing::Nowhere => wrong = m,
+                Err(_) => {}
+            }
+        }
+    }
+    Err(wrong)
+}
+/// `None` as the reason for files that have nothing to do with this game.
+fn check(disc: &Path, folder: &Path, own: bool) -> Result<Game, Option<Missing>> {
+    let name = || disc.file_name().unwrap_or_default().to_string_lossy().into_owned();
+    let whole = mech_disc::pack::is(disc);
+    let known = own || name().starts_with("MechanizedRecomp");
+    let version = match files::check_disc(disc) {
+        Ok(v) => v,
+        // The beginning of a copy that has just begun is no disc image yet.
+        Err(_) if known && !whole => return Err(Some(Missing::Unfinished(name()))),
+        Err(why) => return Err((known || whole).then(|| Missing::Wrong(name(), why))),
+    };
+    if !whole && !(own && files::check_decrypted(folder).is_ok()) {
+        return Err(Some(Missing::Unfinished(name())));
+    }
+    let found = files::check_decrypted(if whole { disc } else { folder });
+    let found = found.and_then(|f| f.executable(version).cloned().map(|e| (e, f.sdata)));
+    let (executable, sdata) = found.map_err(|why| Some(Missing::Wrong(name(), why)))?;
+    eprintln!("{}: {}", version.name(), disc.display());
+    Ok(Game { disc: disc.into(), executable, sdata })
 }
 
 /// Reads the settings, or writes the first ones: 4K, and the language of the console.
@@ -47,15 +104,10 @@ fn settings(data: &Path) -> Settings {
     first
 }
 
-/// Finds and checks everything. Reasons are sentences for the player.
-fn prepare(top: &Path) -> Result<mech_runtime::Config, String> {
-    let (game, data) = (top.join("game"), top.join("data"));
-    let disc = image(&game)?;
-    let version = files::check_disc(&disc)?;
-    let found = files::check_decrypted(if mech_disc::pack::is(&disc) { &disc } else { &game })?;
-    let executable = found.executable(version)?.clone();
-    let s = settings(&data);
-    let kept = data.clone();
+/// What the player chose, or the first time, what suits the console.
+fn options(data: &Path) -> mech_runtime::Options {
+    let s = settings(data);
+    let kept = data.to_path_buf();
     let keep = move |c: mech_runtime::Chosen| {
         let new = Settings {
             size: c.picture,
@@ -68,8 +120,8 @@ fn prepare(top: &Path) -> Result<mech_runtime::Config, String> {
             eprintln!("note: the settings could not be kept: {e}");
         }
     };
-    eprintln!("{}, {}", version.name(), s.short());
-    let options = mech_runtime::Options {
+    eprintln!("{}", s.short());
+    mech_runtime::Options {
         rate: (s.rate > 30).then_some(s.rate),
         fps_overlay: s.fps_overlay,
         keep: Some(Box::new(keep)),
@@ -81,13 +133,12 @@ fn prepare(top: &Path) -> Result<mech_runtime::Config, String> {
         anisotropy: s.filter,
         language: s.language,
         user: s.profile,
-    };
-    Ok(mech_runtime::Config { disc, executable, data, sdata: found.sdata, options })
+    }
 }
 
 #[cfg(mech_ps5)]
 mod console {
-    use super::prepare;
+    use super::{FOLDER, look, options, places};
     use std::path::Path;
 
     /// Messages go to a file from here, as a title has no other place for them.
@@ -122,13 +173,31 @@ mod console {
             // SAFETY: as above.
             unsafe { std::env::set_var("MECH_CONTROL", control) };
         }
-        let config = match prepare(top) {
-            Ok(c) => c,
-            Err(why) => {
-                eprintln!("Error: {why}");
-                mech_runtime::give_up(&why)
+        mech_runtime::choose(options(&data));
+        // There to be found by whoever copies the game. The console's FTP programs may be another user.
+        let made = std::fs::create_dir(FOLDER);
+        let open = std::os::unix::fs::PermissionsExt::from_mode(0o777);
+        if let Err(e) = made.and_then(|()| std::fs::set_permissions(FOLDER, open))
+            && e.kind() != std::io::ErrorKind::AlreadyExists
+        {
+            eprintln!("note: {FOLDER} cannot be made: {e}");
+        }
+        let places = places(top);
+        let mut game = mech_runtime::wait_for_game(FOLDER, || look(&places));
+        if game.disc.starts_with("/mnt")
+            && let Some(name) = game.disc.file_name()
+        {
+            // Without room for a copy, or if the player wants that, the game runs from the drive.
+            match mech_runtime::bring(&game.disc, &Path::new(FOLDER).join(name)) {
+                Ok(true) => match look(&places) {
+                    Ok(copy) => game = copy,
+                    Err(e) => eprintln!("note: the copy cannot be used: {e:?}"),
+                },
+                Ok(false) => {}
+                Err(e) => eprintln!("note: the game stays on the drive: {e}"),
             }
-        };
+        }
+        let config = mech_runtime::Config { disc: game.disc, executable: game.executable, data, sdata: game.sdata };
         let Err(e) = mech_runtime::run(config);
         eprintln!("Error: {e:#}");
         mech_runtime::give_up(&format!("{e:#}"))
@@ -158,12 +227,22 @@ mod tests {
     #[test]
     fn says_what_is_missing_and_keeps_settings() {
         let top = std::env::temp_dir().join(format!("mech-title-{}", std::process::id()));
-        let why = |top: &Path| prepare(top).err().unwrap();
-        assert!(why(&top).contains("folder game"));
-        std::fs::create_dir_all(top.join("game")).unwrap();
-        assert!(why(&top).contains(".iso"));
-        std::fs::write(top.join("game/a.ISO"), b"no image").unwrap();
-        assert!(why(&top).contains("not a PlayStation 3"));
+        let (own, drive) = (top.join("game"), top.join("usb"));
+        let why = || look(&[(own.clone(), true), (drive.clone(), false)]).err().unwrap();
+        assert_eq!(why(), Missing::Nowhere);
+        for folder in [&own, &drive] {
+            std::fs::create_dir_all(folder).unwrap();
+        }
+        // Nobody wants to hear of other images on a drive, or of what other systems leave there.
+        std::fs::write(drive.join("other.iso"), b"no image").unwrap();
+        std::fs::write(own.join("._a.iso"), b"no image").unwrap();
+        assert_eq!(why(), Missing::Nowhere);
+        std::fs::write(drive.join("MechanizedRecomp-PS5.iso"), b"half").unwrap();
+        assert_eq!(why(), Missing::Unfinished("MechanizedRecomp-PS5.iso".into()));
+        std::fs::write(own.join("a.ISO"), b"no image").unwrap();
+        assert_eq!(why(), Missing::Unfinished("a.ISO".into()));
+        std::fs::write(own.join("a.ISO"), b"no image but the end mark MECHPACK").unwrap();
+        assert!(matches!(why(), Missing::Wrong(name, _) if name == "a.ISO"));
         let data = top.join("data");
         assert_eq!(settings(&data).size, [3840, 2160]);
         Settings { rate: 90, size: [1920, 1080], ..Settings::load(&data) }.save(&data).unwrap();

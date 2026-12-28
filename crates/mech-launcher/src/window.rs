@@ -1282,7 +1282,9 @@ mod tests {
         app.items = Page::Main.items(false);
         let frame = |app: &mut App, events: Vec<egui::Event>| {
             let screen_rect = Some(Rect::from_min_size(Pos2::ZERO, SIZE));
-            let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
+            let mut out = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
+            // Nothing shows these pictures.
+            out.textures_delta.clear();
         };
         let click = |app: &mut App, x: f32, y: f32| {
             let pos = pos2(x, y);
@@ -1368,7 +1370,10 @@ mod tests {
             for pressed in [true, false] {
                 let modifiers = Default::default();
                 let events = vec![egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers }];
-                let _ = ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
+                let mut out =
+                    ctx.run_ui(egui::RawInput { screen_rect, events, ..Default::default() }, |ui| app.draw(ui));
+                // Nothing shows these pictures.
+                out.textures_delta.clear();
             }
         };
         // From a long page to a short one and back, by the keys that the user has.

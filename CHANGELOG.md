@@ -8,6 +8,11 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
   half an hour. An installation from before is still used. You can delete it: `dev_hdd0/game/…_INSTALL` in the data folder, not `dev_hdd0/home`.
 - **PS5: one file to copy.** In the launcher on a PC, **Tools > Prepare for PS5** makes it from your disc image, and lets your RPCS3 decrypt what is needed.
   The launcher on a PC and a Steam Deck takes that file as a disc image too, without RPCS3.
+- **PS5: the screen says what to do when the game file is missing,** in the console's language, and the game starts by itself as soon as the file is there.
+- **PS5: no FTP program needed.** Put the game file on a USB drive (exFAT) and plug it in, also while the game waits for it. You
+  can play from the drive at once, or let the game copy the file to the console. That copy can take over half an hour. By FTP, it goes to
+  `/data/mechanizedrecomp/`; the folder `game` of the title still works.
+- PS5: a background and music on the home screen.
 
 ## 0.1.1
 

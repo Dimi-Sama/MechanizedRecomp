@@ -41,6 +41,7 @@ pub use fault::stop;
 pub use fps::FpsOverlay;
 pub use hle::now_text;
 pub use menu::Chosen;
+pub use starting::{Missing, bring, wait_for_game};
 
 use anyhow::{Context, Result};
 use mech_codegen::{Image, stored};
@@ -59,7 +60,6 @@ pub struct Config {
     pub data: PathBuf,
     /// Decrypted copies of the disc's SDATA files, with `.unedat` behind the names.
     pub sdata: Vec<Named>,
-    pub options: Options,
 }
 
 /// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN`, `MECH_GPU`, `MECH_SIZE`,
@@ -142,14 +142,18 @@ fn cache(data: &Path) -> PathBuf {
     folder
 }
 
+/// What the user chose. Call it once, before [`run`]; without it, everything is as on the console.
+pub fn choose(options: Options) {
+    mech_video::prefer(&options.gpu);
+    let _ = OPTIONS.set(options);
+    screen::start();
+}
+
 /// Only returns when the program cannot start.
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
     processor::check()?;
     vfs::init(&config.disc, &config.data, config.sdata)?;
-    mech_video::prefer(&config.options.gpu);
-    let _ = OPTIONS.set(config.options);
-    screen::start();
     starting::begin();
     let modules = match firmware() {
         Some(f) => MODULES.iter().map(|m| read(&f.join(m))).collect::<Result<Vec<_>>>()?,

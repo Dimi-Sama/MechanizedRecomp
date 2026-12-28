@@ -9,8 +9,16 @@ Nothing of the game is in here: you need your own disc image, and a PC with RPCS
    `MechanizedRecomp-PS5-….iso`, beside your disc image, which stays as it is. If the decrypted files are not there yet, your RPCS3 makes them.
 2. **The game's folder:** download `MechanizedRecomp-v…-PS5.zip` from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases), unpack it, and copy the folder `PPSA99413` to `/data/homebrew/` with an FTP
    program. ShadowMountPlus then shows it on the home screen. RecompStore can do this step.
-3. Make a folder `game` in `PPSA99413`, and copy **that one file** into it.
-4. Start it. The first start prepares the game and takes longer.
+3. Put **that one file** in one of these places:
+   - **a USB drive**, formatted as exFAT because the file is larger than FAT32 allows, at its top or in a folder
+     `mechanizedrecomp`. The game asks whether you play from the drive, which then stays plugged in, or copy
+     the file to the console. The copy can take over half an hour, as the console lets a game write only about 2 MB per second after the first few GB.
+   - **`/data/mechanizedrecomp/`** on the console, with an FTP program. That took 4 minutes here. It stays there when you delete the title.
+   - the folder `game` in `PPSA99413`, as before.
+4. Start it. As long as the file is missing, the screen says so, and the game goes on by itself when it finds it. The first start prepares
+   the game and takes longer.
+
+Saves are in `PPSA99413/data`, wherever the file is. **Deleting the title deletes them.**
 
 To take your saves from a PC along, copy `dev_hdd0/home` from the data folder there (**Tools > Open data folder**) to `PPSA99413/data/dev_hdd0/home`.
 

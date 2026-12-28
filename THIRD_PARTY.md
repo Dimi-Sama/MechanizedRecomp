@@ -26,6 +26,11 @@ The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
 A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
 
+## Picture and music on the PS5's home screen
+
+`tools/ps5/game_title/background.jpg` and `snd0.at9` are not from the game. The project's owner made them for it with AI services, the music
+with Suno. `snd0.at9` was encoded with https://github.com/blackbearreloaded/ps5-at9-converter (GPL-3.0-or-later), which is not part of any archive.
+
 ## The AppImage
 
 `tools/appimage.py` puts the [AppImage runtime](https://github.com/AppImage/type2-runtime) in front of the Linux files, unchanged and with a fixed checksum. It is

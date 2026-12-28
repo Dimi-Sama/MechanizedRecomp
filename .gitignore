@@ -18,3 +18,8 @@ keys*.txt
 # Build output
 target/
 __pycache__/
+
+# Made by tools/ps5/presentation.py
+/tools/ps5/*/pic0.dds
+/tools/ps5/*/pic1.dds
+/tools/ps5/*/pic1.png

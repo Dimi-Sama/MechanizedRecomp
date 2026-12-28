@@ -366,7 +366,12 @@ pub fn let_go() {
     update(0, |p| *p = MIDDLE);
 }
 
+/// Only the first call does something: it can be needed before the program is there.
 pub fn start() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(begin);
+}
+fn begin() {
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };

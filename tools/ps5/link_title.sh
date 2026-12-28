@@ -57,6 +57,11 @@ mkdir -p "$out/$id/sce_sys" "$out/$id/sce_module"
 "$tool" self --sign --in "$work/eboot.elf" --out "$out/$id/eboot.bin" --magic 0x1D3D154F
 "$tool" self --inspect --file "$out/$id/eboot.bin" >/dev/null
 cp "$title/param.json" "$title/icon0.png" "$out/$id/sce_sys/"
+# Background and music, if presentation.py made them.
+for f in pic0.dds pic1.dds pic1.png snd0.at9; do
+  rm -f "$out/$id/sce_sys/$f"
+  if [ -e "$title/$f" ]; then cp "$title/$f" "$out/$id/sce_sys/"; fi
+done
 cp "$vulkan/runtime/libc.prx" "$out/$id/sce_module/"
 
 # What the archive has to say about the parts that are not Rust; tools/package.py adds it to the rest.
