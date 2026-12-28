@@ -14,7 +14,7 @@ import zipfile
 from pathlib import Path, PurePosixPath
 
 
-DESKTOP_METADATA = {"recomplauncher.json", "THIRD-PARTY-NOTICES.txt"}
+DESKTOP_METADATA = {"recomplauncher.json", "LICENSE.txt", "THIRD-PARTY-NOTICES.txt"}
 
 
 def require(condition, message):
@@ -62,7 +62,7 @@ def check_linux(path):
     with tarfile.open(path, "r:gz") as archive:
         members = archive.getmembers()
         executable = "MechanizedRecomp"
-        require(len(members) == 3, "unexpected number of Linux archive members")
+        require(len(members) == 4, "unexpected number of Linux archive members")
         require({m.name for m in members} == DESKTOP_METADATA | {executable}, "unexpected Linux archive contents")
         require(all(m.isfile() and m.size > 0 for m in members), "expected non-empty regular files")
         require(bool(archive.getmember(executable).mode & 0o111), "Linux executable has no execute bit")
@@ -89,6 +89,7 @@ def check_ps5(path):
         require(executable and executable.file_size > 0, "missing title executable")
         notices = files.get(f"{title}/THIRD-PARTY-NOTICES.txt")
         require(notices and notices.file_size > 0, "missing third-party notices in title folder")
+        require(files.get(f"{title}/LICENSE.txt"), "missing licence in title folder")
         for name in files:
             member = PurePosixPath(name)
             require(member.parts[0] == title or name == "recomplauncher.json", f"unexpected archive path: {name}")

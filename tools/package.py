@@ -2,7 +2,7 @@
 
 For the PS5 the program is the title's folder that tools/ps5/link_title.sh made, the system PS5 and the target x86_64-unknown-freebsd.
 
-The archive holds the program, recomplauncher.json at its top, and the notices of everything that is built into the
+The archive holds the program, recomplauncher.json at its top, the licence, and the notices of everything that is built into the
 program. Nothing of the game is in it. A .zip for Windows, a .tar.gz for others, where the program has to stay executable.
 """
 
@@ -67,6 +67,7 @@ def title(folder, target, out, version):
         for f in files:
             z.write(folder / f, f"{folder.name}/{f}")
         z.write(ROOT / "docs/ps5-install.md", f"{folder.name}/README.txt")
+        z.write(ROOT / "LICENSE", f"{folder.name}/LICENSE.txt")
         z.writestr(f"{folder.name}/THIRD-PARTY-NOTICES.txt", native + text)
     print(f"{path}: {path.stat().st_size} bytes, {len(native + text)} characters of notices")
 
@@ -81,6 +82,7 @@ def main(program, system, target, out, version=None):
     files = [
         (program.name, program.read_bytes(), 0o755),
         ("recomplauncher.json", (ROOT / "recomplauncher.json").read_bytes(), 0o644),
+        ("LICENSE.txt", (ROOT / "LICENSE").read_bytes(), 0o644),
         ("THIRD-PARTY-NOTICES.txt", text.encode(), 0o644),
     ]
     Path(out).mkdir(parents=True, exist_ok=True)

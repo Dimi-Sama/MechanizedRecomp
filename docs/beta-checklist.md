@@ -2,10 +2,10 @@
 
 ## Before inviting players
 
-- Choose a licence and include its text in the source and the archives. AGPL-3.0 is a proposal.
-- Decide who gets the beta, when it starts and when the repository becomes public.
+- Licence: AGPL-3.0, chosen on 2026-12-28. Its text is in the source and the archives.
+- 0.1.0 goes out as a normal release, without a beta before it, for Windows and Linux. Decide when the repository becomes public.
 - Review the packages and notices. A push to the beta branch creates a prerelease in the repository. The publishing workflow has been reviewed locally.
-- Keep the heading "Not released yet" until the final release. Preview the actual beta text with `python tools/notes.py beta`.
+- Preview the text with `python tools/notes.py release`. The workflow "Release" is started by hand on `main`.
 
 ## Platform coverage for 0.1
 

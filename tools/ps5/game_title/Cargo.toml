@@ -2,6 +2,7 @@
 name = "mech-game-title"
 version = "0.1.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 [dependencies]
 mech-disc = { path = "../../../crates/mech-disc" }
 mech-runtime = { path = "../../../crates/mech-runtime", default-features = false }

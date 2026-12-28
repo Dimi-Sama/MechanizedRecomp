@@ -1,18 +1,15 @@
 # Changelog
 
-What a player notices. The details are in the [journal](docs/journal.md). A beta is published with what is under "Not released yet".
+What a player notices. The details are in the [journal](docs/journal.md). What is not released yet stands under "Not released yet".
 
-## Not released yet
+## 0.1.0
 
-First 0.1 beta. The game starts and can be played, but has not been played from start to end.
+The first release, for Windows, Linux and the Steam Deck. The game starts and can be played, but has not been played from start to end.
 
 - Both discs, USA and Europe, with menus, saves, movies, workshop, missions, sound and trophies. No online play.
 - Up to 60, 90 or 120 pictures per second, resolutions from 854x480 to 3840x2160, 16:10, 21:9 and 32:9, sharper shadows and textures.
 - The launcher can let your own RPCS3 decrypt what the game needs, so that you only choose your disc image.
 - Nothing of the console's firmware is needed any more: the project has its own MP3 decoder and its own scheduler for the SPUs.
-- PS5: with a frame rate over 60, the game no longer waits for the screen, which shows as many pictures as it can.
-- PS5: the first start uses 4K and the language of the console.
-- PS5: saving works more than twice, and pictures no longer hang for a moment every 10 seconds.
 - Saving no longer fails, on Windows, when another program reads the new files at that moment.
 - The language can be changed in the menu over the game, for the next start.
 - Confirming an empty pilot name no longer stops the game.
@@ -22,6 +19,6 @@ First 0.1 beta. The game starts and can be played, but has not been played from 
 - Profiles with saves of their own. Saves can be exported to and imported from a zip.
 - "Report a problem" makes a zip with logs, settings and facts about the computer.
 - On a Steam Deck the first mission still falls into the 40s at some places, and eight earlier UNAC test fights averaged 69 fps.
-- PS5, experimental: an archive for consoles that run homebrew. It runs on firmware 14.00, tried up to the tutorial. See [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
+- PS5, experimental and not in this release: it runs on one console with firmware 14.00, but some starts hang. See [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
 - Startup checks CPU features, Vulkan features and extensions, available space for the archives and incomplete installation files.
 - Graphics errors include the command offset and flip count. Diagnostic logs can include CPU time by guest thread.

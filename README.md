@@ -13,8 +13,8 @@ Written in Rust, drawn with Vulkan, prepared on your own computer from your own 
 > game running with this project; its art belongs to its owners.
 
 > [!IMPORTANT]
-> **0.1 is in local testing. There is no release yet.** The game starts and can be played, but nobody has played it from start to end, so a mission may stop you.
-> To try it today, build it yourself. See the [0.1 test plan](docs/beta-checklist.md).
+> **0.1 is the first release, for Windows, Linux and the Steam Deck.** The game starts and can be played, but nobody has played it from start to end, so a mission may stop you.
+> Keep copies of your saves (**Profile > Export saves**), and please [report](#report-a-problem) what goes wrong.
 
 | | |
 |---|---|
@@ -55,7 +55,7 @@ The launcher. Logo and background are read from your own disc image, and are not
 | Online play, voice chat | Not there |
 | Windows 11 with an NVIDIA card, Steam Deck OLED | Tried |
 | Other cards, other Linux systems | Not tried. Reports are welcome |
-| PlayStation 5 with homebrew | Experimental. The program is built, but has [not run on a console yet](docs/ps5-install.md) |
+| PlayStation 5 with homebrew | Experimental, not in the release. [Runs](docs/ps5-install.md) on one console with firmware 14.00, but some starts hang on a black screen |
 
 Speed on a Steam Deck OLED at 1280x800 without a limit, 2026-12-26:
 
@@ -87,14 +87,16 @@ Or, instead of RPCS3, one folder with these files, **decrypted**, from your own 
 
 This project holds no keys and cannot give you these files or tell you where to get them. Please do not ask for them in issues.
 
-**Build it** with [Rust](https://rustup.rs) 1.100 or later. On Linux, the headers of ALSA, udev, Wayland and xkbcommon are needed too
+**Get it** from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases) and unpack it into a folder of its own.
+
+**Or build it** with [Rust](https://rustup.rs) 1.100 or later. On Linux, the headers of ALSA, udev, Wayland and xkbcommon are needed too
 (`libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev` on Debian and Ubuntu).
 
     git clone https://github.com/Dimi-Sama/MechanizedRecomp
     cd MechanizedRecomp
     cargo build --release -p mech-launcher
 
-**Start** `target/release/MechanizedRecomp`, choose the disc image and the folder, and take **Sortie**. The first start compiles the game, which took 22 seconds
+**Start** `MechanizedRecomp` (`target/release/MechanizedRecomp` if you built it), choose the disc image and the folder, and take **Sortie**. The first start compiles the game, which took 22 seconds
 on a Steam Deck, and then installs it. Shaders are made when they are first needed, so the first visit to a place can stutter.
 
 If installation is interrupted, keep the disc image and your saves. If the launcher reports an incomplete installation, move
@@ -189,4 +191,5 @@ Work happens on [`dev`](CONTRIBUTING.md#branches), `beta` is what is being tried
 Built on [Cranelift](https://cranelift.dev), [ash](https://github.com/ash-rs/ash), [naga](https://github.com/gfx-rs/wgpu), [egui](https://github.com/emilk/egui) and many other
 crates: see [third-party code](THIRD_PARTY.md). [RPCS3](https://rpcs3.net) served to compare pictures; no code comes from it.
 
-**This project has no licence yet**, so for now all rights are reserved by its author.
+**MechanizedRecomp is free software under the [GNU Affero General Public License, version 3](LICENSE)**: you may use, change and pass it on, and whoever gets a changed version
+from you gets its source under the same licence. `crates/mech-mp3` is under the MIT licence. Third-party parts keep their own, and the licence covers nothing of the game.

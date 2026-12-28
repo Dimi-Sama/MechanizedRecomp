@@ -22,11 +22,13 @@ class ReleaseArchives(unittest.TestCase):
         with zipfile.ZipFile(self.file("Windows-x64.zip"), "w") as archive:
             archive.writestr("MechanizedRecomp.exe", b"MZfixture")
             archive.writestr("recomplauncher.json", LAUNCHER)
+            archive.writestr("LICENSE.txt", "Licence")
             archive.writestr("THIRD-PARTY-NOTICES.txt", "Notices")
         with tarfile.open(self.file("Linux-x64.tar.gz"), "w:gz") as archive:
             for name, data, mode in [
                 ("MechanizedRecomp", b"\x7fELFfixture", 0o755),
                 ("recomplauncher.json", LAUNCHER.encode(), 0o644),
+                ("LICENSE.txt", b"Licence", 0o644),
                 ("THIRD-PARTY-NOTICES.txt", b"Notices", 0o644),
             ]:
                 member = tarfile.TarInfo(name)
@@ -40,6 +42,7 @@ class ReleaseArchives(unittest.TestCase):
         with zipfile.ZipFile(self.file("PS5.zip"), "w") as archive:
             archive.writestr(f"{TITLE}/eboot.bin", b"fixture")
             archive.writestr(f"{TITLE}/sce_sys/param.json", json.dumps({"titleId": title}))
+            archive.writestr(f"{TITLE}/LICENSE.txt", "Licence")
             archive.writestr(f"{TITLE}/THIRD-PARTY-NOTICES.txt", "Notices")
             if extra:
                 archive.writestr(extra, b"fixture")

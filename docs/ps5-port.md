@@ -53,7 +53,7 @@ Except where it says so, nothing here has been tried by this project, and not on
 | Rounding | Threads start with denormals flushed to zero | Each thread sets its own state first |
 | Leaving | `sceSystemServiceLoadExec("exit")`, never `exit` | `exit_process` |
 
-**Licence.** Each such title links parts under GPL-3.0-or-later. AGPL-3.0 for this project would go together with that, and so would GPL-3.0 or MIT. The licence is not chosen yet.
+**Licence.** Each such title links parts under GPL-3.0-or-later. This project is under the AGPL-3.0, which goes together with that.
 
 ## What other ports found out
 

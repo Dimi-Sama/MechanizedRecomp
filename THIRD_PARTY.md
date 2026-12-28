@@ -1,7 +1,7 @@
 # Third-party code and data
 
-**This project has no license yet.** It should be chosen by its owner. Nothing below forces a choice: every dependency is
-available under a permissive license.
+**This project is under the AGPL-3.0** (`LICENSE`), chosen by its owner on 2026-12-28. Every Rust dependency is available under a
+permissive license that agrees with it.
 
 ## Rust dependencies (from `cargo metadata`, all platforms)
 
@@ -30,7 +30,7 @@ A binary release has to carry their notices. `tools/package.py` collects them fr
 
 It is linked with parts that the other archives do not have: PS5_PayloadSDK's platform layer and PS5_Vulkan's start code and `libc.prx` (**GPL-3.0-or-later**), RADV from Mesa (MIT and
 others for each file), and LLVM's C++ runtime (Apache-2.0 WITH LLVM-exception). So this archive can only be given to others under terms that agree with GPL-3.0, with
-its source: AGPL-3.0, GPL-3.0 or a permissive license for this project would do. `tools/ps5/link_title.sh` collects their notices with the exact revisions.
+its source. AGPL-3.0 does (section 13 of both licenses). `tools/ps5/link_title.sh` collects their notices with the exact revisions.
 
 ## Code taken over
 

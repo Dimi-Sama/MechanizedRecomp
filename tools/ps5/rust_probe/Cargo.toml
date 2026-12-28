@@ -2,6 +2,7 @@
 name = "ps5rust"
 version = "0.0.0"
 edition = "2024"
+license = "AGPL-3.0-only"
 [dependencies]
 mech-codegen = { path = "../../../crates/mech-codegen" }
 mech-memory = { path = "../../../crates/mech-memory" }

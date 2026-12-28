@@ -7,7 +7,7 @@ version = "0.1.0"
 edition = "2024"
 publish = false
 repository = "https://github.com/Dimi-Sama/MechanizedRecomp"
-# No license is selected yet: see THIRD_PARTY.md.
+license = "AGPL-3.0-only"
 
 [workspace.dependencies]
 mech-cache = { path = "crates/mech-cache" }
