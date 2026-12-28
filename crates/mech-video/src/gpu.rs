@@ -7,6 +7,7 @@ use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
 use std::sync::Mutex;
+use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 
 /// The size of the window as its system told the program, for systems where Vulkan cannot say it, like Wayland.
 static TOLD: Mutex<[u32; 2]> = Mutex::new([1280, 720]);
@@ -479,6 +480,22 @@ impl Gpu {
 }
 
 /// The images of the window.
+/// Pictures may come faster than the screen shows them. See [`Next::Busy`].
+static FASTER: AtomicBool = AtomicBool::new(false);
+pub fn faster_than_screen(yes: bool) {
+    FASTER.store(yes, Relaxed);
+}
+
+/// What the window says when a picture is there for it.
+pub enum Next {
+    Image(u32),
+    /// Every image still waits for the screen. Only where the window has no other way than one after the other, like on a
+    /// PS5, and only if pictures may come faster: this one is not shown then, so that drawing goes on.
+    Busy,
+    /// The window changed.
+    Changed,
+}
+
 pub struct Swapchain {
     loader: khr::swapchain::Device,
     chain: vk::SwapchainKHR,
@@ -488,6 +505,8 @@ pub struct Swapchain {
     pub extent: vk::Extent2D,
     /// The size that was told when this was made, where that is the only way to know it.
     told: Option<[u32; 2]>,
+    /// Shows every picture for at least one refresh of the screen.
+    in_turn: bool,
 }
 impl Swapchain {
     /// `None` while the window has no size.
@@ -553,7 +572,8 @@ impl Swapchain {
             let images = device.get_swapchain_images(chain)?;
             let make = |_| gpu.device.create_semaphore(&vk::SemaphoreCreateInfo::default(), None);
             let done = (0..images.len()).map(make).collect::<Result<_, _>>()?;
-            Ok(Some(Swapchain { loader: device, chain, images, done, extent, told }))
+            let in_turn = mode == vk::PresentModeKHR::FIFO;
+            Ok(Some(Swapchain { loader: device, chain, images, done, extent, told, in_turn }))
         }
     }
 
@@ -562,12 +582,14 @@ impl Swapchain {
         self.told.is_none_or(|t| t == *TOLD.lock().unwrap())
     }
 
-    /// The next image, or `None` if the window changed.
-    pub fn acquire(&self, ready: vk::Semaphore) -> Result<Option<u32>> {
+    /// The next image. `ready` is only signalled if there is one.
+    pub fn acquire(&self, ready: vk::Semaphore) -> Result<Next> {
+        let wait = if self.in_turn && FASTER.load(Relaxed) { 0 } else { u64::MAX };
         // SAFETY: `ready` is unsignalled: its last wait has finished.
-        match unsafe { self.loader.acquire_next_image(self.chain, u64::MAX, ready, vk::Fence::null()) } {
-            Ok((n, _)) => Ok(Some(n)),
-            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(None),
+        match unsafe { self.loader.acquire_next_image(self.chain, wait, ready, vk::Fence::null()) } {
+            Ok((n, _)) => Ok(Next::Image(n)),
+            Err(vk::Result::NOT_READY | vk::Result::TIMEOUT) => Ok(Next::Busy),
+            Err(vk::Result::ERROR_OUT_OF_DATE_KHR) => Ok(Next::Changed),
             Err(e) => Err(e.into()),
         }
     }

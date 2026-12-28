@@ -231,7 +231,9 @@ fn init(c: &mut Call) -> u64 {
     if !crate::starting::over() {
         spawn("rsx", rsx::run);
     }
-    LIMIT.store(crate::rate::LIMIT.unwrap_or(0) as u64, Ordering::Relaxed);
+    let most = crate::rate::LIMIT.unwrap_or(0);
+    LIMIT.store(most as u64, Ordering::Relaxed);
+    mech_video::faster_than_screen(most > 60);
     REFRESH.store(59_940 * crate::rate::blanks() as u64, Ordering::Relaxed);
     spawn("vblank", vertical_blank);
     0

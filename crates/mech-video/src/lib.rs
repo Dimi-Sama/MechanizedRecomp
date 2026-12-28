@@ -23,7 +23,7 @@ pub mod texture;
 mod transfer;
 pub mod vertex;
 
-pub use gpu::{Card, Window, cards, prefer, window_size};
+pub use gpu::{Card, Window, cards, faster_than_screen, prefer, window_size};
 pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
 pub use scale::{Quality, quality, set_quality};
@@ -32,7 +32,7 @@ pub use transfer::{Area, Blit};
 
 use anyhow::{Context, Result, bail};
 use ash::vk;
-use gpu::{Buffer, Gpu, Image, Swapchain};
+use gpu::{Buffer, Gpu, Image, Next, Swapchain};
 use pipeline::Pipelines;
 use quick::Map;
 use std::collections::{HashMap, HashSet};
@@ -782,7 +782,11 @@ impl Renderer {
             None => return Ok(()),
         };
         clock.lap(11);
-        let Some(n) = next else { return self.remake() };
+        let n = match next {
+            Next::Image(n) => n,
+            Next::Busy => return Ok(()),
+            Next::Changed => return self.remake(),
+        };
         let w = self.window.as_ref().unwrap();
         let (to, extent, done) = (w.images[n as usize], w.extent, w.done[n as usize]);
         let main = self.main()?;

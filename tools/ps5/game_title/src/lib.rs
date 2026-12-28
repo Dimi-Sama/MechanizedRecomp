@@ -5,6 +5,8 @@
 //! - `data`: settings, saves, the installed game and what is made at the first start; the same as on a PC.
 //! - `data/last-run.txt`: what the last run said, and `data/run-before.txt` the one before.
 //! - `data/stats`: if a file of this name is there, the log also says now and then how the time was spent.
+//! - `data/control.txt`: if it is there at the start, its lines are followed, also those that are added later, like `state`
+//!   (see `MECH_CONTROL`).
 
 mod files {
     pub use mech_disc::game_files::*;
@@ -112,6 +114,11 @@ mod console {
         if data.join("stats").exists() {
             // SAFETY: the only other thread is the first one, which sleeps, so nobody reads the environment now.
             unsafe { std::env::set_var("MECH_STATS", "1") };
+        }
+        let control = data.join("control.txt");
+        if control.exists() {
+            // SAFETY: as above.
+            unsafe { std::env::set_var("MECH_CONTROL", control) };
         }
         let config = match prepare(top) {
             Ok(c) => c,

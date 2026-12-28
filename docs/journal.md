@@ -1020,3 +1020,14 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 - **A picture took 90 to 125 ms every 10 s there**, always right after the driver's line of numbers: C wrote each piece of that line to the
   file by itself while the picture waited. A thread of its own writes the log now (`tools/ps5/log.c`, checked on Linux with `log_test.c`).
 - Neither of the two fixes has run on the console yet.
+
+### 2026-12-28, night: the fixes on the PS5, and more than 60 pictures
+
+- Both fixes ran on the console: four saves in a row, and no more 90 ms stalls every 10 s.
+- The driver shows pictures only one after the other, so the screen's 60 Hz held the game at 60. With a rate over 60, a picture that finds
+  no free image is now not shown, and drawing goes on. At 4K with a limit of 120: 58 to 120 per second in one mission and 54 to 91 in a
+  fuller one. The graphics chip was never waited for; the drawing thread is the limit, with about 10 of its 16 to 18 ms for comparing
+  textures and uploading. 60 stays the setting until that is faster.
+- **Open:** two of four starts stopped on a black screen after about a second, before the game asks for the network. The PC did not do it in
+  78 starts, also with the console's saves, without a cache and with two processors. A title now follows `data/control.txt`, which can ask
+  for the state of all threads (`state`).
