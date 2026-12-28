@@ -5,6 +5,8 @@ Written in Rust, drawn with Vulkan, prepared on your own computer from your own 
 
 [Getting started](#getting-started) · [State](#state) · [Controls](#controls) · [Report a problem](#report-a-problem) · [Changelog](CHANGELOG.md) · [Known limitations](docs/known-limitations.md)
 
+[![Verified developer on RecompStore](https://recompstore.com/assets/press/verified-dark.svg)](https://recompstore.com/dev/dimi-sama)
+
 ![A UNAC test fight: a machine boosts away from an explosion](docs/images/fight-explosion.jpg)
 
 > This project is independent. It is not affiliated with, endorsed or sponsored by FromSoftware, Bandai Namco or Sony. It contains **no
