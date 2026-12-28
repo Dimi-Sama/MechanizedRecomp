@@ -16,7 +16,8 @@ Nothing of the game is in here: you need your own disc image and your own decryp
 ## Playing
 
 - Select is the button of the touch pad. **Select + L3** opens the menu for resolution, shadows and the frame rate display. **Select + R3** changes that display directly.
-- It starts with 1920x1080 and up to 60 pictures per second. Everything else is in `data/settings.toml`: language, frame rate, volume.
+- It starts with 3840x2160, up to 60 pictures per second, and the console's own language if the game has it (English otherwise). The
+  menu changes resolution and language; frame rate and volume are in `data/settings.toml`.
 - To update, replace `eboot.bin`, `sce_module` and `sce_sys` and leave `game` and `data` alone. To save a copy of your progress, copy `data/dev_hdd0/home`.
 
 ## If it does not start

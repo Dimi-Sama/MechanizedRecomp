@@ -25,16 +25,17 @@ fn image(folder: &Path) -> Result<PathBuf, String> {
     found.into_iter().next().ok_or_else(|| "The disc image is missing: put your .iso into the folder game.".into())
 }
 
-/// Reads the settings, or writes the first ones, which suit a television.
+/// Reads the settings, or writes the first ones: 4K, and the language of the console.
 fn settings(data: &Path) -> Settings {
-    if data.join("settings.toml").exists() {
-        return Settings::load(data);
-    }
     #[cfg(mech_ps5)]
     let language = mech_runtime::system_language();
     #[cfg(not(mech_ps5))]
-    let language = None;
-    let first = Settings { size: [1920, 1080], rate: 60, ..Settings::default() };
+    let language: Option<&str> = None;
+    eprintln!("the console speaks {}", language.unwrap_or("a language that the game does not have, or does not say"));
+    if data.join("settings.toml").exists() {
+        return Settings::load(data);
+    }
+    let first = Settings { size: [3840, 2160], rate: 60, ..Settings::default() };
     let first = Settings { language: language.map_or(first.language, str::to_string), ..first };
     if let Err(e) = first.save(data) {
         eprintln!("note: the settings could not be written: {e}");
@@ -155,8 +156,8 @@ mod tests {
         std::fs::write(top.join("game/a.ISO"), b"no image").unwrap();
         assert!(why(&top).contains("not a PlayStation 3"));
         let data = top.join("data");
-        assert_eq!(settings(&data).size, [1920, 1080]);
-        Settings { rate: 90, ..Settings::load(&data) }.save(&data).unwrap();
+        assert_eq!(settings(&data).size, [3840, 2160]);
+        Settings { rate: 90, size: [1920, 1080], ..Settings::load(&data) }.save(&data).unwrap();
         assert_eq!((settings(&data).rate, settings(&data).size), (90, [1920, 1080]));
         std::fs::remove_dir_all(&top).unwrap();
     }

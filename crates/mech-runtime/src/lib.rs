@@ -54,7 +54,6 @@ pub struct Config {
     pub disc: PathBuf,
     /// Decrypted executable from that disc.
     pub executable: PathBuf,
-    /// Folder with decrypted firmware modules, and `dev_flash` for firmware files that the program opens.
     /// Folder for everything the program writes.
     pub data: PathBuf,
     /// Folder with decrypted copies of the disc's SDATA files.
