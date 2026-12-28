@@ -74,13 +74,28 @@ impl Arguments {
     }
 }
 
+/// The file that players start. In an AppImage the running program is in a folder that is gone when it ends, so there it is the AppImage.
+fn own_program() -> std::io::Result<PathBuf> {
+    let from = |name: &str| std::env::var_os(name).map(PathBuf::from);
+    Ok(started_file(std::env::current_exe()?, from("APPIMAGE"), from("APPDIR")))
+}
+/// Both variables also reach programs that another AppImage starts, so this one has to be inside of it.
+fn started_file(program: PathBuf, image: Option<PathBuf>, inside: Option<PathBuf>) -> PathBuf {
+    match (image, inside) {
+        (Some(image), Some(inside)) if image.is_absolute() && inside.is_absolute() && program.starts_with(&inside) => {
+            image
+        }
+        _ => program,
+    }
+}
+
 /// The folder for everything that is written.
 fn data_folder(asked: Option<PathBuf>) -> Result<PathBuf> {
     let from = |name: &str| std::env::var_os(name).filter(|v| !v.is_empty()).map(PathBuf::from);
     let folder = if let Some(d) = asked.or_else(|| from("RECOMPLAUNCHER_DATA")) {
         d
     } else {
-        let program = std::env::current_exe()?;
+        let program = own_program()?;
         let beside = program.parent().context("the program is in no folder")?;
         if beside.join("portable.txt").exists() {
             beside.join("data")
@@ -283,6 +298,20 @@ fn main() -> ExitCode {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    #[cfg(unix)]
+    fn an_appimage_is_its_own_program() {
+        let started = |program: &str, image: Option<&str>, inside: Option<&str>| {
+            started_file(program.into(), image.map(PathBuf::from), inside.map(PathBuf::from))
+        };
+        let (image, inside) = (Some("/games/M.AppImage"), Some("/tmp/.mount_M"));
+        assert_eq!(started("/tmp/.mount_M/MechanizedRecomp", image, inside), Path::new("/games/M.AppImage"));
+        // Started by a program from another AppImage, or unpacked.
+        assert_eq!(started("/games/MechanizedRecomp", image, inside), Path::new("/games/MechanizedRecomp"));
+        assert_eq!(started("/games/MechanizedRecomp", None, Some("/games")), Path::new("/games/MechanizedRecomp"));
+        assert_eq!(started("/games/MechanizedRecomp", None, None), Path::new("/games/MechanizedRecomp"));
+    }
 
     #[test]
     fn one_game_at_a_time() {

@@ -310,7 +310,7 @@ impl App {
             work: Check { coming: None, result: None },
             news: None,
             browser: None,
-            steam: if std::env::current_exe().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
+            steam: if crate::own_program().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
             at: 0,
             gpus,
             trouble,
@@ -512,7 +512,7 @@ impl App {
     }
 
     fn start(&mut self, now: f64) {
-        let game = self.settings.save(&self.data).and_then(|()| std::env::current_exe()).and_then(|program| {
+        let game = self.settings.save(&self.data).and_then(|()| crate::own_program()).and_then(|program| {
             // A process of its own: the window of the game needs an event loop, and a process gets only one kind of it.
             Command::new(program).arg("--play").arg(format!("--data={}", self.data.display())).spawn()
         });
@@ -524,7 +524,7 @@ impl App {
 
     /// Asks Steam to take this program into its library.
     fn add_to_steam(&mut self, now: f64) {
-        let program = std::env::current_exe().map_err(|e| e.to_string());
+        let program = crate::own_program().map_err(|e| e.to_string());
         let done = program.and_then(|program| {
             let usual = crate::data_folder(None).is_ok_and(|d| d == self.data);
             steam::add(&program, &self.data.join("steam"), (!usual).then_some(&*self.data))
@@ -538,7 +538,7 @@ impl App {
     /// Looks whether Steam did it. It writes its list a moment later.
     fn follow_steam(&mut self, now: f64) {
         if let InSteam::Asked(since) = self.steam {
-            if std::env::current_exe().is_ok_and(|p| steam::has(&p)) {
+            if crate::own_program().is_ok_and(|p| steam::has(&p)) {
                 self.steam = InSteam::Yes;
             } else if now - since > 20.0 {
                 self.steam = InSteam::Silent;

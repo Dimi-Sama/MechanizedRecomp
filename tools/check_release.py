@@ -72,6 +72,14 @@ def check_linux(path):
             launcher_metadata(metadata.read())
 
 
+def check_appimage(path):
+    data = path.read_bytes()
+    require(data[:4] == b"\x7fELF" and data[8:11] == b"AI\x02", "no AppImage of type 2")
+    # The file system follows the runtime's section headers, which are its last part.
+    table, size, count = (int.from_bytes(data[a:b], "little") for a, b in ((40, 48), (58, 60), (60, 62)))
+    require(data[table + size * count :][:4] == b"hsqs", "no file system in the AppImage")
+
+
 def check_ps5(path):
     with zipfile.ZipFile(path) as archive:
         files = zip_files(archive)
@@ -107,7 +115,7 @@ def check_ps5(path):
 
 def manifest(directory, version, desktop_only=False):
     require(re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+(?:-[A-Za-z0-9.-]+)?", version), "invalid release version")
-    suffixes = [("Windows-x64.zip", check_windows), ("Linux-x64.tar.gz", check_linux)]
+    suffixes = [("Windows-x64.zip", check_windows), ("Linux-x64.tar.gz", check_linux), ("Linux-x64.AppImage", check_appimage)]
     if not desktop_only:
         suffixes.append(("PS5.zip", check_ps5))
     lines = []

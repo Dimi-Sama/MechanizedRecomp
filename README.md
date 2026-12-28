@@ -83,6 +83,7 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 This project holds no keys, and cannot give you a disc image or tell you where to get one. Please do not ask for it in issues.
 
 **Get it** from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases) and unpack it into a folder of its own.
+On Linux and the Steam Deck you can take the `.AppImage` instead: one file, nothing to unpack. Allow it to be run as a program, and keep it at one place, because Steam remembers where it is.
 
 **Or build it** with [Rust](https://rustup.rs) 1.100 or later. On Linux, the headers of ALSA, udev, Wayland and xkbcommon are needed too
 (`libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev` on Debian and Ubuntu).

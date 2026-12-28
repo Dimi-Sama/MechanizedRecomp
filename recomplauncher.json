@@ -19,12 +19,12 @@
     }
   ],
   "prepare": {
-    "program": ["MechanizedRecomp.exe", "MechanizedRecomp"],
+    "program": ["MechanizedRecomp.exe", "MechanizedRecomp-Linux-x64.AppImage", "MechanizedRecomp"],
     "args": ["--prepare", "--game={input:game}", "--files={input:files}", "--data={data}"],
     "label": "Checking your files"
   },
   "start": {
-    "program": ["MechanizedRecomp.exe", "MechanizedRecomp"],
+    "program": ["MechanizedRecomp.exe", "MechanizedRecomp-Linux-x64.AppImage", "MechanizedRecomp"],
     "args": ["--play", "--game={input:game}", "--files={input:files}", "--data={data}"]
   },
   "config": [

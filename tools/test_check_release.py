@@ -35,6 +35,11 @@ class ReleaseArchives(unittest.TestCase):
                 member.size, member.mode = len(data), mode
                 archive.addfile(member, io.BytesIO(data))
 
+        # A header whose empty table of sections ends with it.
+        header = bytearray(64)
+        header[:4], header[8:11], header[40], header[58] = b"\x7fELF", b"AI\x02", 64, 64
+        self.file("Linux-x64.AppImage").write_bytes(bytes(header) + b"hsqsfixture")
+
     def file(self, suffix):
         return self.directory / f"MechanizedRecomp-v{VERSION}-{suffix}"
 
@@ -50,9 +55,15 @@ class ReleaseArchives(unittest.TestCase):
     def test_requires_the_ps5_archive_by_default(self):
         with self.assertRaisesRegex(ValueError, "PS5.zip"):
             manifest(self.directory, VERSION)
-        self.assertEqual(len(manifest(self.directory, VERSION, desktop_only=True).splitlines()), 2)
+        self.assertEqual(len(manifest(self.directory, VERSION, desktop_only=True).splitlines()), 3)
         self.ps5()
-        self.assertEqual(len(manifest(self.directory, VERSION).splitlines()), 3)
+        self.assertEqual(len(manifest(self.directory, VERSION).splitlines()), 4)
+
+    def test_appimage_needs_its_file_system(self):
+        path = self.file("Linux-x64.AppImage")
+        path.write_bytes(path.read_bytes()[:64])
+        with self.assertRaisesRegex(ValueError, "no file system"):
+            manifest(self.directory, VERSION, desktop_only=True)
 
     def test_ps5_title_matches_its_folder(self):
         self.ps5(title="PPSA90001")

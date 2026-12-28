@@ -1031,3 +1031,12 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 - **Open:** two of four starts stopped on a black screen after about a second, before the game asks for the network. The PC did not do it in
   78 starts, also with the console's saves, without a cache and with two processors. A title now follows `data/control.txt`, which can ask
   for the state of all threads (`state`).
+
+### 2026-12-28, night: 0.1.0 is out, and an AppImage for 0.1.1
+
+- `tools/appimage.py` makes it from the finished `.tar.gz` with AppImage's own runtime. RecompLauncher prefers an AppImage, unpacks it and
+  starts its `AppRun`.
+- In an AppImage the running program is in a folder that is gone afterwards. "Add to Steam", `portable.txt` and the start of the game now use
+  the AppImage's own path. `APPIMAGE` alone is not enough for that: programs that another AppImage starts inherit it.
+- On the Deck: 0.1.1 as an AppImage compiled the game and reached 266 pictures in 10 s, with `portable.txt` beside it. Unpacked, `--prepare`
+  passed. **Not tried:** "Add to Steam" from an AppImage, and its launcher window.

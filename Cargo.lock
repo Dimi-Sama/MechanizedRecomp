@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "mech-analysis"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "mech-elf",
  "mech-ppu",
@@ -1625,14 +1625,14 @@ dependencies = [
 
 [[package]]
 name = "mech-cache"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-cli"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "mech-codegen"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -1669,7 +1669,7 @@ dependencies = [
 
 [[package]]
 name = "mech-disc"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1678,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "mech-elf"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "serde",
@@ -1687,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "mech-launcher"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1706,7 +1706,7 @@ dependencies = [
 
 [[package]]
 name = "mech-memory"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "libc",
@@ -1716,22 +1716,22 @@ dependencies = [
 
 [[package]]
 name = "mech-movie"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-mp3"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "mech-ppu"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "mech-runtime"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1756,11 +1756,11 @@ dependencies = [
 
 [[package]]
 name = "mech-spu"
-version = "0.1.0"
+version = "0.1.1"
 
 [[package]]
 name = "mech-validation"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1774,7 +1774,7 @@ dependencies = [
 
 [[package]]
 name = "mech-video"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "anyhow",
  "ash",

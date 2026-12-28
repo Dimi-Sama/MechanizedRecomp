@@ -2,6 +2,10 @@
 
 What a player notices. The details are in the [journal](docs/journal.md). What is not released yet stands under "Not released yet".
 
+## 0.1.1
+
+- Linux and Steam Deck: an AppImage beside the `.tar.gz`, one file that needs no unpacking. "Add to Steam" and `portable.txt` work with it.
+
 ## 0.1.0
 
 The first release, for Windows, Linux and the Steam Deck. The game starts and can be played, but has not been played from start to end.

@@ -28,7 +28,7 @@ jobs:
           persist-credentials: false
       - name: Libraries for sound, controllers and windows
         if: runner.os == 'Linux'
-        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev
+        run: sudo apt-get update && sudo apt-get install -y libasound2-dev libudev-dev libwayland-dev libxkbcommon-dev squashfs-tools
       - uses: actions/setup-python@v6
         with:
           python-version: "3.13"
@@ -37,6 +37,8 @@ jobs:
         env:
           MECH_VERSION: ${{ inputs.version }}
       - run: python tools/package.py target/${{ matrix.target }}/release/${{ matrix.program }} ${{ matrix.system }} ${{ matrix.target }} dist ${{ inputs.version }}
+      - if: runner.os == 'Linux'
+        run: python tools/appimage.py dist/MechanizedRecomp-v${{ inputs.version }}-${{ matrix.system }}.tar.gz
       - uses: actions/upload-artifact@v4
         with:
           name: ${{ matrix.system }}

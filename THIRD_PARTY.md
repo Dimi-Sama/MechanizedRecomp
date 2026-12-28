@@ -26,6 +26,11 @@ The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 
 A binary release has to carry their notices. `tools/package.py` collects them from the crates that the launcher is built from.
 
+## The AppImage
+
+`tools/appimage.py` puts the [AppImage runtime](https://github.com/AppImage/type2-runtime) in front of the Linux files, unchanged and with a fixed checksum. It is
+under the MIT licence and holds musl, squashfuse, zstd, zlib and libfuse (LGPL-2.1). Its notices are added to those in the AppImage.
+
 ## The PS5 archive
 
 It is linked with parts that the other archives do not have: PS5_PayloadSDK's platform layer and PS5_Vulkan's start code and `libc.prx` (**GPL-3.0-or-later**), RADV from Mesa (MIT and
