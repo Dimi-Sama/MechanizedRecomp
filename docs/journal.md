@@ -1008,3 +1008,15 @@ deleted that one, the only good copy, before the new one was complete. A test ho
 
 **A wrong recording:** the run `fight_peek` with the firmware was no fight, only menus (0.9 million draws instead of 6 to 12), so it
 says nothing about what jobs of fights read. Look at the pictures of a run before using it.
+
+## 2026-12-28, late: our SPURS on the Deck and the PS5
+
+- **Steam Deck**, UNAC fight at 1280x800, versions taking turns, screen on. The same program with our SPURS 69.7 pictures/s (4 fights),
+  with the firmware's 58.3 (5 fights). The new version 69.4, the one of 2026-12-26 54.8 (5 fights each). That one made 69.3 on its own
+  day; why the Deck is slower now is not known. No gaps in the sound at the end of the new version's fights, 3 to 12 in the old one's.
+- **PS5**, played by the user for 15 minutes, part of it in a mission, at 3840x2160: 52 to 60 pictures/s, no gaps in the sound.
+- **Every save after the second failed there.** The console refuses the calls of `remove_dir_all` (EPERM), so the copy from before stayed
+  in the way. Saves are now deleted file by file, and what cannot be deleted gets another name.
+- **A picture took 90 to 125 ms every 10 s there**, always right after the driver's line of numbers: C wrote each piece of that line to the
+  file by itself while the picture waited. A thread of its own writes the log now (`tools/ps5/log.c`, checked on Linux with `log_test.c`).
+- Neither of the two fixes has run on the console yet.
