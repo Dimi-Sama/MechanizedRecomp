@@ -112,6 +112,24 @@ fn failed(name: &str, e: io::Error) -> u32 {
     ACCESS
 }
 
+/// Deletes the folder of a save, file by file: a PS5 refuses the calls that `remove_dir_all` makes (they name a file by its
+/// folder's handle). What cannot be deleted gets another name, so that it is never in the way of the next save.
+fn remove(folder: &Path) -> io::Result<()> {
+    if !folder.exists() {
+        return Ok(());
+    }
+    let go = || -> io::Result<()> {
+        for e in std::fs::read_dir(folder)? {
+            std::fs::remove_file(e?.path())?;
+        }
+        std::fs::remove_dir(folder)
+    };
+    go().or_else(|e| {
+        eprintln!("note: {} stays: {e}", folder.display());
+        let aside = (1..1000).map(|n| folder.with_extension(format!("left{n}"))).find(|p| !p.exists());
+        rename(folder, &aside.ok_or(e)?)
+    })
+}
 /// On Windows a folder keeps its name for as long as another program, like a virus scanner, reads something in it. They do
 /// that right after files were written, and not for long.
 fn rename(from: &Path, to: &Path) -> io::Result<()> {
@@ -144,11 +162,9 @@ fn write(s: &mut Save) -> Result<(), u32> {
     };
     let go = || -> io::Result<()> {
         // Both are only ever made here. The old one is the only good one if there is no other.
-        if new.exists() {
-            std::fs::remove_dir_all(&new)?;
-        }
-        if old.exists() && s.path.exists() {
-            std::fs::remove_dir_all(&old)?;
+        remove(&new)?;
+        if s.path.exists() {
+            remove(&old)?;
         }
         std::fs::create_dir_all(&new)?;
         put(&new.join("PARAM.SFO"), &mech_disc::sfo::write(&texts))?;
@@ -166,7 +182,7 @@ fn write(s: &mut Save) -> Result<(), u32> {
             return Err(e);
         }
         // The save is there now. What is left of the old one goes next time.
-        let _ = std::fs::remove_dir_all(&old);
+        let _ = remove(&old);
         Ok(())
     };
     go().map_err(|e| failed(&s.name, e))
@@ -502,14 +518,12 @@ fn delete(s: &Save) -> Result<(), u32> {
     let go = || -> io::Result<()> {
         // An old copy would come back at the next start (see `read`).
         for p in [s.path.with_extension("old"), s.path.with_extension("deleted")] {
-            if p.exists() {
-                std::fs::remove_dir_all(p)?;
-            }
+            remove(&p)?;
         }
         // Under another name first, so that an interruption never leaves half a save.
         let gone = s.path.with_extension("deleted");
         rename(&s.path, &gone)?;
-        std::fs::remove_dir_all(gone)
+        remove(&gone)
     };
     go().map_err(|e| failed(&s.name, e))
 }
@@ -584,6 +598,32 @@ mod tests {
         reader.join().unwrap();
         assert_eq!(std::fs::read(path.join("DATA")).unwrap(), b"2");
         assert!(!path.with_extension("old").exists() && !path.with_extension("new").exists());
+        std::fs::remove_dir_all(folder).unwrap();
+    }
+
+    #[test]
+    fn what_cannot_be_deleted_is_not_in_the_way() {
+        let folder = std::env::temp_dir().join(format!("mech-stays-{}", std::process::id()));
+        let path = folder.join("A");
+        // A folder in it is something that no save has, and `remove` cannot delete.
+        std::fs::create_dir_all(path.with_extension("old").join("more")).unwrap();
+        let mut s = Save {
+            name: "A".into(),
+            path: path.clone(),
+            exists: false,
+            files: BTreeMap::from([("DATA".to_string(), b"0".to_vec())]),
+            texts: BTreeMap::new(),
+            time: 0,
+        };
+        for n in [b"1", b"2", b"3", b"4"] {
+            s.files.insert("DATA".into(), n.to_vec());
+            write(&mut s).unwrap();
+            assert_eq!(std::fs::read(path.join("DATA")).unwrap(), n);
+        }
+        let mut left: Vec<_> =
+            std::fs::read_dir(&folder).unwrap().map(|e| e.unwrap().file_name().into_string().unwrap()).collect();
+        left.sort();
+        assert_eq!(left, ["A", "A.left1"]);
         std::fs::remove_dir_all(folder).unwrap();
     }
 
