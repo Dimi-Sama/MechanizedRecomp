@@ -437,7 +437,7 @@ checksum = "b0d28e293f2b8c9d2b2d1c0193bd3c1cbdc0d2cf396888dc01162f7cf9d6c3f3"
 
 [[package]]
 name = "mech-analysis"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "mech-elf",
  "mech-ppu",
@@ -447,14 +447,14 @@ dependencies = [
 
 [[package]]
 name = "mech-cache"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-codegen"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -473,7 +473,7 @@ dependencies = [
 
 [[package]]
 name = "mech-elf"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "serde",
@@ -493,7 +493,7 @@ dependencies = [
 
 [[package]]
 name = "mech-memory"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "libc",
@@ -503,15 +503,15 @@ dependencies = [
 
 [[package]]
 name = "mech-ppu"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "mech-spu"
-version = "0.1.1"
+version = "0.1.2"
 
 [[package]]
 name = "mech-video"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "ash",

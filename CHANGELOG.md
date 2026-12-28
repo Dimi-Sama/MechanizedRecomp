@@ -2,7 +2,7 @@
 
 What a player notices. The details are in the [journal](docs/journal.md). What is not released yet stands under "Not released yet".
 
-## Not released yet
+## 0.1.2
 
 - **No more installation.** The game reads its data from your disc image, so 5.2 GB are not copied any more, and the first start on a PS5 does not take over
   half an hour. An installation from before is still used. You can delete it: `dev_hdd0/game/…_INSTALL` in the data folder, not `dev_hdd0/home`.
