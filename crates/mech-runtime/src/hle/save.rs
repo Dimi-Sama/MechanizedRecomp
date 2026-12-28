@@ -23,7 +23,6 @@ const NO_DATA: u32 = 0x8002_b40b;
 const CANCELLED: u64 = 1;
 
 const FOLDER: &str = "/dev_hdd0/home/00000001/savedata";
-const FREE_KB: u32 = 32 << 20;
 
 /// Guest memory for the structures that callbacks get.
 struct Block {
@@ -188,7 +187,7 @@ fn file_name(kind: u32, at: u32) -> Option<String> {
 fn describe(s: &Save, buffers: u32) {
     let g = block().get;
     mem::bytes(g, 1704).fill(0);
-    mem::w32(g, FREE_KB);
+    mem::w32(g, vfs::free_kb());
     mem::w32(g + 4, !s.exists as u32);
     for n in 0..3 {
         mem::w64(g + 8 + n * 8, s.time);
@@ -512,7 +511,7 @@ pub fn fixed_delete(c: &mut Call) -> u64 {
     mem::bytes(g, 108).fill(0);
     mem::w32(g, r.err().map_or(0, |e| error(e) as u32));
     mem::put_cstr(g + 4, 32, &name);
-    mem::w32(g + 40, FREE_KB);
+    mem::w32(g + 40, vfs::free_kb());
     let last = if done == 0 { Ok(0) } else { ask(c, done, user) };
     finish("delete", &name, r.and(last.map(|_| ())))
 }

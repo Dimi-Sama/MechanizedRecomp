@@ -19,7 +19,7 @@ impl Mirror {
     pub fn new(len: usize, extra: usize) -> Result<Mirror> {
         assert!(len > 0 && (len | extra).is_multiple_of(1 << 16));
         let start = os::map(len, extra);
-        ensure!(!start.is_null(), "cannot map a local store: {}", std::io::Error::last_os_error());
+        ensure!(!start.is_null(), "cannot map a local store: {}", crate::why());
         Ok(Mirror { start, len, extra })
     }
     /// The second of the three. Valid from `len` bytes before it to `2 * len + extra` bytes after it.
@@ -94,7 +94,29 @@ mod os {
     }
 }
 
-#[cfg(unix)]
+#[cfg(mech_ps5)]
+mod os {
+    use crate::console;
+
+    pub fn map(len: usize, extra: usize) -> *mut u8 {
+        let start = console::reserve(3 * len + extra, console::UNIT);
+        // SAFETY: the views lie in the new reservation, which nothing else knows.
+        if !start.is_null() && !unsafe { console::back(start, len + extra, super::views(len, extra)) } {
+            // SAFETY: as above.
+            unsafe { console::release(start, 3 * len + extra) };
+            return std::ptr::null_mut();
+        }
+        start
+    }
+    /// # Safety
+    /// `start` must come from [`map`] with the same sizes and not be used afterwards.
+    pub unsafe fn unmap(start: *mut u8, len: usize, extra: usize) {
+        // SAFETY: as the caller promises.
+        unsafe { console::release(start, 3 * len + extra) }
+    }
+}
+
+#[cfg(all(unix, not(mech_ps5)))]
 mod os {
     pub fn map(len: usize, extra: usize) -> *mut u8 {
         let size = 3 * len + extra;
@@ -104,7 +126,9 @@ mod os {
             if file < 0 {
                 return std::ptr::null_mut();
             }
-            let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+            let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+            #[cfg(target_os = "linux")]
+            let flags = flags | libc::MAP_NORESERVE;
             let place = libc::mmap(std::ptr::null_mut(), size, libc::PROT_NONE, flags, -1, 0);
             let mut good = place != libc::MAP_FAILED && libc::ftruncate(file, (len + extra) as libc::off_t) == 0;
             for (at, from, n) in super::views(len, extra).filter(|_| place != libc::MAP_FAILED) {

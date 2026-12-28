@@ -4,7 +4,7 @@
 use crate::canvas::{Canvas, DIM, Hold, LIGHT};
 use crate::hle::sysutil::{Speech, speech};
 use crate::hle::{choose, gcm, osk};
-use crate::input;
+use crate::{input, menu};
 use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::time::Duration;
 
@@ -53,16 +53,19 @@ fn question() -> Canvas {
     c
 }
 fn hint() -> Canvas {
-    let says = match speech() {
-        Speech::English => "Hold Select + Start to leave the game",
-        Speech::French => "Maintiens Select + Start pour quitter le jeu",
-        Speech::Spanish => "Mantén Select + Start para salir del juego",
-        Speech::German => "Select + Start halten, um das Spiel zu beenden",
-        Speech::Italian => "Tieni premuto Select + Start per uscire dal gioco",
+    let [says, menu] = match speech() {
+        Speech::English => ["Hold Select + Start to leave the game", "Select + L3 changes the resolution"],
+        Speech::French => ["Maintiens Select + Start pour quitter le jeu", "Select + L3 pour changer la résolution"],
+        Speech::Spanish => ["Mantén Select + Start para salir del juego", "Select + L3 para cambiar la resolución"],
+        Speech::German => ["Select + Start halten, um das Spiel zu beenden", "Select + L3 ändert die Auflösung"],
+        Speech::Italian => {
+            ["Tieni premuto Select + Start per uscire dal gioco", "Select + L3 per cambiare la risoluzione"]
+        }
     };
-    let mut c = Canvas::new([Canvas::width(20, says) + 48, 44]);
+    let mut c = Canvas::new([Canvas::width(20, says) + 48, 72]);
     let middle = Canvas::width(20, says) / 2 + 24;
     c.write([middle, 22], Hold::Middle, 20, says, LIGHT);
+    c.write([middle, 50], Hold::Middle, 18, menu, DIM);
     c
 }
 
@@ -71,7 +74,11 @@ pub fn watch() {
     loop {
         std::thread::sleep(Duration::from_secs(1) / LOOKS);
         // Text entry and lists have the panel.
-        let taken = osk::open() || choose::open();
+        let system = osk::open() || choose::open();
+        if system && menu::open() {
+            menu::yield_panel();
+        }
+        let taken = system || menu::open();
         if told <= TELL && gcm::FLIPS.load(Relaxed) > 0 && !asking() {
             told = if taken { TELL + 1 } else { told + 1 };
             match told {

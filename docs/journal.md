@@ -759,3 +759,168 @@ functions behind the keys. Now one draws each page while it changes.
 
 **Branches** are as in the author's other project: `dev`, `beta`, `main`. Checks run on Windows and Linux without any file of the game. The workflows were checked with
 actionlint 1.7, but have never run on GitHub, because the repository is not there yet.
+
+## 2026-12-28: 0.1 diagnostics and the first street
+
+**Method.** Steam Deck OLED, USA disc, RADV VANGOGH, 1280x800, headless. A private copy of the installation,
+a new copy of the same post-setup save on each run, no writes to the original saves. Use the command file generated
+by `python tools/street.py run1` with the variables in [Architecture](../ARCHITECTURE.md#investigating-slow-pictures).
+The 20 ms threshold catches a 25 ms picture. The log reads thread CPU clocks at flips. No compiler or guest ABI
+changes. Repeated the route with the same executable and its populated cache. This is a cache comparison, with
+no performance claim between revisions. The second start took 2,013 SPU regions from disk.
+
+**What did not work.** The first input sequence stayed on the help panels. A second sequence moved,
+jumped and paused but did not establish combat. Both were discarded as fight benchmarks. Short L1 presses,
+shooting with L2 and R2, clearing prompts and turning led to a visible hit on a helicopter on the longer route.
+The game handled damage and progression. The scripts quit after about 237 seconds, without finishing a mission.
+Later screenshots show different positions and some help panels. Do not average all 22 intervals as a fight.
+
+| Same route, same build | Empty cache | Next start |
+|---|---:|---:|
+| Longest picture from 90 to 104 s, entering the street | 1,290.20 ms | 61.31 ms |
+| Slow pictures with a new SPU region, shader or pipeline in that window | 90 of 112 | 5 of 39 |
+| First movement, interval 0, pictures/s | 75.7 | 83.8 |
+| Intervals 9, 10 and 11 around the first enemy, pictures/s | 74.6, 85.3, 83.6 | 82.6, 90.6, 85.7 |
+| Pictures of at least 25 ms across those three intervals | 6 | 1 |
+| Pictures of at least 25 ms in all 22 scripted segments, excluding gaps for screenshots | 18 | 8 |
+
+**Reading the trace.** At 97.01 s in the first run, 168 SPU regions, 56 shaders, 38 pipelines and 231 textures
+were made during the 1,290 ms picture. The command reader waited 981 ms. Completing delayed draws, including pipeline waits,
+took only 4.2 ms. CPU and build times overlap. At the second visit none of the eight 25 ms outliers in the
+marked segments coincided with shader, pipeline or SPU compilation. One at 171.32 s took 39.55 ms including
+22.4 ms in commands. Another at 202.33 s took 35.65 ms with 23.4 ms idle. There was no sustained 40 fps
+section here. A full-screen run at the player's location, cap and refresh rate is still needed. The headless
+route changes the guest refresh to 240 and does not exercise presentation.
+
+**Sound.** Scanned both 48 kHz stereo WAVs in aligned blocks of 256 frames. No completely silent block in
+either street fight. Short silences around 85 s while loading, including 14 consecutive blocks on the first
+run and 10 on the second. Headless output has no physical device buffer. This test cannot rule out underruns
+on the speakers.
+
+**First start.** Checked the 11 CPU flags requested by the compiler before loading even a cached program.
+Vulkan checks the features and extensions requested at device creation before ranking adapters. Logs include
+device and driver IDs and context at submission, fence waits and RSX failure. No new device loss observed.
+The runtime used to report 32 GiB free even on a full disk. It now queries the data volume, bounds the signed
+KB fields, and checks archive sizes against the disc before a game starts. It keeps partial files for recovery.
+A Windows launcher run with a fresh data folder rejected a missing disc, a text file as a disc, absent and invalid
+ELFs and the other region's ELF, accepted the matching European inputs, and rejected a synthetic interrupted
+installation without changing its partial metadata. Zero available bytes were simulated in a unit test.
+No real volume was filled.
+
+**Release rehearsal.** Reviewed the local beta, checks and package workflows. Beta reads the workspace version,
+increments a beta suffix from existing tags, runs checks and packaging for both systems, then creates a draft
+and publishes it. Locally generated the beta notes and inspected the Windows zip and Linux tarball, including
+the executable bit on Linux. Only the executable, launcher metadata and third-party notices were present.
+Linux was cross-linked against the Deck sysroot here. The Ubuntu workflow, tag selection on the remote, uploads
+and publication were not exercised. See the [0.1 checklist](beta-checklist.md) for missing imports and decisions.
+
+**UNAC on Deck.** Used the USA post-setup UNAC save on the same isolated installation, with the mission cache
+already populated. From the operation test, five consecutive three-second windows at rate 1000 and refresh 240.
+The first fight still built some new effects. The second started with 2,329 SPU regions on disk. A separate
+run used rate 60 and refresh 59.94 from the start of the fight. Screenshots before and after the intervals
+showed combat on all three runs. An earlier attempt to test the cap after the uncapped windows reached the
+end prompt and was discarded. No silent 256-frame block in the measured fights.
+
+| 15 seconds per run | Pictures/s | Pictures at least 25 ms | Longest picture |
+|---|---:|---:|---:|
+| First uncapped fight | 69.7 | 11 | 104.64 ms |
+| Second uncapped fight | 72.1 | 6 | 29.12 ms |
+| Separate fight with cap at 60 | 59.9 | 1 | 27.48 ms |
+
+The 104.64 ms outlier included two new pipelines and 90.5 ms completing delayed draws. In the second run all six
+outliers included GPU fence waits of at least 2 ms. The 27.48 ms picture at 60 included 18.7 ms on a fence and
+26.2 ms of SPU CPU time in parallel. Do not assign all that time to either the GPU or the SPU. Recommend 60 as
+a starting cap. There is no evidence for sustained 90 in this fight, and a single capped run does not establish a
+minimum. No eight-pair comparison or speedup claim.
+
+After these Deck runs, separated the wait for an unresolved pipeline from recording delayed draws, added the
+rate limiter's sleep, most recent PPU call and SPU names to slow lines, and labelled headless audio instead of
+printing a maximum integer as the queue depth. Also checked swapchain usage and opaque presentation, made
+file sync reach the host filesystem and rejected empty installation markers.
+
+**European mission 03-1 on Windows.** The current renderer and launcher ran on an RTX 5070 Laptop.
+The World Menu skipped its disabled Free Battle item on this offline save. Changed music volume from
+80 to 79 in the Workshop, applied it and reopened Options, where 79 was still shown. The save operation
+reported success. Launching the game again with that save was not tested here. Used scripted controller
+inputs and screenshots to select 03-1, fight, retire through the mission menu, reach the report and select
+Sortie Again. In the next sortie the enemy depleted armour without changes to game memory. The defeat
+reached the report and Sortie Again returned to combat. The unattended process later reached the test
+harness timeout. Defeat and retreat passed their screenshot checks. No win or full campaign was verified.
+
+**Installation recovery, Windows and Deck.** Started the European game with an empty Windows data folder and
+stopped it during the copy. The partial archive was 650,117,120 bytes and had no completion marker. The next
+launch failed before startup and kept the partial archive as it was. Moved only the test installation directory
+and retried. By 135 seconds after confirming the installation, both archives matched the sizes on disc
+(5,519,660,202 and 290,304 bytes) and the completion marker existed. The offline startup screens appeared.
+After a clean exit, the next launch reached the online notice directly. The Steam Deck refused to start a fresh
+USA installation with 1,547,444,224 bytes free on a private temporary filesystem. It asked for 5,519,951,745
+bytes for the two archives. This checks available space before the first copy. It does not simulate filling a volume
+mid-write.
+
+**Final checks.** Format, Windows and Linux-target Clippy with warnings denied, 150 Rust tests on Windows and
+both release builds passed offline. The two log parser tests passed. The final Linux build started on the Deck
+and logged named PPU calls, SPU workers and headless audio status. Performance figures above are from the
+earlier instrumented build. The last smoke run covered startup.
+
+## 2026-12-28: preparation for a PS5 build
+
+The [PS5 port plan](ps5-port.md) targets a native homebrew title and uses RecompStore for installation
+and Play. A separate PS5 setup app is the fallback if the store cannot supply all input files. Moved
+the desktop input checks to `mech-disc::game_files` without changing their behavior. The Windows
+launcher still accepts the European inputs and rejects the missing, invalid and wrong-region inputs.
+
+Host memory commits now round to the host page size while the guest keeps its 4 KiB bookkeeping.
+A regression test checks host alignment, adjacent guest pages, initial contents and the end of the
+4 GiB range with a simulated 16 KiB host page. The SPU aliases and executable allocations still need
+platform-specific implementations.
+
+Clang compiled the synthetic CPU probe into a relocatable `x86_64-sie-ps5` object. The same source
+ran through a Windows test library and reported that all 11 required features were available on this
+PC. WSL is installed without a Linux distribution. The native SDK link, Vulkan sample, game and store
+integration have not been run on PS5.
+
+Format, Windows and Linux-target Clippy and 151 Rust tests on Windows passed. Rebuilt both desktop
+archives and checked their contents and checksums locally. The complete release-set check reported
+the missing PS5 ZIP. Its tests use synthetic ZIP contents. No PS5 release artifact was generated.
+
+## 2026-12-28: frame-time overlay
+
+Added an FPS overlay with Jura labels and angular digits. Both modes show the current FPS and the
+worst completed frame interval over the last second. Detailed adds a time-based history graph,
+average interval and draw count. It starts off by default. The launcher and the desktop RecompLauncher
+manifest save the starting mode. F10 and Select + R3 cycle the modes during play.
+
+The renderer uploads a small texture on updates and draws it in the top-left corner of the game
+rectangle. The in-game dialog panel remains independent. Screenshots include the overlay separately
+from the game image. Tests cover the one-second window, dimensions, settings and launcher controls.
+
+A Windows session with the European disc reached the UNAC test fight on the RTX 5070 Laptop GPU.
+Scripted Select + R3 cycled from Simple to Detailed at 1280x720 and from Detailed to Off at 3840x2160.
+The saved screenshots confirmed each mode and the change in internal resolution. The detailed 720p
+capture showed 60 FPS with a 32.2 ms maximum. The session recorded stereo at 48 kHz, and the audio
+logs reported no gaps or increase in queue underruns during the fight and overlay changes.
+
+Format, Windows and Linux-target Clippy, 154 Rust tests, five Python tests and both desktop builds
+passed. Checked the rebuilt desktop archives and their SHA-256 manifest. The explicit Vulkan validation
+layer could not load in the elevated Windows test. The next run used the regular Vulkan path.
+
+WSL 2 setup failed with `HCS_E_HYPERV_NOT_INSTALLED`. Enabled the WSL 1 Windows feature with no
+automatic restart and verified a local Ubuntu 24.04 archive against Canonical's published checksum.
+Windows needs a restart before the WSL 1 import attempt. No test title or game binary ran on PS5.
+
+Ubuntu archive SHA-256 `8251e27ffff381a4af5f41dcb94d867de3e0d9774a9241908ab34555d99315ea`.
+
+## 2026-12-28, afternoon: a menu over the game, and an engine without a desktop
+
+Codex worked on the entries above. Its changes were read and its tests repeated: 154 passed.
+
+**Resolution while playing.** The engine could do it, but only a control file could ask. Now Select + L3 or F9 opens a panel for resolution, shadows and the FPS overlay (`menu.rs`). It offers
+sizes of the shape that the game was started with, because the view of the world is made for that shape. The launcher's settings keep what was chosen when the menu closes, so a size that
+stops the game is not kept. If the game asks for text or a save in the meantime, that comes first.
+
+Tried by script in the UNAC fight of the European version: from 1280x720 to 3840x2160 with eight presses, on to 3200x1800 after that, and the pictures were saved in those sizes. The panel, the overlay
+and the fight were right in them, and `settings.toml` held 3200x1800 at the end. The rates of this run (65 to 67 pictures/s in each size) say nothing about 4K: other programs were compiling on the PC, and the
+renderer waited for the game most of the time.
+
+**Without a desktop.** Window, controllers and sound output became the feature `desktop` of `mech-runtime`. The rest passes `cargo check` for `x86_64-unknown-freebsd`, after one flag that only Linux has.
+What the PS5 allows was read in the guides of the tools for it, and is in the [plan](ps5-port.md). The most important answer: a title may run code that it makes itself.

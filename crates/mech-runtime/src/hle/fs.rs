@@ -40,6 +40,7 @@ fn close(fd: u32) -> R {
 }
 fn code(e: io::Error) -> u32 {
     match e.kind() {
+        io::ErrorKind::StorageFull => stop("Disk full. Free space on the drive containing the game data and restart."),
         io::ErrorKind::NotFound => ENOENT,
         io::ErrorKind::AlreadyExists => EEXIST,
         io::ErrorKind::ReadOnlyFilesystem => EROFS,
@@ -199,7 +200,12 @@ pub const LIBRARY: Library = &[
             std::fs::rename(a, b).map_err(code)
         }))
     }),
-    ("cellFsFsync", |c| done(opened(c.arg(0)).map(|_| ()))),
+    ("cellFsFsync", |c| {
+        done(opened(c.arg(0)).and_then(|f| match &*f.handle.lock().unwrap() {
+            Handle::Host(h) => h.sync_all().map_err(code),
+            Handle::Disc { .. } => Err(EROFS),
+        }))
+    }),
     ("cellFsFtruncate", |c| {
         done(opened(c.arg(0)).and_then(|f| match &*f.handle.lock().unwrap() {
             Handle::Host(h) => h.set_len(c.long(1)).map_err(code),
@@ -210,9 +216,8 @@ pub const LIBRARY: Library = &[
     ("cellFsReaddir", |c| done(read_folder(c))),
     ("cellFsClosedir", |c| done(close(c.arg(0)))),
     ("cellFsGetFreeSize", |c| {
-        // The value a console with a mostly empty disk gives; saves are small and the host disk is the real limit.
         mem::w32(c.arg(1), 4096);
-        mem::w64(c.arg(2), (32 << 30) / 4096);
+        mem::w64(c.arg(2), u64::from(vfs::free_kb()) / 4);
         0
     }),
     ("cellFsSdataOpen", |c| {

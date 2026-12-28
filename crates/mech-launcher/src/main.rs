@@ -5,7 +5,6 @@
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
 mod browse;
-mod files;
 mod look;
 mod output;
 mod pad;
@@ -16,6 +15,7 @@ mod steam;
 mod window;
 
 use anyhow::{Context, Result};
+use mech_disc::game_files as files;
 use settings::Settings;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -135,6 +135,17 @@ fn alone(data: &Path) -> std::io::Result<bool> {
     Ok(true)
 }
 
+/// Writes what the player changed in the menu over the game to the settings, and leaves all else as it is there.
+fn keep_in(data: PathBuf) -> impl Fn(mech_runtime::Chosen) {
+    move |c| {
+        let old = Settings::load(&data);
+        let new = Settings { size: c.picture, shadows: c.shadows, fps_overlay: c.fps_overlay, ..old };
+        if let Err(e) = new.save(&data) {
+            eprintln!("note: the settings could not be kept: {e}");
+        }
+    }
+}
+
 fn play(s: Settings, data: PathBuf) -> ExitCode {
     let found = files::check_disc(&s.disc).map_err(|why| format!("{}: {why}", s.disc.display()));
     let found = found.and_then(|version| {
@@ -152,6 +163,8 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
     let options = mech_runtime::Options {
         // 30 is the console's own way, which is not a limit but a wait for its display.
         rate: (s.rate > 30).then_some(s.rate),
+        fps_overlay: s.fps_overlay,
+        keep: Some(Box::new(keep_in(data.clone()))),
         fullscreen: s.fullscreen || couch(),
         quieter: 100 - s.volume,
         gpu: s.gpu,

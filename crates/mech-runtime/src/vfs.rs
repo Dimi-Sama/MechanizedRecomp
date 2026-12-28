@@ -30,9 +30,45 @@ pub fn init(image: &Path, data: &Path, firmware: &Path, sdata: &Path) -> Result<
         firmware: firmware.into(),
         sdata: sdata.into(),
     };
+    let id = f.disc.disc_id.replace('-', "");
+    if matches!(id.as_str(), "BLUS31194" | "BLES01898") {
+        let game = data.join("dev_hdd0/game");
+        let dir = game.join(format!("{id}_INSTALL"));
+        let mut archives = Vec::new();
+        for name in ["dvdbnd5_layer0.bhd", "dvdbnd_layer0.bdt"] {
+            let path = format!("/PS3_GAME/USRDIR/bind/{name}");
+            let entry = f.disc.find(&path).ok_or_else(|| anyhow::anyhow!("Missing disc file {path}"))?;
+            archives.push((name, entry.size));
+        }
+        check_install(&dir, &archives, available(&game)?)?;
+    }
     assert!(FILES.set(f).is_ok());
     Ok(())
 }
+/// PARAM.SFO is written before the archives. Its presence alone cannot prove the copy finished.
+fn check_install(dir: &Path, archives: &[(&str, u64)], free: u64) -> Result<()> {
+    let user = dir.join("USRDIR");
+    if dir.try_exists()? {
+        let complete = dir.join("PARAM.SFO").metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+            && user.join("install.dat").metadata().is_ok_and(|m| m.is_file() && m.len() > 0)
+            && archives.iter().all(|(name, size)| {
+                user.join("bind").join(name).metadata().is_ok_and(|m| m.is_file() && m.len() == *size)
+            });
+        anyhow::ensure!(
+            complete,
+            "Incomplete installation. Move only {} aside and restart to reinstall. Keep dev_hdd0/home for your saves.",
+            dir.display()
+        );
+    } else {
+        let needed = archives.iter().map(|x| x.1).sum::<u64>();
+        anyhow::ensure!(
+            free >= needed,
+            "Not enough disk space for installation. The archives need {needed} bytes, with {free} available. Free space and retry."
+        );
+    }
+    Ok(())
+}
+
 /// The console keeps what belongs to each of its users in a folder with an 8-digit number. The program is always told
 /// about the first one, and gets the folder of the one who plays.
 const HOME: [&str; 3] = ["dev_hdd0", "home", "00000001"];
@@ -42,6 +78,55 @@ fn with_user(parts: &[&str], user: u32) -> Vec<String> {
         all[2] = format!("{:08}", user.max(1));
     }
     all
+}
+
+#[cfg(windows)]
+fn available(path: &Path) -> io::Result<u64> {
+    use std::os::windows::ffi::OsStrExt;
+    let wide: Vec<_> = path.as_os_str().encode_wide().chain([0]).collect();
+    let mut bytes = 0;
+    // SAFETY: wide is NUL terminated, bytes is writable and the remaining outputs are optional.
+    let ok = unsafe {
+        windows_sys::Win32::Storage::FileSystem::GetDiskFreeSpaceExW(
+            wide.as_ptr(),
+            &mut bytes,
+            std::ptr::null_mut(),
+            std::ptr::null_mut(),
+        )
+    };
+    if ok == 0 {
+        return Err(io::Error::last_os_error());
+    }
+    Ok(bytes)
+}
+#[cfg(unix)]
+fn available(path: &Path) -> io::Result<u64> {
+    use std::os::unix::ffi::OsStrExt;
+    let path = std::ffi::CString::new(path.as_os_str().as_bytes())?;
+    let mut info = std::mem::MaybeUninit::uninit();
+    // SAFETY: the path is terminated and the output is read only after a successful statvfs.
+    let info = unsafe {
+        if libc::statvfs(path.as_ptr(), info.as_mut_ptr()) != 0 {
+            return Err(io::Error::last_os_error());
+        }
+        info.assume_init()
+    };
+    Ok(info.f_bavail.saturating_mul(info.f_frsize))
+}
+fn guest_kb(bytes: u64) -> u32 {
+    (bytes / 1024).min(i32::MAX as u64) as u32
+}
+pub fn free_kb() -> u32 {
+    let bytes = available(&files().data.join("dev_hdd0"))
+        .unwrap_or_else(|e| crate::stop(&format!("Cannot check free disk space: {e}")));
+    guest_kb(bytes)
+}
+#[test]
+fn available_space_is_signed_kib() {
+    assert_eq!(guest_kb(1023), 0);
+    assert_eq!(guest_kb(1024), 1);
+    assert_eq!(guest_kb(u64::MAX), i32::MAX as u32);
+    available(Path::new(".")).unwrap();
 }
 
 pub fn files() -> &'static Files {
@@ -192,6 +277,27 @@ impl Handle {
 mod tests {
     use super::*;
 
+    #[test]
+    fn interrupted_install_keeps_the_partial_copy() {
+        let dir = std::env::temp_dir().join(format!("mech-install-{}", std::process::id()));
+        let files = [("archive", 4)];
+        assert!(check_install(&dir, &files, 0).unwrap_err().to_string().contains("disk space"));
+        check_install(&dir, &files, 4).unwrap();
+        std::fs::create_dir(&dir).unwrap();
+        let bind = dir.join("USRDIR/bind");
+        std::fs::create_dir_all(&bind).unwrap();
+        std::fs::write(dir.join("PARAM.SFO"), "metadata").unwrap();
+        std::fs::write(dir.join("USRDIR/install.dat"), "marker").unwrap();
+        let file = bind.join("archive");
+        std::fs::write(&file, b"abc").unwrap();
+        assert!(check_install(&dir, &files, 4).unwrap_err().to_string().contains("Incomplete"));
+        assert_eq!(std::fs::read(&file).unwrap(), b"abc");
+        std::fs::write(file, b"abcd").unwrap();
+        check_install(&dir, &files, 0).unwrap();
+        std::fs::write(dir.join("USRDIR/install.dat"), b"").unwrap();
+        assert!(check_install(&dir, &files, 4).is_err());
+        std::fs::remove_dir_all(dir).unwrap();
+    }
     #[test]
     fn each_user_has_a_folder() {
         let of = |path: &str, user| with_user(&path.split('/').collect::<Vec<_>>(), user).join("/");

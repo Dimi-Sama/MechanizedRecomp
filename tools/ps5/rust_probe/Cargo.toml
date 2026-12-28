@@ -1,0 +1,15 @@
+[package]
+name = "ps5rust"
+version = "0.0.0"
+edition = "2024"
+[dependencies]
+mech-codegen = { path = "../../../crates/mech-codegen" }
+mech-memory = { path = "../../../crates/mech-memory" }
+mech-spu = { path = "../../../crates/mech-spu" }
+
+[lib]
+crate-type = ["staticlib"]
+[profile.release]
+panic = "abort"
+
+[workspace]

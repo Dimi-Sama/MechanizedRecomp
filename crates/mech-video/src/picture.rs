@@ -138,7 +138,7 @@ impl Renderer {
         let copy = vk::BufferImageCopy::default().image_subresource(layers).image_extent(extent);
         let main = self.main()?;
         // SAFETY: the image is in this layout, and the buffer has room for all of it.
-        let pixels = unsafe {
+        let mut pixels = unsafe {
             let layout = vk::ImageLayout::TRANSFER_SRC_OPTIMAL;
             self.gpu.device.cmd_copy_image_to_buffer(main, image, layout, b.buffer, &[copy]);
             self.submit(None)?;
@@ -146,6 +146,7 @@ impl Renderer {
             std::slice::from_raw_parts(b.mapped, (w * h * 4) as usize).to_vec()
         };
         self.gpu.free_buffer(&b);
+        self.paint_fps_picture(&mut pixels, [w, h]);
         std::fs::write(file, png(&pixels, w, h))?;
         Ok(())
     }

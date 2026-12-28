@@ -13,8 +13,8 @@ Written in Rust, drawn with Vulkan, prepared on your own computer from your own 
 > game running with this project; its art belongs to its owners.
 
 > [!IMPORTANT]
-> **There is no release yet.** The game starts and can be played, but nobody has played it from start to end, so a mission may stop you.
-> To try it today, build it yourself.
+> **0.1 is in local testing. There is no release yet.** The game starts and can be played, but nobody has played it from start to end, so a mission may stop you.
+> To try it today, build it yourself. See the [0.1 test plan](docs/beta-checklist.md).
 
 | | |
 |---|---|
@@ -49,7 +49,9 @@ The launcher. Logo and background are read from your own disc image, and are not
 | First story mission | Won by a script, with armour that did not run out |
 | UNAC and AC test | Played by a script |
 | Over twenty missions of the first five chapters | Start and run for a minute. Not played to their end |
-| Later missions, free battle | Not tried |
+| Mission 03-1, European version | Retreated, lost and retried with scripted controls |
+| Later missions | Unverified |
+| Free Battle | Disabled in the European offline World Menu tested |
 | Online play, voice chat | Not there |
 | Windows 11 with an NVIDIA card, Steam Deck OLED | Tried |
 | Other cards, other Linux systems | Not tried. Reports are welcome |
@@ -61,14 +63,15 @@ Speed on a Steam Deck OLED at 1280x800 without a limit, 2026-12-26:
 | Start of the first mission | 98 |
 | UNAC test fight, mean of 8 | 69 (65 to 77) |
 
-These are means of fixed scenes. In play, the first mission still falls into the 40s at some places. How it was measured is in the [journal](docs/journal.md).
+For now, try a 60 fps cap on Deck. It is not a guaranteed minimum. These measurements cover fixed scenes. In play, the first mission still falls into the 40s at some places. A later headless run reached the first enemies and saw individual pictures over 25 ms.
+It did not reproduce a sustained drop into the 40s. Details are in the [journal](docs/journal.md).
 
 ## Getting started
 
 **You need**
 
-- Windows 10 or 11, or Linux, on x86-64, and a processor with AVX2 (from about 2013 on).
-- A graphics card with Vulkan 1.3 and a current driver.
+- Windows 10 or 11, or Linux, on x86-64, with SSE3, SSSE3, SSE4.1/4.2, POPCNT, AVX, AVX2, FMA, BMI1/2 and LZCNT enabled.
+- A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
 - Your own **decrypted disc image** (`.iso`), USA or European version.
 - One folder with these files, **decrypted**, from your own disc and console. Folders inside it are searched too.
@@ -91,6 +94,9 @@ This project cannot give you these files, tell you where to get them, or decrypt
 
 **Start** `target/release/MechanizedRecomp`, choose the disc image and the folder, and take **Sortie**. The first start compiles the game, which took 22 seconds
 on a Steam Deck, and then installs it. Shaders are made when they are first needed, so the first visit to a place can stutter.
+
+If installation is interrupted, keep the disc image and your saves. If the launcher reports an incomplete installation, move
+only the named `*_INSTALL` folder out of `dev_hdd0/game`, check free space, and restart. Leave `dev_hdd0/home` in place.
 
 Everything it writes goes to `%LOCALAPPDATA%\MechanizedRecomp`, on Linux to `~/.local/share/MechanizedRecomp`. With an empty file `portable.txt`
 beside the program it goes to a folder `data` there.
@@ -150,7 +156,9 @@ Gamepads work without setup, in the launcher too, and vibrate as the game asks (
 | Start | Enter | Select | Backspace |
 
 - **Leave the game:** hold Select and Start (View and Menu on a Steam Deck) for a second.
+- **Resolution while you play:** Select + L3 (View and the left stick on a Steam Deck) or F9 opens a small menu for resolution, shadows and the FPS overlay. Changes show at once and are kept for the next start. The game goes on below it, so pause first.
 - **Full screen:** F11.
+- **FPS overlay:** choose Off, Simple or Detailed on the launcher's FPS overlay row with the D-pad or mouse. It starts off by default. In game, F10 or Select + R3 cycles through the three modes. Both visible modes show FPS and the slowest frame in the past second. Detailed adds a frame-time graph and draw count.
 - **Typing with a controller:** Cross types, Square deletes, Triangle is the space, L2 the capitals (twice to keep them), L3 signs and accents, L1 and R1 move the
   cursor, R2 or Start is OK, Circle cancels. The letters are AZERTY in French and QWERTY otherwise. A real keyboard works too.
 

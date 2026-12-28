@@ -199,6 +199,7 @@ fn start(g: Arc<Group>) -> R {
             ls.note(local, size);
         }
         let run = move || {
+            let _cpu = crate::rsx::cpu::register(crate::rsx::cpu::Guest::Spu(t.clone()));
             crate::profile::watch(&format!("spu {:x}", t.id), None, Some(t.clone()));
             unit::run(&t, &group, entry, args);
             let mut r = group.run.lock().unwrap();

@@ -30,7 +30,7 @@ pub use scale::{Quality, quality, set_quality};
 pub use target::COPIES_LAST;
 pub use transfer::{Area, Blit};
 
-use anyhow::{Result, bail};
+use anyhow::{Context, Result, bail};
 use ash::vk;
 use gpu::{Buffer, Gpu, Image, Swapchain};
 use pipeline::Pipelines;
@@ -277,6 +277,9 @@ pub struct Renderer {
     recorded: Option<picture::Record>,
     /// The picture with a panel over it.
     composed: Option<Image>,
+    fps_panel: Option<Panel>,
+    fps_image: Option<Image>,
+    fps_changed: bool,
     pub flips: u64,
     said: HashSet<String>,
 }
@@ -355,6 +358,9 @@ impl Renderer {
             picture_every: every,
             recorded: None,
             composed: None,
+            fps_panel: None,
+            fps_image: None,
+            fps_changed: false,
             flips: 0,
             said: HashSet::new(),
             counts: Default::default(),
@@ -414,7 +420,12 @@ impl Renderer {
         if self.frames[n].submitted {
             let mut clock = Clock::new();
             // SAFETY: the fence belongs to a frame that was handed to the chip.
-            unsafe { self.gpu.device.wait_for_fences(&[self.frames[n].fence], true, u64::MAX)? };
+            unsafe {
+                self.gpu
+                    .device
+                    .wait_for_fences(&[self.frames[n].fence], true, u64::MAX)
+                    .with_context(|| format!("waiting on fence {n}, frame {}, flip {}", self.frame, self.flips))?
+            };
             clock.lap(9);
             self.collect_counts()?;
         }
@@ -471,7 +482,15 @@ impl Renderer {
             if let (Some(w), Some(s)) = (&wait, &signal) {
                 info = info.wait_semaphore_infos(w).signal_semaphore_infos(s);
             }
-            d.queue_submit2(self.gpu.queue, &[info], f.fence)?;
+            d.queue_submit2(self.gpu.queue, &[info], f.fence).with_context(|| {
+                format!(
+                    "submitting frame {}, flip {}, {} buffers, presenting {}",
+                    self.frame,
+                    self.flips,
+                    buffers.len(),
+                    show.is_some()
+                )
+            })?;
         }
         clock.lap(8);
         f.submitted = true;
@@ -719,6 +738,7 @@ impl Renderer {
         } else if self.window.as_ref().is_some_and(|w| !w.fits()) {
             self.remake()?;
         }
+        self.prepare_fps_image()?;
         let ready = self.now().ready;
         let mut clock = Clock::new();
         let next = match &self.window {
@@ -752,6 +772,7 @@ impl Renderer {
             barrier(&self.gpu, main, to, vk::ImageAspectFlags::COLOR, to_l, to_l);
             d.cmd_blit_image(main, image, from_l, to, to_l, &[blit], vk::Filter::LINEAR);
         }
+        self.draw_fps_image(main, to, [x, y], [sw as u32, sh as u32]);
         barrier(&self.gpu, main, to, vk::ImageAspectFlags::COLOR, to_l, vk::ImageLayout::PRESENT_SRC_KHR);
         self.submit(Some((ready, done)))?;
         let mut clock = Clock::new();

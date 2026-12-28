@@ -136,6 +136,7 @@ fn store(main: bool, offset: u32, data: &[u8]) {
 }
 
 struct Processor {
+    fps: crate::fps::Meter,
     state: State,
     renderer: Renderer,
     /// Primitive of the draw in work, or 0.
@@ -177,6 +178,7 @@ pub fn run() {
         eprintln!("note: nothing is remembered of what is drawn: {e:#}");
     }
     let mut p = Processor {
+        fps: crate::fps::Meter::default(),
         state,
         renderer,
         primitive: 0,
@@ -267,7 +269,8 @@ fn wait_until(what: impl Fn() -> bool, mut idle: impl FnMut(), name: impl Fn() -
         (e.0, e.1) = (e.0 + 1, e.1 + time);
     }
 }
-static COUNTED: std::sync::LazyLock<bool> = std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
+pub(crate) static COUNTED: std::sync::LazyLock<bool> =
+    std::sync::LazyLock::new(|| std::env::var_os("MECH_STATS").is_some());
 /// For each reason to wait: how often, and nanoseconds in all.
 static WAITS: std::sync::Mutex<std::collections::BTreeMap<String, (u64, u64)>> =
     std::sync::Mutex::new(std::collections::BTreeMap::new());
@@ -280,23 +283,55 @@ pub fn waits() -> Vec<(String, u64, u64)> {
     all
 }
 
-/// Says what the drawing thread did during a picture that took clearly longer than the 33 ms of a mission.
+pub(crate) mod cpu;
+fn threshold(value: &str) -> Option<f64> {
+    value.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0)
+}
+#[test]
+fn slow_threshold() {
+    assert_eq!(threshold("24.5"), Some(24.5));
+    for v in ["0", "-1", "NaN", "inf", "oops"] {
+        assert_eq!(threshold(v), None);
+    }
+}
+static LIMIT: std::sync::LazyLock<f64> = std::sync::LazyLock::new(|| {
+    std::env::var("MECH_SLOW_MS").map_or(40., |v| {
+        threshold(&v).unwrap_or_else(|| {
+            eprintln!("invalid MECH_SLOW_MS={v}, using 40 ms");
+            40.
+        })
+    })
+});
 fn slow_picture() {
     use mech_video::{NEW, NEW_NAMES, TIME_NAMES, TIMES};
-    type Seen = (Instant, [u64; TIME_NAMES.len()], [[u64; 3]; NEW_NAMES.len()], [u64; 3]);
+    type Seen = (Instant, [u64; TIME_NAMES.len()], [[u64; 3]; NEW_NAMES.len()], [u64; 5]);
     static LAST: std::sync::Mutex<Option<Seen>> = std::sync::Mutex::new(None);
     let get = |a: &AtomicU64| a.load(Ordering::Relaxed);
     let spu = &crate::spu::LIBRARY;
     let new = NEW.each_ref().map(|k| k.each_ref().map(get));
-    let now = (Instant::now(), TIMES.each_ref().map(get), new, [get(&IDLE), get(&spu.compiled), get(&spu.nanoseconds)]);
-    let Some(last) = LAST.lock().unwrap().replace(now) else { return };
+    let now = (
+        Instant::now(),
+        TIMES.each_ref().map(get),
+        new,
+        [get(&IDLE), get(&spu.compiled), get(&spu.nanoseconds), get(&DRAWS), get(&gcm::PACING)],
+    );
+    let Some(last) = LAST.lock().unwrap().replace(now) else {
+        cpu::sample(None);
+        return;
+    };
     let ms = |a: u64, b: u64| (a - b) as f64 / 1e6;
     let all = (now.0 - last.0).as_secs_f64() * 1e3;
-    if all < 40.0 {
+    if all < *LIMIT {
+        cpu::sample(None);
         return;
     }
     let mut line =
-        format!("slow picture at {:.2?}: {all:.0} ms, idle {:.1}", thread::since_boot(), ms(now.3[0], last.3[0]));
+        format!("slow picture at {:.2?}: {all:.2} ms, idle {:.1}", thread::since_boot(), ms(now.3[0], last.3[0]));
+    line += &format!(", {} draws", now.3[3] - last.3[3]);
+    if now.3[4] != last.3[4] {
+        line += &format!(", rate cap {:.1} ms", ms(now.3[4], last.3[4]));
+    }
+    cpu::sample(Some(&mut line));
     for (k, name) in TIME_NAMES.iter().enumerate().filter(|(k, _)| ms(now.1[*k], last.1[*k]) >= 2.0) {
         line += &format!(", {name} {:.1}", ms(now.1[k], last.1[k]));
     }
@@ -311,6 +346,15 @@ fn slow_picture() {
 }
 
 impl Processor {
+    fn graphics_error(&self, e: anyhow::Error) -> ! {
+        stop(&format!(
+            "graphics at RSX offset {:#x}, flip {}, {} draws so far: {e:#}",
+            self.get,
+            self.renderer.flips,
+            DRAWS.load(Ordering::Relaxed)
+        ))
+    }
+
     /// Waits, and serves threads that want to look at something in the meantime: what is waited for may come from them.
     fn wait(&mut self, what: impl Fn() -> bool, name: impl Fn() -> String) {
         if !what() {
@@ -327,7 +371,7 @@ impl Processor {
         let mut w = WANTED.lock().unwrap();
         if let Some((offset, pitch)) = w.take() {
             let done = self.renderer.write_drawn(offset, pitch);
-            done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+            done.unwrap_or_else(|e| self.graphics_error(e));
         }
         LOOKS.store(false, Ordering::Release);
         SHOWN.notify_all();
@@ -571,7 +615,7 @@ impl Processor {
             0x180c | 0x1810 => once!("indices in the command stream are not written"),
             0x1d94 => {
                 let done = self.renderer.clear(&self.state, v);
-                done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+                done.unwrap_or_else(|e| self.graphics_error(e));
             }
             0x2328 => self.copy_lines(),
             0xa400..0xc000 => self.inline_pixels(m - 0xa400 >> 2, v),
@@ -582,8 +626,9 @@ impl Processor {
             0x2300.. if m < 0xe000 => once!("the 2D engines are not written: method {m:#x}"),
             FLIP => {
                 if let Some([offset, pitch, w, h]) = gcm::display(v) {
+                    self.fps.flip(&mut self.renderer);
                     let done = self.renderer.flip(offset, pitch, w, h);
-                    done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+                    done.unwrap_or_else(|e| self.graphics_error(e));
                     self.write_counts();
                 }
                 if *COUNTED {
@@ -632,7 +677,7 @@ impl Processor {
         };
         let b = Blit { from: area(0x2184, 0x230c, 0x2314), to: area(0x2188, 0x2310, 0x2318), bytes, linear: false };
         let done = self.renderer.blit(&b);
-        done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+        done.unwrap_or_else(|e| self.graphics_error(e));
     }
 
     /// A rectangle from one surface to another, with scaling.
@@ -683,13 +728,13 @@ impl Processor {
             linear: r(0xc404) >> 24 != 0,
         };
         let done = self.renderer.blit(&b);
-        done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+        done.unwrap_or_else(|e| self.graphics_error(e));
     }
 
     /// The program is about to be told that drawing is done, and may look at what was drawn into its memory.
     fn show_memory(&mut self) {
         let done = self.renderer.write_targets();
-        done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+        done.unwrap_or_else(|e| self.graphics_error(e));
     }
 
     fn write_counts(&mut self) {
@@ -721,7 +766,7 @@ impl Processor {
             Vertices::Inline(&self.inline)
         };
         let done = self.renderer.draw(&self.state, self.primitive, vertices);
-        done.unwrap_or_else(|e| stop(&format!("graphics: {e:#}")));
+        done.unwrap_or_else(|e| self.graphics_error(e));
         self.primitive = 0;
         self.arrays.clear();
         self.indexed.clear();

@@ -2,9 +2,10 @@
 
 use crate::hle::io::{PAD, Pad};
 use crate::hle::{choose, osk};
-use crate::{leave, rumble, search, thread};
+use crate::{leave, menu, rumble, search, thread};
 use std::sync::Mutex;
 use std::time::Duration;
+#[cfg(feature = "desktop")]
 use winit::keyboard::KeyCode;
 
 /// Bits of `Pad::buttons`.
@@ -52,12 +53,15 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
     let all = merge(s.iter());
     let leaving = leave::asking();
     let choosing = choose::open();
+    let typing = osk::open();
+    let changing = menu::open();
     let entry = match () {
         _ if leaving => leave::pressed,
         _ if choosing => choose::pressed,
-        _ => osk::pressed,
+        _ if typing => osk::pressed,
+        _ => menu::pressed,
     };
-    *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || choosing || osk::open(), entry);
+    *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || choosing || typing || changing, entry);
 }
 
 /// The buttons that are down now, also those that the program does not see.
@@ -79,9 +83,21 @@ impl Held {
     /// What the program sees of `all`. While text is entered that is nothing, and buttons that go down are for the entry.
     /// What is still down when it ends stays hidden until it is let go.
     fn filter(&mut self, all: Pad, entering: bool, entry: impl FnOnce(u16)) -> Pad {
+        const FPS_BUTTONS: u16 = (1 << 8) | (1 << 10);
         let new = all.buttons & !self.down;
+        let chord = |b: u16| !entering && new & b != 0 && all.buttons & b == b;
+        let (fps_chord, menu_chord) = (chord(FPS_BUTTONS), chord(menu::CHORD));
         self.down = all.buttons;
         self.hidden = if entering { all.buttons } else { all.buttons & self.hidden };
+        if fps_chord {
+            crate::fps::cycle();
+            self.hidden |= FPS_BUTTONS;
+        }
+        if menu_chord {
+            menu::toggle();
+            self.hidden = all.buttons;
+            return MIDDLE;
+        }
         if entering {
             if new != 0 {
                 entry(new);
@@ -92,6 +108,7 @@ impl Held {
     }
 }
 
+#[cfg(feature = "desktop")]
 pub fn key(code: KeyCode, down: bool) {
     use KeyCode as K;
     let button = |bit: u16| update(0, |p| if down { p.buttons |= 1 << bit } else { p.buttons &= !(1 << bit) });
@@ -207,6 +224,7 @@ fn follow(path: &str) {
                 }
                 ["rate", ..] => crate::hle::gcm::LIMIT
                     .store(number(1, 0.0).clamp(0.0, 1000.0) as u64, std::sync::atomic::Ordering::Relaxed),
+                ["fps", mode] => crate::fps::set(mode),
                 ["size", w, h, ..] => {
                     let size = crate::screen::parse_size(&format!("{w}x{h}"));
                     let q = mech_video::quality();
@@ -280,6 +298,7 @@ fn follow(path: &str) {
     }
 }
 
+#[cfg(feature = "desktop")]
 fn gamepads() {
     let mut g = match gilrs::Gilrs::new() {
         Ok(g) => g,
@@ -336,6 +355,7 @@ fn gamepads() {
 }
 
 /// No key is down any more.
+#[cfg(feature = "desktop")]
 pub fn let_go() {
     update(0, |p| *p = MIDDLE);
 }
@@ -344,6 +364,7 @@ pub fn start() {
     let spawn = |name: &str, f: Box<dyn FnOnce() + Send>| {
         std::thread::Builder::new().name(name.into()).spawn(f).expect("host thread");
     };
+    #[cfg(feature = "desktop")]
     spawn("gamepads", Box::new(gamepads));
     spawn("leaving", Box::new(leave::watch));
     if let Ok(text) = std::env::var("MECH_INPUT") {

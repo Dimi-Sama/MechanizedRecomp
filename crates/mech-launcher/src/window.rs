@@ -9,6 +9,7 @@ use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, langu
 use crate::{output, pad, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
+use mech_runtime::FpsOverlay;
 use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command};
@@ -22,6 +23,7 @@ enum Item {
     Files,
     Language,
     Rate,
+    FpsOverlay,
     Size,
     Shadows,
     Filter,
@@ -78,7 +80,7 @@ impl Page {
         all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
     }
 }
-const ITEMS: [Item; 14] = [
+const ITEMS: [Item; 15] = [
     Item::Play,
     Item::Disc,
     Item::Files,
@@ -86,6 +88,7 @@ const ITEMS: [Item; 14] = [
     Item::Language,
     Item::Size,
     Item::Rate,
+    Item::FpsOverlay,
     Item::Shadows,
     Item::Filter,
     Item::Screen,
@@ -223,7 +226,7 @@ fn listen(ctx: egui::Context) -> Receiver<Action> {
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
     let mut y = 209.0;
-    let small = if items.len() > 13 { 24.0 } else { 30.0 };
+    let small = if items.len() > 13 { 21.5 } else { 30.0 };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
@@ -604,6 +607,7 @@ impl App {
                 s.language = step(&all[..languages(version)], &s.language, by.unwrap_or(1));
             }
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
+            (Item::FpsOverlay, by) => s.fps_overlay = step(&FpsOverlay::ALL, &s.fps_overlay, by.unwrap_or(1)),
             (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
             (Item::Shadows, by) => s.shadows = step(&SHADOWS, &s.shadows, by.unwrap_or(1)),
             (Item::Filter, by) => s.filter = step(&FILTERS, &s.filter, by.unwrap_or(1)),
@@ -674,6 +678,16 @@ impl App {
                 "Frame rate",
                 if s.rate == 30 { "30, as on the console".into() } else { format!("up to {}", s.rate) },
                 "The most pictures per second in missions. More than 30 is new and may still have faults.",
+            ),
+            Item::FpsOverlay => (
+                "FPS overlay",
+                match s.fps_overlay {
+                    FpsOverlay::Off => "Off",
+                    FpsOverlay::Simple => "Simple",
+                    FpsOverlay::Detailed => "Detailed",
+                }
+                .into(),
+                "Shows FPS and the slowest frame in the last second. F10 or Select + R3 changes it in game.",
             ),
             Item::Size => (
                 "Resolution",
@@ -959,6 +973,7 @@ impl App {
                     item,
                     Item::Language
                         | Item::Rate
+                        | Item::FpsOverlay
                         | Item::Size
                         | Item::Shadows
                         | Item::Filter
@@ -1196,6 +1211,7 @@ mod tests {
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 905.0, Item::Rate);
+        middle(&mut app, 1200.0, Item::FpsOverlay);
         middle(&mut app, 1200.0, Item::Size);
         middle(&mut app, 905.0, Item::Shadows);
         middle(&mut app, 1200.0, Item::Filter);
@@ -1207,6 +1223,7 @@ mod tests {
         assert_eq!((app.settings.rate, app.settings.fullscreen, app.settings.volume), (60, true, 95));
         assert_eq!((app.settings.size, app.settings.shadows, app.settings.filter), ([1280, 800], 50, 2));
         assert_eq!(app.settings.language, "french");
+        assert_eq!(app.settings.fps_overlay, FpsOverlay::Simple);
         assert!(app.game.is_none());
     }
 
@@ -1232,9 +1249,12 @@ mod tests {
         assert_eq!(app.settings.files, top.join("disc"));
         go(&mut app, &[Use, Change(-1), Leave]);
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
-        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1), Move(99)]);
+        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1)]);
         assert_eq!(app.settings.language, "spanish");
         assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
+        go(&mut app, &[Move(1), Change(1), Use]);
+        assert_eq!((app.items[app.at], app.settings.fps_overlay), (Item::FpsOverlay, FpsOverlay::Detailed));
+        go(&mut app, &[Move(99)]);
         assert_eq!(app.items[app.at], Item::Leave);
         std::fs::remove_dir_all(&top).unwrap();
     }

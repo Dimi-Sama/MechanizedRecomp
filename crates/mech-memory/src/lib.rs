@@ -1,11 +1,15 @@
 //! The guest's 4 GB address space as one host reservation.
 //!
-//! Only committed ranges use memory. An access outside them faults on the host, so a wild guest pointer is caught
-//! where it happens, and generated code needs no bounds checks: a 32-bit guest address cannot leave the reservation.
+//! Only committed host pages use memory. An access outside them faults on the host. A 32-bit guest address cannot
+//! leave the reservation. When a host page is larger than a guest page, checked access still uses guest pages.
 
+mod code;
+#[cfg(mech_ps5)]
+mod console;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod pagemap;
+pub use code::CodeMemory;
 pub use mirror::Mirror;
 
 use anyhow::{Result, ensure};
@@ -15,8 +19,22 @@ pub const SIZE: usize = 1 << 32;
 const GUARD: usize = 1 << 16;
 const PAGE: u32 = 0x1000;
 
+/// Why the system did not give memory.
+#[cfg(not(mech_ps5))]
+fn why() -> String {
+    std::io::Error::last_os_error().to_string()
+}
+#[cfg(mech_ps5)]
+use console::why;
+
+/// Round the guest byte range out to host pages. The endpoints are relative to the reservation.
+fn host_range(first: usize, end: usize, page: usize) -> std::ops::Range<usize> {
+    first / page * page..end.next_multiple_of(page)
+}
+
 pub struct GuestMemory {
     base: *mut u8,
+    host_page: usize,
     /// One bit per page, for checked access.
     committed: Vec<u64>,
 }
@@ -26,9 +44,11 @@ unsafe impl Send for GuestMemory {}
 
 impl GuestMemory {
     pub fn new() -> Result<GuestMemory> {
+        let host_page = os::page_size()?;
+        ensure!(host_page.is_power_of_two() && host_page <= GUARD, "unsupported host page size {host_page}");
         let base = os::reserve(SIZE + GUARD);
-        ensure!(!base.is_null(), "cannot reserve 4 GB of address space: {}", std::io::Error::last_os_error());
-        Ok(GuestMemory { base, committed: vec![0; SIZE / PAGE as usize / 64] })
+        ensure!(!base.is_null(), "cannot reserve 4 GB of address space: {}", why());
+        Ok(GuestMemory { base, host_page, committed: vec![0; SIZE / PAGE as usize / 64] })
     }
 
     /// Start of the reservation, which generated code adds guest addresses to.
@@ -42,10 +62,25 @@ impl GuestMemory {
         let first = addr / PAGE;
         let last = (addr as u64 + len as u64 - 1) / PAGE as u64;
         ensure!(last < (SIZE / PAGE as usize) as u64, "range leaves the address space");
-        let bytes = (last as usize + 1 - first as usize) * PAGE as usize;
-        // SAFETY: the page range was just checked to be inside the reservation.
-        let ok = unsafe { os::commit(self.base.add((first * PAGE) as usize), bytes) };
-        ensure!(ok, "cannot commit {bytes} bytes: {}", std::io::Error::last_os_error());
+        let range = host_range(first as usize * PAGE as usize, (last as usize + 1) * PAGE as usize, self.host_page);
+        let bytes = range.len();
+        // Only where new memory replaces what was there, pages that are in use already have to be left out.
+        let mut parts = vec![range.clone()];
+        if os::REPLACES {
+            parts = range.step_by(self.host_page).map(|at| at..at + self.host_page).collect();
+            parts.retain(|p| !(p.start..p.end).step_by(PAGE as usize).any(|at| self.is_committed(at as u32, 1)));
+            parts.dedup_by(|next, last| {
+                last.end == next.start && {
+                    last.end = next.end;
+                    true
+                }
+            });
+        }
+        for p in parts {
+            // SAFETY: the host pages are aligned and end at or before SIZE, a multiple of the host page size.
+            let ok = unsafe { os::commit(self.base.add(p.start), p.len()) };
+            ensure!(ok, "cannot commit {bytes} bytes: {}", why());
+        }
         for p in first..=last as u32 {
             self.committed[p as usize / 64] |= 1 << (p % 64);
         }
@@ -84,7 +119,9 @@ unsafe impl Send for Watch {}
 impl Watch {
     /// The memory must outlive the watch, and only one watch of it may exist: asking resets what the system noted.
     pub fn new(base: *mut u8) -> Watch {
-        Watch { base, seen: vec![0; SIZE / PAGE as usize], count: 0, found: Vec::new() }
+        // Write tracking uses the OS page size as its unit. Fall back to content checks on hosts with larger pages.
+        let pages = if os::page_size().ok() == Some(PAGE as usize) { SIZE / PAGE as usize } else { 0 };
+        Watch { base, seen: vec![0; pages], count: 0, found: Vec::new() }
     }
     /// A number that stays the same for this range of committed pages until something writes to a page of it. `None`
     /// if the system cannot tell. Writes after the call show up in the next one.
@@ -121,6 +158,11 @@ mod os {
     /// From `memoryapi.h` and `winnt.h`; the crate leaves them out.
     const MEM_WRITE_WATCH: u32 = 0x20_0000;
     const WRITE_WATCH_FLAG_RESET: u32 = 1;
+    pub const REPLACES: bool = false;
+
+    pub fn page_size() -> anyhow::Result<usize> {
+        Ok(super::PAGE as usize)
+    }
 
     pub fn reserve(len: usize) -> *mut u8 {
         // SAFETY: asks for new address space only.
@@ -150,13 +192,58 @@ mod os {
     }
 }
 
-#[cfg(unix)]
+#[cfg(mech_ps5)]
 mod os {
+    use super::console;
+    /// Each call for a range puts new memory there.
+    pub const REPLACES: bool = true;
+
+    /// Pages are smaller, but this is what memory is given out in.
+    pub fn page_size() -> anyhow::Result<usize> {
+        Ok(console::UNIT)
+    }
+    pub fn reserve(len: usize) -> *mut u8 {
+        console::reserve(len, 16 << 20)
+    }
+    /// # Safety
+    /// The range must be inside a reservation made by [`reserve`], and not in use.
+    pub unsafe fn commit(at: *mut u8, len: usize) -> bool {
+        // SAFETY: as the caller promises.
+        unsafe { console::back(at, len, [(0, 0, len)].into_iter()) }
+    }
+    /// # Safety
+    /// None needed; the signature is the same for every system.
+    pub unsafe fn written(_: *mut u8, _: usize, _: &mut [*mut core::ffi::c_void]) -> Option<usize> {
+        None
+    }
+    /// # Safety
+    /// `at` must come from [`reserve`] with this length and not be used afterwards.
+    pub unsafe fn release(at: *mut u8, len: usize) {
+        // SAFETY: as the caller promises.
+        unsafe { console::release(at, len) }
+    }
+}
+
+#[cfg(all(unix, not(mech_ps5)))]
+mod os {
+    pub const REPLACES: bool = false;
     /// Pages are watched in pieces of this size, which must not reach into memory of anybody else.
     pub const ALIGN: usize = 16 << 20;
 
+    pub fn page_size() -> anyhow::Result<usize> {
+        static SIZE: std::sync::OnceLock<Option<usize>> = std::sync::OnceLock::new();
+        SIZE.get_or_init(|| {
+            // SAFETY: sysconf reads a property of the host and takes no pointers.
+            let size = unsafe { libc::sysconf(libc::_SC_PAGESIZE) };
+            usize::try_from(size).ok().filter(|n| *n > 0)
+        })
+        .ok_or_else(|| anyhow::anyhow!("could not read host page size"))
+    }
+
     pub fn reserve(len: usize) -> *mut u8 {
-        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS | libc::MAP_NORESERVE;
+        let flags = libc::MAP_PRIVATE | libc::MAP_ANONYMOUS;
+        #[cfg(target_os = "linux")]
+        let flags = flags | libc::MAP_NORESERVE;
         // SAFETY: asks for new address space only.
         let p = unsafe { libc::mmap(std::ptr::null_mut(), len + ALIGN, libc::PROT_NONE, flags, -1, 0) };
         if p == libc::MAP_FAILED {
@@ -213,6 +300,11 @@ mod tests {
         m.get_mut(0x2_0000, 0x4000).unwrap().fill(1);
         let mut w = Watch::new(m.base());
         let (all, last) = (w.version(0x2_0000, 0x4000), w.version(0x2_3000, 0x1000));
+        if !cfg!(any(windows, target_os = "linux")) || m.host_page != PAGE as usize {
+            assert_eq!(all, None);
+            assert_eq!(last, None);
+            return;
+        }
         if cfg!(target_os = "linux") && all.is_none() {
             eprintln!("this system cannot tell which pages were written");
             return;
@@ -225,6 +317,24 @@ mod tests {
         assert!(part > all);
         assert_eq!(part, w.version(0x2_0000, 0x4000));
         assert_eq!(last, w.version(0x2_3000, 0x1000));
+    }
+
+    #[test]
+    fn rounds_to_host_pages_without_extending_the_guest_range() {
+        assert_eq!(host_range(0x1000, 0x3000, 0x1000), 0x1000..0x3000);
+        assert_eq!(host_range(0x1000, 0x3000, 0x4000), 0..0x4000);
+        assert_eq!(host_range(0x3000, 0x5000, 0x4000), 0..0x8000);
+        assert_eq!(host_range(SIZE - 0x1000, SIZE, 0x4000), SIZE - 0x4000..SIZE);
+
+        // Exercise the 16 KiB policy on 4 KiB test hosts as well.
+        let mut memory = GuestMemory::new().unwrap();
+        memory.host_page = memory.host_page.max(0x4000);
+        memory.commit(0x1000, 0x1000).unwrap();
+        memory.get_mut(0x1000, 1).unwrap()[0] = 17;
+        assert!(!memory.is_committed(0x2000, 1));
+        memory.commit(0x2000, 0x1000).unwrap();
+        assert_eq!(memory.get(0x2000, 1), Some([0].as_slice()));
+        assert_eq!(memory.get(0x1000, 1), Some([17].as_slice()));
     }
 
     #[test]

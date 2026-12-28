@@ -70,7 +70,15 @@ impl ApplicationHandler for App {
             WindowEvent::KeyboardInput { event, .. } => {
                 let PhysicalKey::Code(code) = event.physical_key else { return };
                 let down = event.state == ElementState::Pressed;
-                if code == KeyCode::F11 {
+                if code == KeyCode::F10 {
+                    if down && !event.repeat {
+                        crate::fps::cycle();
+                    }
+                } else if code == KeyCode::F9 {
+                    if down && !event.repeat {
+                        crate::menu::toggle();
+                    }
+                } else if code == KeyCode::F11 {
                     if down && let Some(w) = &self.window {
                         w.set_fullscreen(w.fullscreen().is_none().then_some(Fullscreen::Borderless(None)));
                     }

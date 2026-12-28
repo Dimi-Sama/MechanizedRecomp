@@ -1,0 +1,78 @@
+/* What Rust's standard library for FreeBSD asks for and the console's libraries do not have. */
+#include <stddef.h>
+extern int scePthreadRename(void *thread, const char *name);
+int pthread_setname_np(void *thread, const char *name) { return scePthreadRename(thread, name); }
+/* Tells of no loaded object, so a backtrace has addresses and no names. */
+int dl_iterate_phdr(int (*tell)(void *, size_t, void *), void *data) { (void)tell; (void)data; return 0; }
+
+/* Rust's standard library is built for FreeBSD 12 and later, where file numbers have 64 bits. The console has the structures from before that.
+ * build_probe.sh lets Rust call these functions, under names of their own, so that C code keeps the console's. */
+#include <dirent.h>
+#include <errno.h>
+#include <stdint.h>
+#include <string.h>
+#include <sys/stat.h>
+
+struct stat12 {
+    uint64_t dev, ino, nlink;
+    uint16_t mode;
+    int16_t pad0;
+    uint32_t uid, gid;
+    int32_t pad1;
+    uint64_t rdev;
+    struct timespec accessed, modified, changed, born;
+    int64_t size, blocks;
+    int32_t block;
+    uint32_t flags;
+    uint64_t gen, spare[10];
+};
+_Static_assert(sizeof(struct stat12) == 224, "as in FreeBSD 12");
+struct dirent12 {
+    uint64_t number;
+    int64_t offset;
+    uint16_t length;
+    uint8_t type, pad0;
+    uint16_t name_length, pad1;
+    char name[256];
+};
+_Static_assert(sizeof(struct dirent12) == 280, "as in FreeBSD 12");
+
+static int widen(int answer, const struct stat *from, struct stat12 *to) {
+    if (answer != 0) return answer;
+    *to = (struct stat12){
+        .dev = from->st_dev, .ino = from->st_ino, .nlink = from->st_nlink, .mode = from->st_mode,
+        .uid = from->st_uid, .gid = from->st_gid, .rdev = from->st_rdev,
+        .accessed = from->st_atim, .modified = from->st_mtim, .changed = from->st_ctim, .born = from->st_birthtim,
+        .size = from->st_size, .blocks = from->st_blocks, .block = from->st_blksize, .flags = from->st_flags, .gen = from->st_gen,
+    };
+    return 0;
+}
+int mech12_stat(const char *path, struct stat12 *to) {
+    struct stat s;
+    return widen(stat(path, &s), &s, to);
+}
+int mech12_lstat(const char *path, struct stat12 *to) {
+    struct stat s;
+    return widen(lstat(path, &s), &s, to);
+}
+int mech12_fstat(int file, struct stat12 *to) {
+    struct stat s;
+    return widen(fstat(file, &s), &s, to);
+}
+int mech12_fstatat(int folder, const char *path, struct stat12 *to, int flags) {
+    struct stat s;
+    return widen(fstatat(folder, path, &s, flags), &s, to);
+}
+/* The entry is good until the next call on the same thread. Rust copies it before that. */
+struct dirent12 *mech12_readdir(DIR *folder) {
+    static _Thread_local struct dirent12 to;
+    const struct dirent *from = readdir(folder);
+    if (!from) return NULL;
+    memset(&to, 0, sizeof to);
+    to.number = from->d_fileno;
+    to.length = sizeof to;
+    to.type = from->d_type;
+    to.name_length = from->d_namlen;
+    memcpy(to.name, from->d_name, from->d_namlen);
+    return &to;
+}

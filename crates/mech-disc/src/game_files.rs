@@ -1,6 +1,6 @@
 //! What the user brings: the disc image, and a folder with the files of it and of the firmware that they decrypted.
 
-use mech_disc::{Disc, sfo};
+use crate::{Disc, iso, sfo};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 
@@ -103,7 +103,7 @@ pub fn check_decrypted(folder: &Path) -> Result<Decrypted, String> {
     let mut executables: Vec<(Version, PathBuf)> = Vec::new();
     let mut other = false;
     for p in found.iter().filter(|p| p.extension().is_some_and(|e| e.eq_ignore_ascii_case("elf"))) {
-        let hash = std::fs::File::open(p).ok().and_then(|mut f| mech_disc::iso::hash(&mut f).ok());
+        let hash = std::fs::File::open(p).ok().and_then(|mut f| iso::hash(&mut f).ok());
         let version = match hash.as_deref() {
             Some(USA_PROGRAM) => Version::Usa,
             Some(EUROPE_PROGRAM) => Version::Europe,

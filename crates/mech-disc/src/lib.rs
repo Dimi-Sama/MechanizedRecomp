@@ -4,6 +4,7 @@
 //! [`DiscFile`], which stitches ISO 9660 multi-extent files back together.
 
 pub mod bhd5;
+pub mod game_files;
 pub mod iso;
 pub mod sfo;
 

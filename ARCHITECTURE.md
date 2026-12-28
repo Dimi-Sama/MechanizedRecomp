@@ -52,6 +52,13 @@
 - Textures are read again when a page of theirs was written. Windows tells which; elsewhere a digest does.
 - What is missing stops the program with its name, or prints a note if only the picture suffers.
 
+## Other systems than a desktop
+
+`mech-runtime` has a feature `desktop`, on by default: the window (`winit`), controllers (`gilrs`) and sound output (`cpal`). Without it
+the rest builds by itself and runs like with `MECH_HEADLESS`. This is the start for the [PS5](docs/ps5-port.md). To see that nothing else needs a desktop:
+
+    cargo check --release -p mech-runtime --no-default-features --target x86_64-unknown-freebsd
+
 ## Size and shape of the picture
 
 The game draws 1280x720 and counts everything in those pixels. `mech-video` gives its targets other sizes (`scale.rs`): what has the
@@ -71,6 +78,10 @@ same run), `MECH_SPU_WAIT` (SPU programs wait for their code), `MECH_SPU_PLACES=
 have to be installed and are ignored for programs with an administrator's rights). The control file can also find numbers in memory and hold them, for
 tests of what comes after a fight. A run that does so says it in its log.
 
+`MECH_FPS=off|simple|detailed` overrides the launcher's FPS overlay setting. A control file can change it with `fps simple`,
+`fps detailed` or `fps off`. The RSX runtime measures intervals between flips, including the frame rate cap, and updates the
+panel four times a second. The renderer blits a separate corner texture onto the swapchain and adds it to requested screenshots.
+
 ## How correctness is checked
 
 1. `cargo test`: every translated instruction kind on edge values, native against interpreter. No game data needed.
@@ -82,3 +93,24 @@ tests of what comes after a fight. A run that does so says it in its log.
 
 The interpreter and the compiler were written by the same hand. A misreading of the manual shared by both would pass. The
 decoder was checked against Capstone; instruction *semantics* have not been checked against hardware or RPCS3.
+
+## Investigating slow pictures
+
+Set `MECH_STATS=1 MECH_SLOW_MS=20` to catch a 25 ms picture. The default threshold is 40 ms. Positive fractional
+milliseconds are accepted. At each flip the RSX thread reads CPU clocks for live PPU and SPU workers. Slow lines
+include the six busiest workers at most, the last PPU call and site or SPU position, draw count and time spent
+sleeping for the rate cap. Pipeline waits time only unresolved pipeline requests at submission. CPU intervals overlap,
+include spinning and exclude workers that finished before the sample. Windows thread clocks can be coarse.
+A new pipeline or SPU region can be made in parallel. Its presence does not establish how long the picture waited.
+
+Use `say start_street` and `say end_street` around input in a control file. Keep screenshots outside the interval.
+Run `python tools/pictures.py game.log` and check the screenshots before counting a run. Only logged pictures
+are counted in the slow columns. Use the same threshold at or below 25 ms, same save, controls and display settings,
+first with an empty cache then with the same cache. Use separate caches for different builds.
+
+For the USA version, `python tools/street.py work/codex/run1` creates a new directory and a control file.
+Use a disposable data folder containing the installation and a copy of the save just after initial setup,
+before pilot creation. Set `MECH_CONTROL=work/codex/run1/control.txt`, `MECH_HEADLESS=1`, `MECH_RATE=60`,
+`MECH_SIZE=1280x800`, `MECH_SOUND=work/codex/run1/audio.wav` and the diagnostic variables above.
+The route lifts the cap in the street unless generated with e.g. `--rate 60`. Allow at least five minutes.
+It can autosave. Recreate the starting save for each run. Menus, collisions and enemy positions can differ.

@@ -1,6 +1,23 @@
 # Known limitations
 
+## Hardware and installation
+
+- The game checks the CPU features listed in the README before loading generated code. The launcher itself must still be able to open.
+- The renderer needs a Vulkan 1.3 graphics queue, presentation support and `VK_KHR_swapchain` for a window,
+  `VK_KHR_push_descriptor`, independent blend, depth clamp, depth bias clamp, sampler anisotropy, BC texture compression,
+  precise occlusion queries, dynamic rendering and synchronization2. The window must support opaque presentation and transfer destination images. A driver can still fail after device selection.
+- Startup checks the available bytes for the two archives. Leave additional space for caches and saves. The check for a partial
+  installation looks for the metadata and compares both archive sizes with the disc. Equal sizes do not prove file integrity.
+  Recovery is manual and keeps the existing files. A fresh European installation on Windows was interrupted and reinstalled.
+  The Deck rejected an empty data folder on a temporary filesystem with 1.55 GB available. Running out of space after
+  installation starts was not reproduced.
+- A [review of the remaining imports](beta-checklist.md#imported-functions) groups them by feature. Later offline missions may still hit an unimplemented call.
+
 ## The game
+
+- The European mission 03-1 reached its report after both a voluntary retreat and defeat from enemy damage. Both reports let the
+  player launch the same mission again. A music volume change survived closing and reopening the settings menu.
+  Free Battle was disabled in the offline World Menu with the European test save.
 
 - The European version has been started, installed, and played by a script in French: first mission, saves, workshop, a trophy, and the UNAC test
   fight. Its other languages were seen in one message each. Everything else here is about the USA version. The way through the first mission, team creation, the world menu, the workshop with
@@ -28,7 +45,7 @@
 - An SPU program that writes over instructions it is just running notices it only when it comes to a new region. Programs that
   load code and then jump to it are not affected.
 - The Vulkan device was lost once, for a reason that is not known. Since then a fault was found and corrected that may have done it (see the
-  journal, 2026-12-25, afternoon).
+  journal, 2026-12-25, afternoon). Startup now logs driver and device IDs. RSX errors include the command offset, flip and draw count. A loss has not been reproduced with this logging.
 
 ## Speed
 

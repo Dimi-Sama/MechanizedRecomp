@@ -16,4 +16,5 @@
 EBOOT*
 keys*.txt
 # Build output
-/target/
+target/
+__pycache__/

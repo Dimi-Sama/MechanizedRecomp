@@ -3,9 +3,11 @@
 //! What is missing stops the program and is named. Nothing pretends to have worked.
 
 mod aspect;
+#[cfg(feature = "desktop")]
 mod awake;
 mod canvas;
 mod fault;
+mod fps;
 mod hle;
 pub mod icon;
 mod input;
@@ -14,11 +16,13 @@ mod leave;
 mod look;
 mod lv2;
 mod mem;
+mod menu;
 mod processor;
 mod profile;
 mod rate;
 mod room;
 mod rsx;
+#[cfg_attr(not(feature = "desktop"), path = "no_rumble.rs")]
 mod rumble;
 mod screen;
 pub use screen::parse_size;
@@ -27,10 +31,13 @@ mod sound;
 mod spu;
 mod thread;
 mod vfs;
+#[cfg_attr(not(feature = "desktop"), path = "no_window.rs")]
 mod window;
 
 pub use fault::stop;
+pub use fps::FpsOverlay;
 pub use hle::now_text;
+pub use menu::Chosen;
 
 use anyhow::{Context, Result};
 use mech_codegen::{Image, stored};
@@ -54,11 +61,14 @@ pub struct Config {
 }
 
 /// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN`, `MECH_GPU`, `MECH_SIZE`,
-/// `MECH_SHADOWS`, `MECH_ANISOTROPY` and `MECH_LANGUAGE` in the environment win over it.
+/// `MECH_SHADOWS`, `MECH_ANISOTROPY`, `MECH_LANGUAGE` and `MECH_FPS` in the environment win over it.
 #[derive(Default)]
 pub struct Options {
     /// The most pictures per second, or `None` for the console's way.
     pub rate: Option<u32>,
+    pub fps_overlay: FpsOverlay,
+    /// Told what the player changed in the menu over the game, to keep it for the next start.
+    pub keep: Option<Box<dyn Fn(Chosen) + Send + Sync>>,
     pub fullscreen: bool,
     /// In percent less than full, so that nothing chosen means full.
     pub quieter: u32,
@@ -109,6 +119,8 @@ fn cache(data: &Path) -> PathBuf {
 /// Only returns when the program cannot start.
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
+    processor::check()?;
+    vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
     mech_video::prefer(&config.options.gpu);
     let _ = OPTIONS.set(config.options);
     screen::start();
@@ -155,7 +167,6 @@ pub fn run(config: Config) -> Result<Infallible> {
         spu::remember(&cache.join("spu.bin"));
         let _ = rsx::REMEMBER.set(cache.join("graphics.bin"));
     }
-    vfs::init(&config.disc, &config.data, &config.firmware, &config.sdata)?;
     for s in elf.segments.iter().filter(|s| s.kind == PT_LOAD && s.mem_size > 0) {
         mem::commit(s.vaddr as u32, s.mem_size as u32)?;
         let bytes = &elf.data[s.offset as usize..(s.offset + s.file_size) as usize];

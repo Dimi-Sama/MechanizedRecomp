@@ -2,6 +2,7 @@
 //! itself, and one that makes no sense only loses its own value.
 
 use crate::files::Version;
+use mech_runtime::FpsOverlay;
 use std::path::{Path, PathBuf};
 use toml::Value;
 
@@ -43,6 +44,7 @@ pub struct Settings {
     pub disc: PathBuf,
     pub files: PathBuf,
     pub rate: u32,
+    pub fps_overlay: FpsOverlay,
     pub size: [u32; 2],
     pub shadows: u32,
     pub filter: u32,
@@ -60,6 +62,7 @@ impl Default for Settings {
             disc: none(),
             files: none(),
             rate: 30,
+            fps_overlay: FpsOverlay::Off,
             size: [1280, 720],
             shadows: 100,
             filter: 1,
@@ -87,6 +90,7 @@ impl Settings {
                 ("gpu", Some(v)) => s.gpu = v.into(),
                 ("language", Some(v)) if LANGUAGES.iter().any(|l| l.0 == v) => s.language = v.into(),
                 ("rate", _) => s.rate = number.filter(|n| (30..=1000).contains(n)).unwrap_or(s.rate),
+                ("fps_overlay", Some(v)) => s.fps_overlay = FpsOverlay::from_setting(v).unwrap_or(s.fps_overlay),
                 ("resolution", Some(v)) => s.size = mech_runtime::parse_size(v).unwrap_or(s.size),
                 ("shadows", _) => s.shadows = number.filter(|n| (25..=400).contains(n)).unwrap_or(s.shadows),
                 ("filtering", _) => s.filter = number.filter(|n| (1..=16).contains(n)).unwrap_or(s.filter),
@@ -108,6 +112,8 @@ impl Settings {
 language = {}
 # The most pictures per second. 30 is as on the console. More is new.
 rate = {}
+# The in-game FPS overlay: off, simple or detailed.
+fps_overlay = {}
 # Width x height that the game is drawn with. 1280x720 is as on the console.
 resolution = {}
 # How sharp shadows are, in percent of the console's.
@@ -127,6 +133,7 @@ files = {}
 ",
             quoted(&self.language),
             self.rate,
+            quoted(self.fps_overlay.setting()),
             quoted(&format!("{}x{}", self.size[0], self.size[1])),
             self.shadows,
             self.filter,
@@ -144,8 +151,9 @@ files = {}
         let [w, h] = self.size;
         let s = self;
         format!(
-            "{w}x{h}, up to {} pictures per second, shadows {} %, filter {}x, {}, {}, volume {} %",
+            "{w}x{h}, up to {} pictures per second, FPS overlay {}, shadows {} %, filter {}x, {}, {}, volume {} %",
             s.rate,
+            s.fps_overlay.setting(),
             s.shadows,
             s.filter,
             if s.fullscreen { "full screen" } else { "window" },
@@ -176,6 +184,7 @@ mod tests {
             disc: r#"C:\Games\new "quoted" é.iso"#.into(),
             files: "/home/me/files".into(),
             rate: 120,
+            fps_overlay: FpsOverlay::Detailed,
             size: [5120, 1440],
             shadows: 200,
             filter: 16,
@@ -195,7 +204,8 @@ mod tests {
         let shadows = SHADOWS.map(|n| format!("\"shadows\": \"{n}\""));
         let filters = FILTERS.map(|n| format!("\"filtering\": \"{n}\""));
         let languages = LANGUAGES.map(|l| format!("\"language\": \"{}\"", l.0));
-        for choice in sizes.iter().chain(&shadows).chain(&filters).chain(&languages) {
+        let overlay = FpsOverlay::ALL.map(|mode| format!("\"fps_overlay\": \"{}\"", mode.setting()));
+        for choice in sizes.iter().chain(&shadows).chain(&filters).chain(&languages).chain(&overlay) {
             assert!(theirs.contains(&format!("\"set\": {{ {choice} }}")), "{choice}");
         }
         // With and without quotes, because either may be written.
@@ -213,5 +223,6 @@ mod tests {
         assert_eq!((s.rate, s.volume, s.fullscreen), (30, 100, true));
         assert_eq!((s.size, s.shadows, &*s.language), ([1280, 720], 100, "english"));
         assert_eq!(s.profile, 1);
+        assert_eq!(s.fps_overlay, FpsOverlay::Off);
     }
 }

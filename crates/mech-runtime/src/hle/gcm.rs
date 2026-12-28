@@ -52,6 +52,8 @@ static LAST_FLIP: AtomicU64 = AtomicU64::new(0);
 pub static LIMIT: AtomicU64 = AtomicU64::new(0);
 /// Pictures so far.
 pub static FLIPS: AtomicU64 = AtomicU64::new(0);
+/// Time spent sleeping for the rate cap, included in the following flip interval.
+pub static PACING: AtomicU64 = AtomicU64::new(0);
 /// When flips were asked for since the last report.
 static ASKED: Mutex<Vec<Instant>> = Mutex::new(Vec::new());
 /// Handlers to call, for the guest thread that calls them.
@@ -87,6 +89,9 @@ pub fn flip(id: u32) {
     let now = Instant::now();
     let due = due(*next, now, Duration::from_secs(1) / most as u32);
     std::thread::sleep(due.saturating_duration_since(now));
+    if *rsx::COUNTED && due > now {
+        PACING.fetch_add(now.elapsed().as_nanos() as u64, Ordering::Relaxed);
+    }
     *next = Some(due + Duration::from_secs(1) / most as u32);
     flipped(1);
 }

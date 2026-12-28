@@ -76,6 +76,11 @@ impl Log {
         self.count.store(n.wrapping_add(1), Ordering::Release);
         self.inside.store(true, Ordering::Release);
     }
+    /// The latest call number, without copying arguments or allocating the history.
+    pub fn latest(&self) -> Option<u32> {
+        let n = self.count.load(Ordering::Acquire).checked_sub(1)?;
+        Some(self.lines[n as usize % Log::LINES][0].load(Ordering::Relaxed) as u32)
+    }
     /// Oldest first.
     pub fn lines(&self) -> Vec<(u32, [u64; 5])> {
         let n = self.count.load(Ordering::Acquire);
@@ -189,6 +194,7 @@ fn spawn(t: Arc<Ppu>, tls: u32, body: impl FnOnce(&mut Thread) + Send + 'static)
     let run = move || {
         CURRENT.set(Some(t.clone()));
         crate::fault::guard_thread();
+        let _cpu = crate::rsx::cpu::register(crate::rsx::cpu::Guest::Ppu(t.clone()));
         crate::profile::watch(&format!("ppu {:x} {}", t.id, t.name), Some(t.clone()), None);
         let p = program();
         let mut block = p.loaded.thread(&p.image, Callbacks { step: on_step, import: on_import, missing: on_missing });
@@ -504,4 +510,14 @@ extern "C" fn on_missing(t: *mut Thread, _: *mut u8, target: u32) {
         return;
     }
     stop(&format!("jump to {target:#x}, where there is no compiled function"));
+}
+
+#[test]
+fn latest_call_survives_history_wrap() {
+    let log = Log::default();
+    assert_eq!(log.latest(), None);
+    for n in 0..(2 * Log::LINES + 1) as u32 {
+        log.add(n, [0; 5], None);
+        assert_eq!(log.latest(), Some(n));
+    }
 }

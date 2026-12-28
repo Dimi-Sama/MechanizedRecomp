@@ -1615,7 +1615,7 @@ dependencies = [
 
 [[package]]
 name = "mech-analysis"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "mech-elf",
  "mech-ppu",
@@ -1625,14 +1625,14 @@ dependencies = [
 
 [[package]]
 name = "mech-cache"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-cli"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1650,7 +1650,7 @@ dependencies = [
 
 [[package]]
 name = "mech-codegen"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -1663,14 +1663,13 @@ dependencies = [
  "mech-spu",
  "miniz_oxide 0.9.1",
  "rayon",
- "region",
  "sha2",
  "target-lexicon",
 ]
 
 [[package]]
 name = "mech-disc"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1679,7 +1678,7 @@ dependencies = [
 
 [[package]]
 name = "mech-elf"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "serde",
@@ -1688,7 +1687,7 @@ dependencies = [
 
 [[package]]
 name = "mech-launcher"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1707,27 +1706,28 @@ dependencies = [
 
 [[package]]
 name = "mech-memory"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "libc",
+ "region",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "mech-movie"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-ppu"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "mech-runtime"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1751,11 +1751,11 @@ dependencies = [
 
 [[package]]
 name = "mech-spu"
-version = "0.0.1"
+version = "0.1.0"
 
 [[package]]
 name = "mech-validation"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1769,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "mech-video"
-version = "0.0.1"
+version = "0.1.0"
 dependencies = [
  "anyhow",
  "ash",

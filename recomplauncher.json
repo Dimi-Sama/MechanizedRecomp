@@ -57,6 +57,17 @@
       "defaults": { "rate": "30" }
     },
     {
+      "id": "fps_overlay",
+      "label": "FPS overlay",
+      "help": "Shows FPS and the slowest frame in the last second. Detailed also shows a frame-time graph.",
+      "choices": [
+        { "label": "Off", "set": { "fps_overlay": "off" } },
+        { "label": "Simple", "set": { "fps_overlay": "simple" } },
+        { "label": "Detailed", "set": { "fps_overlay": "detailed" } }
+      ],
+      "defaults": { "fps_overlay": "off" }
+    },
+    {
       "id": "resolution",
       "label": "Resolution",
       "help": "What the game is drawn with. Wide pictures show more of the world to the sides.",

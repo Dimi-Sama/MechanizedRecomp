@@ -8,8 +8,11 @@ import sys
 from pathlib import Path
 
 ROOT = Path(__file__).parent.parent
-BETA = """This is a beta: it was built from the branch `beta` and has been tried less than a release. Please report what goes wrong with
-**Tools > Report a problem** in the launcher.
+BETA = """**0.1 testing build for Windows and Linux x86-64, including Steam Deck.**
+
+Back up saves before testing. The campaign has not been played through. Please try losing and retrying a mission,
+saving and reloading. The European test save showed Free Battle disabled offline. On Deck, start at 60 fps.
+When reporting a slowdown, include the mission, location, hardware and whether it repeats on a second visit. Use **Tools > Report a problem** and review the zip before attaching it.
 """
 BRING = """
 You need your own disc image and decrypted files. Nothing of the game is in these archives. See the

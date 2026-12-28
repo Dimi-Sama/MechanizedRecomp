@@ -4,6 +4,7 @@
 //! so compete for the same few places in the processor's instruction caches.
 
 use anyhow::{Context, Result};
+use mech_memory::CodeMemory;
 use std::sync::Arc;
 
 const BLOCK: usize = 8 << 20;
@@ -12,13 +13,10 @@ const LARGE: usize = 2 << 20;
 /// Size of a cache line, so that writing new code never touches a line that a processor runs.
 const LINE: usize = 64;
 
+/// A part of it is only written before anybody knows its address, and only read and executed after that.
 struct Block {
-    memory: region::Allocation,
+    memory: CodeMemory,
 }
-// SAFETY: a part of it is only written before anybody knows its address, and only read and executed after that.
-unsafe impl Send for Block {}
-// SAFETY: as above.
-unsafe impl Sync for Block {}
 
 /// Finished code, which stays where it is as long as this exists.
 pub struct Code {
@@ -58,14 +56,13 @@ impl Arena {
             _ => {
                 let size = need.max(BLOCK);
                 // Other threads run what is there while more is written, so it has to allow both all the time.
-                let mut memory =
-                    region::alloc(size + LARGE, region::Protection::READ_WRITE_EXECUTE).context("code memory")?;
-                let start = (memory.as_mut_ptr::<u8>() as usize).next_multiple_of(LARGE);
+                let memory = CodeMemory::open(size + LARGE).context("code memory")?;
+                let start = (memory.start() as usize).next_multiple_of(LARGE);
                 self.free = start..start + size;
                 self.block.insert(Arc::new(Block { memory })).clone()
             }
         };
-        debug_assert!(block.memory.as_range().contains(&self.free.start));
+        debug_assert!((self.free.start - block.memory.start() as usize) <= block.memory.size());
         let at = self.free.start as *mut u8;
         self.free.start += need;
         // SAFETY: `need` bytes from here on were free, and are now ours alone.

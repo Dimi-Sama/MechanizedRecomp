@@ -200,10 +200,16 @@ impl Renderer {
         let f = &mut self.frames[self.frame as usize % crate::FRAMES];
         let mut parts = std::mem::take(&mut f.parts);
         let (ring, pool) = (f.ring.buffer, f.query_pool);
-        let start = parts.iter().any(|p| p.waiting.is_some()).then(Instant::now);
         for p in &mut parts {
             let Some(w) = p.waiting.take() else { continue };
-            match w.pipeline.wait() {
+            // Keep recording the delayed draws out of the wait counter. Most are ready by now.
+            let result = w.pipeline.get().unwrap_or_else(|| {
+                let start = Instant::now();
+                let result = w.pipeline.wait();
+                new_work(7, start, 0);
+                result
+            });
+            match result {
                 // SAFETY: `end_late` left the pass open, and set all else.
                 Ok(pipeline) => unsafe {
                     self.gpu.device.cmd_bind_pipeline(p.buffer, vk::PipelineBindPoint::GRAPHICS, *pipeline);
@@ -219,9 +225,6 @@ impl Renderer {
                 self.gpu.device.cmd_end_rendering(p.buffer);
                 self.gpu.device.end_command_buffer(p.buffer)?;
             }
-        }
-        if let Some(start) = start {
-            new_work(7, start, 0);
         }
         self.now().parts = parts;
         self.pipelines.write_down();

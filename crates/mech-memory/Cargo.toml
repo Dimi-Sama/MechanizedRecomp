@@ -7,6 +7,9 @@ publish.workspace = true
 [dependencies]
 anyhow.workspace = true
 
+[target."cfg(not(mech_ps5))".dependencies]
+region = "4.0.2"
+
 [target."cfg(windows)".dependencies]
 windows-sys = { version = "0.61", features = ["Win32_System_Memory", "Win32_Security", "Win32_Foundation"] }
 

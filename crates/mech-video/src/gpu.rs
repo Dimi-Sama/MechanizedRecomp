@@ -2,6 +2,7 @@
 
 use anyhow::{Context, Result, bail};
 use ash::{Device, Entry, Instance, khr, vk};
+#[cfg(feature = "window")]
 use raw_window_handle::{RawDisplayHandle, RawWindowHandle};
 use std::collections::BTreeMap;
 use std::ffi::CStr;
@@ -14,9 +15,36 @@ pub fn window_size(size: [u32; 2]) {
     *TOLD.lock().unwrap() = size;
 }
 
+#[cfg(feature = "window")]
 pub struct Window {
     pub display: RawDisplayHandle,
     pub window: RawWindowHandle,
+}
+#[cfg(feature = "window")]
+impl Window {
+    fn extensions(&self) -> Result<&'static [*const std::ffi::c_char]> {
+        Ok(ash_window::enumerate_required_extensions(self.display)?)
+    }
+    /// # Safety
+    /// The window must live as long as the surface.
+    unsafe fn surface(&self, entry: &Entry, instance: &Instance) -> Result<vk::SurfaceKHR> {
+        // SAFETY: the caller keeps the window, and the instance has the extensions that it needs.
+        Ok(unsafe { ash_window::create_surface(entry, instance, self.display, self.window, None)? })
+    }
+}
+/// There is none in a build without the feature `window`.
+#[cfg(not(feature = "window"))]
+pub enum Window {}
+#[cfg(not(feature = "window"))]
+impl Window {
+    fn extensions(&self) -> Result<&'static [*const std::ffi::c_char]> {
+        match *self {}
+    }
+    /// # Safety
+    /// Cannot be called.
+    unsafe fn surface(&self, _: &Entry, _: &Instance) -> Result<vk::SurfaceKHR> {
+        match *self {}
+    }
 }
 
 pub struct Gpu {
@@ -127,7 +155,7 @@ impl Gpu {
             let app = vk::ApplicationInfo::default().api_version(vk::API_VERSION_1_3);
             let mut extensions = Vec::new();
             if let Some(w) = window {
-                extensions.extend(ash_window::enumerate_required_extensions(w.display)?);
+                extensions.extend(w.extensions()?);
             }
             let layers: Vec<*const i8> = if std::env::var_os("MECH_VALIDATE").is_some() {
                 vec![c"VK_LAYER_KHRONOS_validation".as_ptr()]
@@ -141,18 +169,24 @@ impl Gpu {
             let instance = entry.create_instance(&info, None).context("creating a Vulkan instance")?;
             let surface = match window {
                 Some(w) => {
-                    let s = ash_window::create_surface(&entry, &instance, w.display, w.window, None)?;
+                    let s = w.surface(&entry, &instance)?;
                     Some((khr::surface::Instance::new(&entry, &instance), s))
                 }
                 None => None,
             };
 
             let wanted = std::env::var("MECH_GPU").unwrap_or_else(|_| WANTED.lock().unwrap().clone()).to_lowercase();
+            let mut names: Vec<&CStr> = vec![khr::push_descriptor::NAME];
+            if surface.is_some() {
+                names.push(khr::swapchain::NAME);
+            }
+            let mut rejected = Vec::new();
             let mut best: Option<(i32, vk::PhysicalDevice, u32, String)> = None;
             for p in instance.enumerate_physical_devices()? {
                 let props = instance.get_physical_device_properties(p);
                 let name = props.device_name_as_c_str().unwrap_or(c"?").to_string_lossy().into_owned();
                 if props.api_version < vk::API_VERSION_1_3 {
+                    rejected.push(format!("{name}: needs Vulkan 1.3"));
                     continue;
                 }
                 let families = instance.get_physical_device_queue_family_properties(p);
@@ -163,7 +197,24 @@ impl Gpu {
                         .is_none_or(|(s, w)| s.get_physical_device_surface_support(p, *f, *w).unwrap_or(false));
                     draws && shows
                 });
-                let Some(family) = family else { continue };
+                let Some(family) = family else {
+                    rejected.push(format!("{name}: no suitable graphics queue"));
+                    continue;
+                };
+                let mut v13 = vk::PhysicalDeviceVulkan13Features::default();
+                let mut query = vk::PhysicalDeviceFeatures2::default().push_next(&mut v13);
+                instance.get_physical_device_features2(p, &mut query);
+                let mut missing = missing_features(query.features, &v13);
+                let have = instance.enumerate_device_extension_properties(p)?;
+                for n in &names {
+                    if !have.iter().any(|h| h.extension_name_as_c_str() == Ok(n)) {
+                        missing.push(n.to_str().unwrap());
+                    }
+                }
+                if !missing.is_empty() {
+                    rejected.push(format!("{name}: missing {}", missing.join(", ")));
+                    continue;
+                }
                 let chosen = !wanted.is_empty() && name.to_lowercase().contains(&wanted);
                 let kind = match props.device_type {
                     vk::PhysicalDeviceType::DISCRETE_GPU => 3,
@@ -175,21 +226,13 @@ impl Gpu {
                     best = Some((score, p, family, name));
                 }
             }
-            let Some((score, physical, family, name)) = best else { bail!("no GPU with Vulkan 1.3") };
+            let Some((score, physical, family, name)) = best else {
+                bail!("No usable Vulkan 1.3 GPU. {}", rejected.join("; "))
+            };
             if !wanted.is_empty() && score < 10 {
                 eprintln!("note: no usable GPU is called {wanted}; taking {name}");
             }
 
-            let have = instance.enumerate_device_extension_properties(physical)?;
-            let mut names: Vec<&CStr> = vec![khr::push_descriptor::NAME];
-            if surface.is_some() {
-                names.push(khr::swapchain::NAME);
-            }
-            for n in &names {
-                if !have.iter().any(|h| h.extension_name_as_c_str() == Ok(n)) {
-                    bail!("{name} does not support {}", n.to_string_lossy());
-                }
-            }
             let names: Vec<*const i8> = names.iter().map(|n| n.as_ptr()).collect();
             let features = vk::PhysicalDeviceFeatures::default()
                 .independent_blend(true)
@@ -206,7 +249,17 @@ impl Gpu {
                 .enabled_features(&features)
                 .push_next(&mut v13);
             let device = instance.create_device(physical, &info, None).with_context(|| format!("opening {name}"))?;
-            let limits = instance.get_physical_device_properties(physical).limits;
+            let props = instance.get_physical_device_properties(physical);
+            eprintln!(
+                "Vulkan GPU {name}, vendor {:04x}, device {:04x}, driver {:#x}, API {}.{}.{}, queue {family}",
+                props.vendor_id,
+                props.device_id,
+                props.driver_version,
+                vk::api_version_major(props.api_version),
+                vk::api_version_minor(props.api_version),
+                vk::api_version_patch(props.api_version)
+            );
+            let limits = props.limits;
             let kind = instance.get_physical_device_properties(physical).device_type;
             Ok(Gpu {
                 push: khr::push_descriptor::Device::new(&instance, &device),
@@ -392,6 +445,12 @@ impl Swapchain {
         // SAFETY: the surface belongs to this instance, and the caller has waited for the device to be idle.
         unsafe {
             let caps = loader.get_physical_device_surface_capabilities(gpu.physical, *surface)?;
+            if !caps.supported_usage_flags.contains(vk::ImageUsageFlags::TRANSFER_DST) {
+                bail!("The Vulkan window does not support transfer destination images");
+            }
+            if !caps.supported_composite_alpha.contains(vk::CompositeAlphaFlagsKHR::OPAQUE) {
+                bail!("The Vulkan window does not support opaque presentation");
+            }
             let formats = loader.get_physical_device_surface_formats(gpu.physical, *surface)?;
             let modes = loader.get_physical_device_surface_present_modes(gpu.physical, *surface)?;
             let device = khr::swapchain::Device::new(&gpu.instance, &gpu.device);
@@ -472,4 +531,28 @@ impl Swapchain {
             Err(e) => Err(e.into()),
         }
     }
+}
+
+fn missing_features(f: vk::PhysicalDeviceFeatures, v: &vk::PhysicalDeviceVulkan13Features<'_>) -> Vec<&'static str> {
+    [
+        (f.independent_blend, "independentBlend"),
+        (f.depth_clamp, "depthClamp"),
+        (f.depth_bias_clamp, "depthBiasClamp"),
+        (f.sampler_anisotropy, "samplerAnisotropy"),
+        (f.texture_compression_bc, "textureCompressionBC"),
+        (f.occlusion_query_precise, "occlusionQueryPrecise"),
+        (v.dynamic_rendering, "dynamicRendering"),
+        (v.synchronization2, "synchronization2"),
+    ]
+    .into_iter()
+    .filter_map(|(flag, name)| (flag == vk::FALSE).then_some(name))
+    .collect()
+}
+#[test]
+fn vulkan_version_alone_is_insufficient() {
+    let v = vk::PhysicalDeviceVulkan13Features::default().dynamic_rendering(true);
+    let missing = missing_features(vk::PhysicalDeviceFeatures::default(), &v);
+    assert_eq!(missing.len(), 7);
+    assert!(missing.contains(&"synchronization2"));
+    assert!(!missing.contains(&"dynamicRendering"));
 }

@@ -28,7 +28,7 @@ fn param() -> &'static BTreeMap<String, String> {
 }
 fn put_size(at: u32) {
     if at != 0 {
-        mem::w32(at, 32 << 20); // free space in KB
+        mem::w32(at, vfs::free_kb()); // free space in KB
         mem::w32(at + 4, 0);
         mem::w32(at + 8, 0);
     }

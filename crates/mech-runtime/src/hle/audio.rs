@@ -100,9 +100,14 @@ impl Watch {
         (self.blocks, self.level) = (self.blocks + 1, self.level.min(level));
         if self.blocks.is_multiple_of(940) {
             let t = thread::since_boot().as_secs_f64();
+            let device = if self.level == usize::MAX {
+                "no output device".to_owned()
+            } else {
+                format!("at least {} frames wait, {empty} times empty", self.level)
+            };
             eprintln!(
-                "sound at {t:.1}s: {} blocks late, {} gaps, {:?} blocks ahead, at least {} frames wait, {empty} times empty",
-                self.late, self.gaps, self.ahead, self.level
+                "sound at {t:.1}s: {} blocks late, {} gaps, {:?} blocks ahead, {device}",
+                self.late, self.gaps, self.ahead
             );
             self.late = 0;
             (self.gaps, self.ahead, self.level) = (0, [0; 9], usize::MAX);

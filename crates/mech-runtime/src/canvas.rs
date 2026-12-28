@@ -41,7 +41,7 @@ impl Canvas {
     pub fn new(size: [u32; 2]) -> Canvas {
         Canvas::scaled(size, mech_video::quality().picture[1] as f32 / 720.0)
     }
-    fn scaled(size: [u32; 2], scale: f32) -> Canvas {
+    pub(crate) fn scaled(size: [u32; 2], scale: f32) -> Canvas {
         let [w, h] = size.map(|n| (n as f32 * scale).round().max(1.0) as usize);
         let mut c = Canvas { size: [w, h], scale, pixels: vec![BACK; w * h] };
         for y in [0, size[1] - 2] {

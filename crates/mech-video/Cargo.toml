@@ -3,6 +3,11 @@ name = "mech-video"
 version.workspace = true
 edition.workspace = true
 
+[features]
+default = ["window"]
+# Windows of a desktop to draw into.
+window = ["dep:ash-window", "dep:raw-window-handle"]
+
 [lints]
 workspace = true
 
@@ -10,6 +15,6 @@ workspace = true
 anyhow.workspace = true
 mech-cache.workspace = true
 ash = "0.38"
-ash-window = "0.13"
+ash-window = { version = "0.13", optional = true }
 naga = { version = "31", features = ["wgsl-in", "spv-out"] }
-raw-window-handle = "0.6"
+raw-window-handle = { version = "0.6", optional = true }
