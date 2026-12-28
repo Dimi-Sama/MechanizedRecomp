@@ -1,6 +1,6 @@
 # MechanizedRecomp on a PS5
 
-**Experimental.** For a console that already runs homebrew. The game runs on one with firmware 14.00, tried up to the tutorial.
+**Experimental.** For a console that already runs homebrew. The game runs on one with firmware 14.00, tried with the first missions.
 Nothing of the game is in here: you need your own disc image and your own decrypted files, the same as on a PC.
 
 ## Installing
@@ -22,4 +22,6 @@ Nothing of the game is in here: you need your own disc image and your own decryp
 
 ## If it does not start
 
-The reason appears as a notification. `data/last-run.txt` says more; add it to a [problem report](https://github.com/Dimi-Sama/MechanizedRecomp/issues), after looking whether it holds anything you do not want to share.
+**A black screen after the loading bar** is a [known problem](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/known-limitations.md#playstation-5). Close the game and start it again.
+
+Otherwise the reason appears as a notification. `data/last-run.txt` says more; add it to a [problem report](https://github.com/Dimi-Sama/MechanizedRecomp/issues), after looking whether it holds anything you do not want to share.

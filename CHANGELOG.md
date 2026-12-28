@@ -19,6 +19,6 @@ The first release, for Windows, Linux and the Steam Deck. The game starts and ca
 - Profiles with saves of their own. Saves can be exported to and imported from a zip.
 - "Report a problem" makes a zip with logs, settings and facts about the computer.
 - On a Steam Deck the first mission still falls into the 40s at some places, and eight earlier UNAC test fights averaged 69 fps.
-- PS5, experimental and not in this release: it runs on one console with firmware 14.00, but some starts hang. See [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
+- PS5, experimental and not in this release: it runs on one console with firmware 14.00. A start can stop on a black screen (a [known limitation](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/known-limitations.md#playstation-5)). See [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
 - Startup checks CPU features, Vulkan features and extensions, available space for the archives and incomplete installation files.
 - Graphics errors include the command offset and flip count. Diagnostic logs can include CPU time by guest thread.

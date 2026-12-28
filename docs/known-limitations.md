@@ -67,6 +67,15 @@
 - Before Linux 6.7 every texture is read again for each picture and all vertices are copied for each draw, because there the
   runtime cannot tell which pages were written.
 
+## PlayStation 5
+
+- **A start can stop on a black screen**, about a second after the loading bar. Seen twice in a row on 2026-12-28 on the one console that this was
+  tried on (firmware 14.00). The two starts after that were fine, and so were over 80 on PCs, so the cause is not known and it cannot be
+  reproduced at will. Close the game and start it again. If it happens, `data/last-run.txt` helps, or `data/run-before.txt` if the game was
+  started once more; with a file `data/control.txt` that has the lines `wait 12` and `state`, the log also says what every thread waits for.
+- The screen shows 60 pictures per second. A higher `rate` is possible, and the pictures in between are not shown.
+- Played there so far: the start of the story. Setup through RecompStore has not been tried.
+
 ## Tools and code
 
 - Decrypting `EBOOT.BIN` and the SDATA files is left to the player's own RPCS3, which the launcher starts, or to other tools.

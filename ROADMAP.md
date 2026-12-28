@@ -11,7 +11,7 @@ pipelines and SPU code kept on disk, a first run on a Steam Deck, native replace
 2. **90 pictures per second on a Steam Deck.** Reached in the first mission's start view on 2026-12-25 (94 at 1280x800),
    not in fights yet (65 to 77 on 2026-12-26). There the game's own work sets the limit, not the graphics.
 3. **The rest of the game.** Every story mission, played by people and not only opened by a script; UNACs, free battle, the settings.
-4. **The launcher with a real controller, on Linux and with the real RecompLauncher.** 
+4. **The launcher with a real controller, on Linux and with the real RecompLauncher.**
 5. **Cheaper calls,** second part. Only registers that nobody reads any more are left out now, which was proven for the whole program. Keeping some in the
    host's registers across calls would be next. The calling convention cannot be relied on: the game breaks it (see the journal).
 6. **The European version** beyond the first mission. The launcher takes either disc.
