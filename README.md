@@ -76,18 +76,11 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 - Windows 10 or 11, or Linux, on x86-64, with SSE3, SSSE3, SSE4.1/4.2, POPCNT, AVX, AVX2, FMA, BMI1/2 and LZCNT enabled.
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 12 GB: 6 for the disc image, 5.2 that the game installs on its first start, as on the console, and some for caches.
-- Your own **decrypted disc image** (`.iso`), USA or European version.
-- [RPCS3](https://rpcs3.net), without any PlayStation 3 firmware. The launcher starts it once, under
-  **Decrypted files > Make them with RPCS3**, and it decrypts what the game needs from your disc image. Playing does not need it.
+- Your own **decrypted disc image** (`.iso`), USA or European version. **It is the only game file you have to provide.**
+- [RPCS3](https://rpcs3.net), for one step before the first start: it decrypts three files from your disc image. It needs no PlayStation 3
+  firmware for that, and playing does not need RPCS3.
 
-Or, instead of RPCS3, one folder with these files, **decrypted**, from your own disc. Folders inside it are searched too:
-
-| File | From |
-|---|---|
-| `EBOOT.elf` | The disc's `EBOOT.BIN`. It has to be of the same version as the disc image |
-| `script.bhd.sdat.unedat`, `script.bdt.sdat.unedat` | The disc |
-
-This project holds no keys and cannot give you these files or tell you where to get them. Please do not ask for them in issues.
+This project holds no keys, and cannot give you a disc image or tell you where to get one. Please do not ask for it in issues.
 
 **Get it** from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases) and unpack it into a folder of its own.
 
@@ -98,8 +91,25 @@ This project holds no keys and cannot give you these files or tell you where to 
     cd MechanizedRecomp
     cargo build --release -p mech-launcher
 
-**Start** `MechanizedRecomp` (`target/release/MechanizedRecomp` if you built it), choose the disc image and the folder, and take **Sortie**. The first start compiles the game, which took 22 seconds
+**Start** `MechanizedRecomp` (`target/release/MechanizedRecomp` if you built it), then:
+
+1. Choose your disc image.
+2. Take **Decrypted files > Make them with RPCS3**. This is needed once.
+3. Take **Sortie**.
+
+The first start compiles the game, which took 22 seconds
 on a Steam Deck, and then installs it. Shaders are made when they are first needed, so the first visit to a place can stutter.
+
+<details><summary>Without RPCS3: use files that you decrypted yourself</summary>
+
+Choose one folder with these files from your own disc under **Decrypted files**. Folders inside it are searched too.
+
+| File | From |
+|---|---|
+| `EBOOT.elf` | The disc's `EBOOT.BIN`. It has to be of the same version as the disc image |
+| `script.bhd.sdat.unedat`, `script.bdt.sdat.unedat` | The disc |
+
+</details>
 
 If installation is interrupted, keep the disc image and your saves. If the launcher reports an incomplete installation, move
 only the named `*_INSTALL` folder out of `dev_hdd0/game`, check free space, and restart. Leave `dev_hdd0/home` in place.
