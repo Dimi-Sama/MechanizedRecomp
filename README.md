@@ -57,7 +57,7 @@ The launcher. Logo and background are read from your own disc image, and are not
 | Online play, voice chat | Not there |
 | Windows 11 with an NVIDIA card, Steam Deck OLED | Tried |
 | Other cards, other Linux systems | Not tried. Reports are welcome |
-| PlayStation 5 with homebrew | Experimental, not in the release. [Runs](docs/ps5-install.md) on one console with firmware 14.00, with a [hang at some starts](docs/known-limitations.md#playstation-5) |
+| PlayStation 5 with homebrew | Experimental, in the release since 0.1.1. [Runs](docs/ps5-install.md) on one console with firmware 14.00, with a [hang at some starts](docs/known-limitations.md#playstation-5) |
 
 Speed on a Steam Deck OLED at 1280x800 without a limit, 2026-12-26:
 

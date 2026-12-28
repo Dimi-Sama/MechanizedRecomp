@@ -10,10 +10,10 @@
 ## Platform coverage for 0.1
 
 The goal is one release with Windows, Linux and PS5 archives. The first two have had local builds and
-game tests. The PS5 archive is built and signed since 2026-12-28 and has not run. It still needs a run on 14.00 and a RecompStore setup and launch test.
-Until it has run, either leave it out (`--desktop-only`) or keep calling it experimental.
+game tests. The PS5 archive is in the release since 0.1.1, as experimental: its program ran on 14.00, but a setup through RecompStore was not tried.
+GitHub does not build it. It is built here from the released commit and added to the release, with its line in `SHA256SUMS.txt`.
 The [PS5 port plan](ps5-port.md) describes the work. On the final set, run
-`python tools/check_release.py DIST VERSION` and check all three downloads before publishing.
+`python tools/check_release.py DIST VERSION` and check all downloads before publishing.
 
 ## Short play test
 

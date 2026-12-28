@@ -5,7 +5,7 @@ Nothing of the game is in here: you need your own disc image and your own decryp
 
 ## Installing
 
-1. Copy the folder `PPSA99413` to `/data/homebrew/` with an FTP program. ShadowMountPlus then shows it on the home screen.
+1. Download `MechanizedRecomp-v…-PS5.zip` from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases) and unpack it. Copy the folder `PPSA99413` to `/data/homebrew/` with an FTP program. ShadowMountPlus then shows it on the home screen.
 2. Make a folder `game` in it, and copy into that:
    - your decrypted disc image, `BLUS31194` or `BLES01898`, as one `.iso` file;
    - `EBOOT.elf`, `script.bhd.sdat.unedat` and `script.bdt.sdat.unedat` from the disc. The launcher on a PC makes them with your RPCS3 (**Decrypted files**), in the folder `decrypted` of its data folder.

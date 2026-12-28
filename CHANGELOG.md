@@ -4,7 +4,10 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## 0.1.1
 
-- Linux and Steam Deck: an AppImage beside the `.tar.gz`, one file that needs no unpacking. "Add to Steam" and `portable.txt` work with it.
+- Linux and Steam Deck: an AppImage beside the `.tar.gz`, one file that needs no unpacking. "Add to Steam" and `portable.txt` are meant to work with it.
+- **PlayStation 5, experimental:** an archive for consoles that already run homebrew. It was played on one console with firmware 14.00, only the first
+  missions. **A start can stop on a black screen:** two of four starts did on one day. Close the game and start it again. Your files are prepared on a
+  PC first: see [how to install it](https://github.com/Dimi-Sama/MechanizedRecomp/blob/main/docs/ps5-install.md).
 
 ## 0.1.0
 
