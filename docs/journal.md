@@ -1062,3 +1062,21 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
   next one, without the drive: 1.1 s and 3.3 s, 60 pictures per second, no gaps.
 - `tools/ps5/presentation.py` makes the background for the home screen. Its size and header are like those of another title that shows one.
 - **Not tried:** a mission played from the drive, and the row "Prepare for PS5" by hand.
+
+### 2026-12-29: noticing writes where the system does not tell
+
+- On the PS5, and on Linux before 6.7, nothing says which pages were written, so every texture in use was read again for each picture (some 23 MB) and
+  vertices were copied for each draw. That was about 10 of the drawing thread's 16 to 18 ms at 4K.
+- `mech-memory/src/protect.rs`: 64 KB pieces that are asked about become read-only. The first write faults, and the handler opens the piece and counts
+  a new version. Pieces that are written again soon stay open for a while and are compared. The system's own writes (`read`) do not fault but fail, so
+  the range is opened before them.
+- A stress test on the Deck: 83,000 to 87,000 faults in each of six runs, no write missed, 5.5 us for each fault.
+- Steam Deck, 1280x800, no limit, 12 s each, two rounds, pictures per second:
+
+| | nobody tells (`MECH_PROTECT=0`) | read-only pages (`1`) | Linux tells |
+|---|---|---|---|
+| First mission, start | 77.6, 79.3 | 103.2, 104.8 | 101.8, 103.3 |
+| UNAC fight | 74.8, 71.2 | 85.3, 85.1 | 95.4, 79.3 |
+
+- Two rounds are too few for a number about fights. `0` is not quite 0.1.2 on a PS5: vertices are now compared for each piece instead of copied for each draw.
+- **Not tried:** the PS5 itself, and whether it lets a title catch such writes.

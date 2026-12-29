@@ -62,8 +62,8 @@
   also gets 18 MB for its sounds instead of 10 (`crates/mech-runtime/src/room.rs`), because it ran out of them after missions.
 - Some runs had a second or so in which every picture took 1.3 to 2 times as long. Other compilers on the same computer do
   that (see the journal) and may be the whole cause; it has not been shown for each case.
-- Before Linux 6.7 every texture is read again for each picture and all vertices are copied for each draw, because there the
-  runtime cannot tell which pages were written.
+- Before Linux 6.7 the system does not say which pages were written. The runtime then makes memory read-only and notices the first write. That
+  was tried by force on a Steam Deck with a newer Linux, not on an old one. If it fails there, `MECH_PROTECT=0` turns it off, which is slower.
 
 ## PlayStation 5
 

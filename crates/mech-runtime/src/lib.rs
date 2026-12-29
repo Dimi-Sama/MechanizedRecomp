@@ -40,6 +40,8 @@ mod window;
 pub use fault::stop;
 pub use fps::FpsOverlay;
 pub use hle::now_text;
+#[cfg(unix)]
+pub use mech_memory::trial;
 pub use menu::Chosen;
 pub use starting::{Missing, bring, wait_for_game};
 

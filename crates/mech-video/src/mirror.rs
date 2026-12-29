@@ -6,6 +6,7 @@
 //!
 //! As with textures, a block is looked at once in each frame, when a draw first needs it.
 
+use crate::texture::digest;
 use crate::{Renderer, new_work};
 use anyhow::Result;
 use ash::vk;
@@ -18,12 +19,14 @@ pub(crate) struct Mirror {
     pub buffer: vk::Buffer,
     /// What [`crate::Version`] said when a block was copied.
     versions: Vec<Option<u32>>,
+    /// The block's content when it was copied, if nobody could say then whether it changes.
+    digests: Vec<Option<u64>>,
     /// The frame in which a block was last looked at, plus one.
     checked: Vec<u64>,
 }
 
 impl Renderer {
-    /// Makes the copy of a range of local memory current. `None` if there is none, or nobody knows what was written.
+    /// Makes the copy of a range of local memory current. `None` if there is none.
     /// This may start a new frame, so it comes before anything else that a draw uploads.
     pub(crate) fn mirrored(&mut self, start: u32, len: u32) -> Result<Option<vk::Buffer>> {
         let Some(last) = start.checked_add(len.max(1) - 1).filter(|l| *l < SIZE) else { return Ok(None) };
@@ -33,7 +36,12 @@ impl Renderer {
                 self.note(format!("vertices are copied for every draw: {e:#}"));
             }
             let blocks = (SIZE / BLOCK) as usize;
-            let new = |buffer| Mirror { buffer, versions: vec![None; blocks], checked: vec![0; blocks] };
+            let new = |buffer| Mirror {
+                buffer,
+                versions: vec![None; blocks],
+                digests: vec![None; blocks],
+                checked: vec![0; blocks],
+            };
             self.mirror = Some(made.ok().map(new));
         }
         for n in start / BLOCK..=last / BLOCK {
@@ -49,18 +57,24 @@ impl Renderer {
         let at = n * BLOCK;
         let start = std::time::Instant::now();
         // Asked before reading, so that a write during the reading counts as a later one.
-        let Some(version) = (self.version)(false, at, BLOCK) else { return Ok(false) };
+        let version = (self.version)(false, at, BLOCK);
         let Some(Some(m)) = &mut self.mirror else { return Ok(false) };
-        if m.versions[n as usize] == Some(version) {
+        if version.is_some() && m.versions[n as usize] == version {
             m.checked[n as usize] = self.frame + 1;
             return Ok(true);
         }
         let Some(data) = (self.fetch)(false, at, BLOCK) else { return Ok(false) };
+        // Of blocks that are written all the time nobody may know more than what is in them.
+        let seen = version.is_none().then(|| digest(data));
+        if seen.is_some() && m.digests[n as usize] == seen {
+            m.checked[n as usize] = self.frame + 1;
+            return Ok(true);
+        }
         let from = self.upload(data, 16)?;
         let frame = self.frame + 1;
         let (before, ring) = (self.now().before, self.now().ring.buffer);
         let Some(Some(m)) = &mut self.mirror else { return Ok(false) };
-        (m.versions[n as usize], m.checked[n as usize]) = (Some(version), frame);
+        (m.versions[n as usize], m.digests[n as usize], m.checked[n as usize]) = (version, seen, frame);
         let sync = [vk::MemoryBarrier2::default()
             .src_stage_mask(vk::PipelineStageFlags2::ALL_COMMANDS)
             .src_access_mask(vk::AccessFlags2::MEMORY_WRITE)

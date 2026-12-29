@@ -100,6 +100,15 @@ pub unsafe fn back(at: *mut u8, len: usize, views: impl Iterator<Item = (usize, 
     true
 }
 
+/// Whether memory may be written. For a signal handler as well, so it keeps no record of what went wrong.
+///
+/// # Safety
+/// The range must have been given by [`back`].
+pub unsafe fn allow(at: *mut c_void, len: usize, write: bool) -> bool {
+    // SAFETY: the caller owns the memory.
+    unsafe { sceKernelMprotect(at, len, READ | if write { WRITE } else { 0 }) == 0 }
+}
+
 /// Lets memory be run, and written too if `write` is set.
 ///
 /// # Safety

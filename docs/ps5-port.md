@@ -44,7 +44,7 @@ Except where it says so, nothing here has been tried by this project, and not on
 | May a title run code that it makes itself? | Yes, in direct memory through `ps5platform/exec.h`. Dolphin and PPSSPP do. `mmap` with execute is refused | The design stays. `mech-codegen` allocates code in two places (`run.rs`, `spu/code.rs`), and both need this way |
 | Memory seen at several addresses | Yes, `ps5platform/shm.h` | Local stores of SPUs (`mech-memory/src/mirror.rs`) |
 | Page size | 16 KiB | Guest memory is ready for it. Local stores use steps of 64 KiB, which fit |
-| Which pages were written? | Nothing found | Textures and vertices are compared for each picture, as on Linux before 6.7. This costs time and has to be measured |
+| Which pages were written? | Nothing found | The runtime makes pages read-only and catches the first write (`mech-memory/src/protect.rs`). Not tried on the console yet. The title tries it at each start; if that fails or ended the title last time, textures and vertices are compared for each picture |
 | Vulkan | RADV with 1.4, linked into the title, without a loader | `ash` needs `Entry::from_static_fn`, and a surface of `VK_KHR_display` |
 | Picture sizes on the screen | 3840x2160, 2560x1440 and 1920x1080, at 59.94 or 119.88 Hz | The game's own resolution is free. The menu over the game changes it while it runs |
 | Writing files | About 1.3 GiB fast, then 2 MiB/s. Seen here too on 2026-12-29: after some 2.6 GB from a USB drive, 1.9 to 2.4 MB/s. 22 MiB/s through the console's own FTP server | The game's installation of 5.2 GiB would take over half an hour. Reading it from the disc image (ROADMAP) would avoid it, or the store places it |

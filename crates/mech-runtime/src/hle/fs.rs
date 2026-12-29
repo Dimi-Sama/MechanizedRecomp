@@ -133,9 +133,16 @@ fn put_stat(at: u32, s: &Stat) {
     mem::w64(at + 44, 4096);
 }
 
+/// The system writes to guest memory here, which a watch has to know beforehand.
+fn read_into(h: &mut Handle, buffer: u32, size: u32) -> std::io::Result<usize> {
+    let to = mem::bytes(buffer, size);
+    let _held = mech_memory::hold(to.as_ptr(), to.len());
+    h.read(to)
+}
+
 fn read(fd: u32, buffer: u32, size: u64, count: u32) -> R {
     let f = opened(fd)?;
-    let r = f.handle.lock().unwrap().read(mem::bytes(buffer, size as u32)).map_err(code)?;
+    let r = read_into(&mut f.handle.lock().unwrap(), buffer, size as u32).map_err(code)?;
     slow_down(r);
     if count != 0 {
         mem::w64(count, r as u64);
@@ -315,7 +322,7 @@ fn answer(cpu: &mut mech_ppu::interp::Cpu, r: Request) {
         // The file's own position stays where it is.
         let before = h.seek(SeekFrom::Current(0))?;
         h.seek(SeekFrom::Start(offset))?;
-        let n = h.read(mem::bytes(buffer, size));
+        let n = read_into(&mut h, buffer, size);
         h.seek(SeekFrom::Start(before))?;
         n
     };

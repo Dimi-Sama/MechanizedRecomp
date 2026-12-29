@@ -95,15 +95,20 @@ impl Tracker {
     }
 }
 
+static TRACKER: LazyLock<Option<Mutex<Tracker>>> = LazyLock::new(|| match Tracker::new() {
+    Ok(t) => Some(Mutex::new(t)),
+    Err(e) => {
+        eprintln!("note: this system does not tell which pages were written ({e}); they are protected instead");
+        None
+    }
+});
+/// Whether this system can say it at all.
+pub fn tells() -> bool {
+    TRACKER.is_some()
+}
+
 /// `None` as well for a piece that the system does not take.
 pub fn written(at: *mut u8, pages: usize, found: &mut [*mut core::ffi::c_void]) -> Option<usize> {
-    static TRACKER: LazyLock<Option<Mutex<Tracker>>> = LazyLock::new(|| match Tracker::new() {
-        Ok(t) => Some(Mutex::new(t)),
-        Err(e) => {
-            eprintln!("note: this system does not tell which pages were written ({e}); textures are compared instead");
-            None
-        }
-    });
     let mut t = TRACKER.as_ref()?.lock().unwrap();
     let (mut start, end) = (at as u64, at as u64 + pages as u64 * PAGE);
     for piece in (start / PIECE..=(end - 1) / PIECE).map(|n| n * PIECE) {

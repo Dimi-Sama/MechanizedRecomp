@@ -9,6 +9,8 @@ mod console;
 mod mirror;
 #[cfg(target_os = "linux")]
 mod pagemap;
+#[cfg(unix)]
+mod protect;
 pub use code::CodeMemory;
 pub use mirror::Mirror;
 
@@ -48,6 +50,8 @@ impl GuestMemory {
         ensure!(host_page.is_power_of_two() && host_page <= GUARD, "unsupported host page size {host_page}");
         let base = os::reserve(SIZE + GUARD);
         ensure!(!base.is_null(), "cannot reserve 4 GB of address space: {}", why());
+        #[cfg(unix)]
+        protect::begin(base);
         Ok(GuestMemory { base, host_page, committed: vec![0; SIZE / PAGE as usize / 64] })
     }
 
@@ -76,6 +80,8 @@ impl GuestMemory {
                 }
             });
         }
+        // Making pages writable would hide from a watch that they are written from now on.
+        let _held = hold(self.base.wrapping_add(first as usize * PAGE as usize), len as usize);
         for p in parts {
             // SAFETY: the host pages are aligned and end at or before SIZE, a multiple of the host page size.
             let ok = unsafe { os::commit(self.base.add(p.start), p.len()) };
@@ -83,6 +89,12 @@ impl GuestMemory {
         }
         for p in first..=last as u32 {
             self.committed[p as usize / 64] |= 1 << (p % 64);
+        }
+        #[cfg(unix)]
+        for n in first / 16..=last as u32 / 16 {
+            if os::REPLACES || self.committed[n as usize / 4] >> (n % 4 * 16) & 0xffff == 0xffff {
+                protect::whole(self.base, n as usize * 16 * PAGE as usize);
+            }
         }
         Ok(())
     }
@@ -112,6 +124,20 @@ pub struct Watch {
     seen: Vec<u32>,
     count: u32,
     found: Vec<*mut core::ffi::c_void>,
+    /// Used where the system does not note written pages itself.
+    #[cfg(unix)]
+    protect: Option<protect::Protect>,
+}
+
+/// Guest memory that the system itself is about to write to, as in `read`, at its host address. Has to live until that is
+/// done; the range counts as written.
+#[cfg(unix)]
+pub use protect::{FAULTS, Held, hold, trial};
+#[cfg(windows)]
+pub struct Held;
+#[cfg(windows)]
+pub fn hold(_: *const u8, _: usize) -> Held {
+    Held
 }
 // SAFETY: the pointers are only addresses here; nothing is read or written through them.
 unsafe impl Send for Watch {}
@@ -119,13 +145,42 @@ unsafe impl Send for Watch {}
 impl Watch {
     /// The memory must outlive the watch, and only one watch of it may exist: asking resets what the system noted.
     pub fn new(base: *mut u8) -> Watch {
+        // For comparing: `MECH_PROTECT=1` protects pages where it is not needed, and 0 lets nobody say what was written.
+        let wish = std::env::var("MECH_PROTECT").ok();
         // Write tracking uses the OS page size as its unit. Fall back to content checks on hosts with larger pages.
-        let pages = if os::page_size().ok() == Some(PAGE as usize) { SIZE / PAGE as usize } else { 0 };
-        Watch { base, seen: vec![0; pages], count: 0, found: Vec::new() }
+        let pages = if wish.as_deref() != Some("0") && os::page_size().ok() == Some(PAGE as usize) {
+            SIZE / PAGE as usize
+        } else {
+            0
+        };
+        #[cfg(unix)]
+        let protect = (wish.as_deref() == Some("1") || wish.is_none() && !os::tells())
+            .then(|| protect::Protect::new(base))
+            .flatten();
+        Watch {
+            base,
+            seen: vec![0; pages],
+            count: 0,
+            found: Vec::new(),
+            #[cfg(unix)]
+            protect,
+        }
+    }
+    /// For tests: closes chunks again at each question, however often they are written.
+    #[cfg(unix)]
+    #[doc(hidden)]
+    pub fn impatient(&mut self) {
+        if let Some(p) = &mut self.protect {
+            p.impatient();
+        }
     }
     /// A number that stays the same for this range of committed pages until something writes to a page of it. `None`
     /// if the system cannot tell. Writes after the call show up in the next one.
     pub fn version(&mut self, addr: u32, len: u32) -> Option<u32> {
+        #[cfg(unix)]
+        if let Some(p) = &mut self.protect {
+            return p.version(addr, len);
+        }
         let first = addr / PAGE;
         let last = u32::try_from((addr as u64 + len.max(1) as u64 - 1) / PAGE as u64).ok()?;
         if last as usize >= self.seen.len() {
@@ -147,6 +202,8 @@ impl Watch {
 
 impl Drop for GuestMemory {
     fn drop(&mut self) {
+        #[cfg(unix)]
+        protect::end(self.base);
         // SAFETY: `base` came from `reserve` with this size and is not used again.
         unsafe { os::release(self.base, SIZE + GUARD) }
     }
@@ -197,6 +254,9 @@ mod os {
     use super::console;
     /// Each call for a range puts new memory there.
     pub const REPLACES: bool = true;
+    pub fn tells() -> bool {
+        false
+    }
 
     /// Pages are smaller, but this is what memory is given out in.
     pub fn page_size() -> anyhow::Result<usize> {
@@ -227,6 +287,13 @@ mod os {
 #[cfg(all(unix, not(mech_ps5)))]
 mod os {
     pub const REPLACES: bool = false;
+    /// Whether the system notes which pages are written.
+    pub fn tells() -> bool {
+        #[cfg(target_os = "linux")]
+        return super::pagemap::tells();
+        #[cfg(not(target_os = "linux"))]
+        return false;
+    }
     /// Pages are watched in pieces of this size, which must not reach into memory of anybody else.
     pub const ALIGN: usize = 16 << 20;
 

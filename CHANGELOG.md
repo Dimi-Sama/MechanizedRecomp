@@ -2,6 +2,11 @@
 
 What a player notices. The details are in the [journal](docs/journal.md). What is not released yet stands under "Not released yet".
 
+## Not released yet
+
+- PS5 and Linux before 6.7: only the textures and vertices that the game has changed are read again, instead of all of them for each picture. **Not tried
+  on a PS5 yet.** A Steam Deck that was made to work like a PS5 drew the first mission about a third faster. Windows and newer Linux did this already.
+
 ## 0.1.2
 
 - **No more installation.** The game reads its data from your disc image, so 5.2 GB are not copied any more, and the first start on a PS5 does not take over

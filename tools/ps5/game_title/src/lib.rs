@@ -168,6 +168,14 @@ mod console {
             // SAFETY: the only other thread is the first one, which sleeps, so nobody reads the environment now.
             unsafe { std::env::set_var("MECH_STATS", "1") };
         }
+        match mech_runtime::trial(&data.join(".cache/protection"), env!("CARGO_PKG_VERSION")) {
+            Ok(time) => eprintln!("written memory is noticed, {time:.1?} each time"),
+            Err(why) => {
+                eprintln!("note: written memory is not noticed, so textures are compared: {why}");
+                // SAFETY: as above.
+                unsafe { std::env::set_var("MECH_PROTECT", "0") };
+            }
+        }
         let control = data.join("control.txt");
         if control.exists() {
             // SAFETY: as above.
