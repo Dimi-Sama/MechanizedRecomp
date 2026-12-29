@@ -37,6 +37,9 @@ def notices(target, manifest="Cargo.toml", program="mech-launcher"):
     parts, texts, without = [], {}, []
     for p in sorted((packages[i] for i in seen), key=lambda p: p["name"]):
         if p["source"] is None:
+            # Ours, but parts may come from elsewhere.
+            for f in sorted(Path(p["manifest_path"]).parent.glob("LICENSE-*")):
+                texts.setdefault(f.read_text(encoding="utf-8").strip(), []).append(f"Parts of {p['name']}")
             continue
         folder = Path(p["manifest_path"]).parent
         found = [f for f in sorted(folder.rglob("*")) if f.is_file() and f.name.lower().startswith(FILES) and f.suffix != ".rs"]

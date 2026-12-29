@@ -13,7 +13,7 @@ pub const DIM: u32 = 0x7fa0a4;
 pub const CHOSEN: u32 = 0xc87830;
 pub const WHITE: u32 = 0xffffff;
 
-static FONT: LazyLock<FontRef> = LazyLock::new(|| {
+pub(crate) static FONT: LazyLock<FontRef> = LazyLock::new(|| {
     let font = include_bytes!("../../mech-launcher/fonts/Jura.ttf");
     let mut font = FontRef::try_from_slice(font).expect("the font is part of this program");
     // Bolder than usual, for small screens.

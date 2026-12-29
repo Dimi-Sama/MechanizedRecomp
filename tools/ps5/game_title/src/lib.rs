@@ -114,6 +114,8 @@ fn options(data: &Path) -> mech_runtime::Options {
             shadows: c.shadows,
             fps_overlay: c.fps_overlay,
             language: c.language().into(),
+            gyro: c.gyro,
+            upscaling: c.upscaling,
             ..Settings::load(&kept)
         };
         if let Err(e) = new.save(&kept) {
@@ -132,6 +134,10 @@ fn options(data: &Path) -> mech_runtime::Options {
         shadows: Some(s.shadows),
         anisotropy: s.filter,
         language: s.language,
+        mouse: 0,
+        gyro: s.gyro,
+        upscaling: s.upscaling,
+        buttons: String::new(),
         user: s.profile,
     }
 }

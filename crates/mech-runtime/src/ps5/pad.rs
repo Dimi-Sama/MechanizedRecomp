@@ -1,10 +1,11 @@
 //! The controller of a PS5, and its motors.
 
+use crate::aim::{self, Rest};
 use crate::hle::io::Pad;
 use std::ffi::c_void;
 use std::sync::Mutex;
 use std::sync::atomic::{AtomicI32, Ordering::Relaxed};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// What the system tells of a controller, as far as it is known.
 #[repr(C, align(8))]
@@ -14,11 +15,18 @@ struct Sample {
     /// Left and right stick, each across and down.
     sticks: [u8; 4],
     triggers: [u8; 2],
-    unknown: [u8; 66],
+    unknown: [u8; 2],
+    /// How it is held, as a quaternion, and how it is pulled, with gravity.
+    held: [f32; 4],
+    pulled: [f32; 3],
+    /// How fast it turns, in radians per second: about the axis to the right, the one up, and the one to the player.
+    turns: [f32; 3],
+    touched: [u8; 24],
     connected: i32,
     rest: [u8; 40],
 }
 const _: () = assert!(size_of::<Sample>() == 120 && std::mem::offset_of!(Sample, connected) == 0x4c);
+const _: () = assert!(std::mem::offset_of!(Sample, turns) == 0x28);
 
 #[repr(C)]
 struct Vibration {
@@ -32,6 +40,7 @@ unsafe extern "C" {
     fn scePadInit() -> i32;
     fn scePadOpen(user: i32, kind: i32, index: i32, options: *const c_void) -> i32;
     fn scePadRead(pad: i32, samples: *mut Sample, most: i32) -> i32;
+    fn scePadSetMotionSensorState(pad: i32, on: bool) -> i32;
     fn scePadSetVibrationMode(pad: i32, mode: i32) -> i32;
     fn scePadSetVibration(pad: i32, how: *const Vibration) -> i32;
 }
@@ -100,13 +109,30 @@ pub fn follow(mut tell: impl FnMut(Option<Pad>)) {
     // SAFETY: an open controller. 1 is the way of controllers with two motors.
     unsafe { scePadSetVibrationMode(handle, 1) };
     OPEN.store(handle, Relaxed);
-    let mut samples =
-        [Sample { buttons: 0, sticks: [128; 4], triggers: [0; 2], unknown: [0; 66], connected: 0, rest: [0; 40] }; 16];
+    // SAFETY: an open controller.
+    let answer = unsafe { scePadSetMotionSensorState(handle, true) };
+    if answer < 0 {
+        eprintln!("note: no motion sensors: {answer:#x}");
+    }
+    // SAFETY: numbers only, for which nothing but zeros is good.
+    let mut samples: [Sample; 16] = unsafe { std::mem::zeroed() };
+    let (mut rest, mut last) = (Rest::NEW, Instant::now());
     loop {
         // SAFETY: there is room for as many samples as it says.
         let n = unsafe { scePadRead(handle, samples.as_mut_ptr(), samples.len() as i32) };
         // Each one, so that no short press is lost.
-        for s in &samples[..n.clamp(0, samples.len() as i32) as usize] {
+        let new = &samples[..n.clamp(0, samples.len() as i32) as usize];
+        if let Some(s) = new.last().filter(|s| s.connected != 0 && s.buttons & TAKEN == 0) {
+            let time = last.elapsed().as_secs_f32();
+            last = Instant::now();
+            crate::once!("motion sensors at first: pulled {:?}, turns {:?}", s.pulled, s.turns);
+            let [x, y, _] = s.turns.map(f32::to_degrees);
+            // After a pause nobody knows how long it turned like this, and what is not a number is no answer.
+            if aim::gyro() > 0 && time < 0.05 && x.is_finite() && y.is_finite() {
+                aim::tilted(rest.clean([-y, -x], time), time);
+            }
+        }
+        for s in new {
             let there = s.connected != 0 && s.buttons & TAKEN == 0;
             tell(there.then(|| pad(s)));
         }

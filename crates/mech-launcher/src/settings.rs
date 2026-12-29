@@ -25,6 +25,17 @@ pub const SIZES: [[u32; 2]; 12] = [
 /// Sharpness of shadows in percent of the console's.
 pub const SHADOWS: [u32; 5] = [50, 100, 150, 200, 300];
 pub const FILTERS: [u32; 5] = [1, 2, 4, 8, 16];
+/// Whose buttons the game shows, and what the menu calls that.
+pub const BUTTONS: [(&str, &str); 6] = [
+    ("auto", "Automatic"),
+    ("playstation", "PlayStation"),
+    ("xbox", "Xbox"),
+    ("nintendo", "Nintendo"),
+    ("deck", "Steam Deck"),
+    ("keyboard", "Keyboard"),
+];
+/// How far a move of the mouse or the controller turns, in percent.
+pub const TURNS: [u32; 9] = [0, 25, 50, 75, 100, 150, 200, 300, 400];
 /// The languages of the game, as in the file and as they call themselves. The first three are on every disc, the others
 /// only on the European one.
 pub const LANGUAGES: [(&str, &str); 5] = [
@@ -52,6 +63,11 @@ pub struct Settings {
     pub volume: u32,
     pub gpu: String,
     pub language: String,
+    /// 0 for off.
+    pub mouse: u32,
+    pub gyro: u32,
+    pub upscaling: bool,
+    pub buttons: String,
     /// Whose saves are used: the number of a profile.
     pub profile: u32,
 }
@@ -70,6 +86,10 @@ impl Default for Settings {
             volume: 100,
             gpu: String::new(),
             language: LANGUAGES[0].0.into(),
+            mouse: 100,
+            gyro: 0,
+            upscaling: false,
+            buttons: BUTTONS[0].0.into(),
             profile: 1,
         }
     }
@@ -95,6 +115,10 @@ impl Settings {
                 ("shadows", _) => s.shadows = number.filter(|n| (25..=400).contains(n)).unwrap_or(s.shadows),
                 ("filtering", _) => s.filter = number.filter(|n| (1..=16).contains(n)).unwrap_or(s.filter),
                 ("profile", _) => s.profile = number.filter(|n| (1..=99_999_999).contains(n)).unwrap_or(s.profile),
+                ("mouse", _) => s.mouse = number.filter(|n| *n <= 1000).unwrap_or(s.mouse),
+                ("gyro", _) => s.gyro = number.filter(|n| *n <= 1000).unwrap_or(s.gyro),
+                ("upscaling", Some(v)) => s.upscaling = v == "fsr",
+                ("buttons", Some(v)) if BUTTONS.iter().any(|b| b.0 == v) => s.buttons = v.into(),
                 ("volume", _) => s.volume = number.map_or(s.volume, |n| n.min(100)),
                 ("fullscreen", _) => s.fullscreen = value.as_bool().unwrap_or(s.fullscreen),
                 _ => {}
@@ -120,11 +144,19 @@ resolution = {}
 shadows = {}
 # Sharper ground in the distance: 1 is as on the console, 16 is the most.
 filtering = {}
+# How a picture that is smaller than the window is made larger: plain, or fsr for sharper edges.
+upscaling = {}
 fullscreen = {}
 # In percent.
 volume = {}
 # Part of the graphics card's name. Empty takes the fastest kind.
 gpu = {}
+# How far the mouse turns, in percent. 0 leaves the mouse alone. The keys are in keys.toml.
+mouse = {}
+# Whose buttons the game shows: auto (what was touched last), playstation, xbox, nintendo, deck or keyboard.
+buttons = {}
+# How far the game turns when the controller is tilted, in percent. 0 is off.
+gyro = {}
 # Whose saves are used: the number of a folder in dev_hdd0/home.
 profile = {}
 # The disc image, and the folder with the decrypted files.
@@ -137,9 +169,13 @@ files = {}
             quoted(&format!("{}x{}", self.size[0], self.size[1])),
             self.shadows,
             self.filter,
+            quoted(if self.upscaling { "fsr" } else { "plain" }),
             self.fullscreen,
             self.volume,
             quoted(&self.gpu),
+            self.mouse,
+            quoted(&self.buttons),
+            self.gyro,
             self.profile,
             path(&self.disc),
             path(&self.files)
@@ -151,14 +187,18 @@ files = {}
         let [w, h] = self.size;
         let s = self;
         format!(
-            "{w}x{h}, up to {} pictures per second, FPS overlay {}, shadows {} %, filter {}x, {}, {}, volume {} %",
+            "{w}x{h}, up to {} pictures per second, FPS overlay {}, shadows {} %, filter {}x, upscaling {}, {}, {}, volume {} %, mouse {} %, motion {} %, {} buttons",
             s.rate,
             s.fps_overlay.setting(),
             s.shadows,
             s.filter,
+            if s.upscaling { "FSR 1" } else { "plain" },
             if s.fullscreen { "full screen" } else { "window" },
             s.language,
-            s.volume
+            s.volume,
+            s.mouse,
+            s.gyro,
+            s.buttons
         )
     }
 
@@ -192,6 +232,10 @@ mod tests {
             volume: 35,
             gpu: "Radeon".into(),
             language: "french".into(),
+            mouse: 75,
+            gyro: 150,
+            upscaling: true,
+            buttons: "xbox".into(),
             profile: 3,
         };
         assert_eq!(Settings::parse(&s.text()), s);
@@ -205,7 +249,22 @@ mod tests {
         let filters = FILTERS.map(|n| format!("\"filtering\": \"{n}\""));
         let languages = LANGUAGES.map(|l| format!("\"language\": \"{}\"", l.0));
         let overlay = FpsOverlay::ALL.map(|mode| format!("\"fps_overlay\": \"{}\"", mode.setting()));
-        for choice in sizes.iter().chain(&shadows).chain(&filters).chain(&languages).chain(&overlay) {
+        let mouse = TURNS.map(|n| format!("\"mouse\": \"{n}\""));
+        let larger = ["plain", "fsr"].map(|n| format!("\"upscaling\": \"{n}\""));
+        let gyro = TURNS.map(|n| format!("\"gyro\": \"{n}\""));
+        let buttons = BUTTONS.map(|b| format!("\"buttons\": \"{}\"", b.0));
+        assert!(BUTTONS[1..].iter().map(|b| b.0).eq(mech_runtime::BUTTONS.iter().map(|b| b.0)));
+        for choice in mouse
+            .iter()
+            .chain(&gyro)
+            .chain(&buttons)
+            .chain(&larger)
+            .chain(&sizes)
+            .chain(&shadows)
+            .chain(&filters)
+            .chain(&languages)
+            .chain(&overlay)
+        {
             assert!(theirs.contains(&format!("\"set\": {{ {choice} }}")), "{choice}");
         }
         // With and without quotes, because either may be written.

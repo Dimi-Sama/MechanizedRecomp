@@ -1080,3 +1080,13 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 
 - Two rounds are too few for a number about fights. `0` is not quite 0.1.2 on a PS5: vertices are now compared for each piece instead of copied for each draw.
 - **Not tried:** the PS5 itself, and whether it lets a title catch such writes.
+
+### 2026-12-29: mouse, motion sensors, button pictures, FSR 1
+
+- The game's own function for its pace (USA `0x1486928`) is called with 1 for menus and 2 for missions, and that is still in a register at its last system call.
+  The title has the pace of missions too, before any menu. That tells when the mouse belongs to the game.
+- Right stick, measured by a script in the first mission: 175 of 255 does nothing, 185 turns; 170 to both sides at once does nothing, so each way has a dead zone of
+  its own, 0.375. Above it the speed grows evenly. Once around takes 5.4 s with a full stick: 67 degrees per second.
+- What the hand moves is owed to the game as time of a full stick and paid with the next pictures, 0.12 s at most.
+- All buttons are in one texture, 256x128, DXT5, known by its digest. `mech-video/src/swap.rs` shows another picture for such a digest; `icons.rs` draws it, as sharp as the picture is.
+- FSR 1: both steps in WGSL after AMD's header. A test draws a slanted edge larger and compares it with the exact one.

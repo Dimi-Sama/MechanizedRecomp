@@ -171,7 +171,8 @@ fn keep_in(data: PathBuf) -> impl Fn(mech_runtime::Chosen) {
     move |c| {
         let old = Settings::load(&data);
         let language = c.language().into();
-        let new = Settings { size: c.picture, shadows: c.shadows, fps_overlay: c.fps_overlay, language, ..old };
+        let looks = Settings { size: c.picture, shadows: c.shadows, fps_overlay: c.fps_overlay, ..old };
+        let new = Settings { mouse: c.mouse, gyro: c.gyro, upscaling: c.upscaling, language, ..looks };
         if let Err(e) = new.save(&data) {
             eprintln!("note: the settings could not be kept: {e}");
         }
@@ -206,6 +207,10 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         shadows: Some(s.shadows),
         anisotropy: s.filter,
         language: s.language,
+        mouse: s.mouse,
+        gyro: s.gyro,
+        upscaling: s.upscaling,
+        buttons: s.buttons.clone(),
         user: s.profile,
     };
     mech_runtime::choose(options);

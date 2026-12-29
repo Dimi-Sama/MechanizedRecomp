@@ -2,15 +2,22 @@
 //!
 //! What is missing stops the program and is named. Nothing pretends to have worked.
 
+mod aim;
 mod aspect;
 #[cfg(feature = "desktop")]
 mod awake;
 mod canvas;
 mod fault;
 mod fps;
+#[cfg(feature = "desktop")]
+mod gyro;
 mod hle;
 pub mod icon;
+#[cfg(feature = "desktop")]
+mod icons;
 mod input;
+#[cfg(feature = "desktop")]
+mod keys;
 mod launcher;
 mod leave;
 mod look;
@@ -40,6 +47,10 @@ mod window;
 pub use fault::stop;
 pub use fps::FpsOverlay;
 pub use hle::now_text;
+#[cfg(feature = "desktop")]
+pub use icons::LOOKS as BUTTONS;
+#[cfg(feature = "desktop")]
+pub use keys::file as keys_file;
 #[cfg(unix)]
 pub use mech_memory::trial;
 pub use menu::Chosen;
@@ -86,6 +97,13 @@ pub struct Options {
     pub anisotropy: u32,
     /// The console's language as an English word, like `french`, or nothing for English.
     pub language: String,
+    /// How far the game turns for a move of the mouse and of the controller's motion sensors, in percent; 0 for not at all.
+    pub mouse: u32,
+    pub gyro: u32,
+    /// Pictures smaller than the window are made larger with sharper edges.
+    pub upscaling: bool,
+    /// Whose buttons the game shows: `auto`, or a name of [`BUTTONS`].
+    pub buttons: String,
     /// The console's user whose saves and trophies are used, from 1. 0 is the first one too.
     pub user: u32,
 }
@@ -146,6 +164,10 @@ fn cache(data: &Path) -> PathBuf {
 
 /// What the user chose. Call it once, before [`run`]; without it, everything is as on the console.
 pub fn choose(options: Options) {
+    aim::set(options.mouse, options.gyro);
+    mech_video::set_upscaling(options.upscaling);
+    #[cfg(feature = "desktop")]
+    icons::choose(&options.buttons);
     mech_video::prefer(&options.gpu);
     let _ = OPTIONS.set(options);
     screen::start();

@@ -114,6 +114,64 @@
       "defaults": { "filtering": "1" }
     },
     {
+      "id": "upscaling",
+      "label": "Upscaling",
+      "help": "How a picture that is smaller than the window is made larger. FSR 1 keeps edges sharp.",
+      "choices": [
+        { "label": "Plain", "set": { "upscaling": "plain" } },
+        { "label": "FSR 1", "set": { "upscaling": "fsr" } }
+      ],
+      "defaults": { "upscaling": "plain" }
+    },
+    {
+      "id": "mouse",
+      "label": "Mouse",
+      "help": "How far the mouse turns in missions. The keys are in keys.toml in the data folder.",
+      "choices": [
+        { "label": "Off", "set": { "mouse": "0" } },
+        { "label": "25 %", "set": { "mouse": "25" } },
+        { "label": "50 %", "set": { "mouse": "50" } },
+        { "label": "75 %", "set": { "mouse": "75" } },
+        { "label": "100 %", "set": { "mouse": "100" } },
+        { "label": "150 %", "set": { "mouse": "150" } },
+        { "label": "200 %", "set": { "mouse": "200" } },
+        { "label": "300 %", "set": { "mouse": "300" } },
+        { "label": "400 %", "set": { "mouse": "400" } }
+      ],
+      "defaults": { "mouse": "100" }
+    },
+    {
+      "id": "buttons",
+      "label": "Button pictures",
+      "help": "Whose buttons the game shows. Automatic follows what you touched last.",
+      "choices": [
+        { "label": "Automatic", "set": { "buttons": "auto" } },
+        { "label": "PlayStation", "set": { "buttons": "playstation" } },
+        { "label": "Xbox", "set": { "buttons": "xbox" } },
+        { "label": "Nintendo", "set": { "buttons": "nintendo" } },
+        { "label": "Steam Deck", "set": { "buttons": "deck" } },
+        { "label": "Keyboard", "set": { "buttons": "keyboard" } }
+      ],
+      "defaults": { "buttons": "auto" }
+    },
+    {
+      "id": "gyro",
+      "label": "Motion aiming",
+      "help": "How far the game turns when you tilt the controller, if it has motion sensors.",
+      "choices": [
+        { "label": "Off", "set": { "gyro": "0" } },
+        { "label": "25 %", "set": { "gyro": "25" } },
+        { "label": "50 %", "set": { "gyro": "50" } },
+        { "label": "75 %", "set": { "gyro": "75" } },
+        { "label": "100 %", "set": { "gyro": "100" } },
+        { "label": "150 %", "set": { "gyro": "150" } },
+        { "label": "200 %", "set": { "gyro": "200" } },
+        { "label": "300 %", "set": { "gyro": "300" } },
+        { "label": "400 %", "set": { "gyro": "400" } }
+      ],
+      "defaults": { "gyro": "0" }
+    },
+    {
       "id": "window",
       "label": "Window",
       "help": "F11 changes it in the game too. Big Picture mode always starts in full screen.",

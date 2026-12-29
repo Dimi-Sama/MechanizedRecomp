@@ -4,6 +4,13 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## Not released yet
 
+- **Mouse and keyboard:** the mouse aims in missions, and its buttons fire. In menus, left is Cross, right is Circle, and the wheel goes up and down. All
+  keys can be changed in `keys.toml` (launcher: **Controls > Keys**). The game turns no faster than its machine can, so a very quick move is cut short.
+- **Motion aiming,** off by default: DualShock 4 and DualSense on Windows, and controllers whose sensors Linux knows. With Steam Input, set the sensors to mouse instead.
+  **Not tried with a real controller yet.**
+- **The game shows the buttons that you have:** keyboard and mouse, Xbox, Nintendo, Steam Deck or PlayStation, after what you touched last. The launcher can fix one.
+- **FSR 1** (launcher: **Graphics > Upscaling**): a picture that is smaller than the screen is made larger with sharper edges.
+- The launcher has pages of their own for graphics and controls. The small menu in the game (Select + L3) has upscaling, motion aiming and the mouse too.
 - PS5 and Linux before 6.7: only the textures and vertices that the game has changed are read again, instead of all of them for each picture. **Not tried
   on a PS5 yet.** A Steam Deck that was made to work like a PS5 drew the first mission about a third faster. Windows and newer Linux did this already.
 

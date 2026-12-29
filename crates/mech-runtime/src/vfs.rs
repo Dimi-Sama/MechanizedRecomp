@@ -20,6 +20,11 @@ pub struct Files {
 }
 static FILES: OnceLock<Files> = OnceLock::new();
 
+/// The folder for everything that is written.
+#[cfg(feature = "desktop")]
+pub fn data() -> &'static Path {
+    &files().data
+}
 pub fn init(image: &Path, data: &Path, sdata: Vec<Named>) -> Result<()> {
     for d in ["dev_hdd0/game", "dev_hdd1"] {
         std::fs::create_dir_all(data.join(d))?;

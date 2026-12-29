@@ -6,7 +6,7 @@ use crate::files::{Decrypted, Version, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
 use crate::profiles::{self, Profile};
 use crate::report::{self, KINDS};
-use crate::settings::{FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, languages};
+use crate::settings::{BUTTONS, FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, TURNS, languages};
 use crate::{output, pad, ps5, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -32,14 +32,22 @@ enum Item {
     Rate,
     FpsOverlay,
     Size,
+    Upscaling,
     Shadows,
     Filter,
     Screen,
     Volume,
     Gpu,
     Profile,
+    Graphics,
+    Controls,
     Tools,
     Leave,
+    // Of the page about controls.
+    Mouse,
+    Gyro,
+    Buttons,
+    Keys,
     // Of the page about profiles.
     Name,
     New,
@@ -64,6 +72,8 @@ enum Page {
     Main,
     Files,
     Profiles,
+    Graphics,
+    Controls,
     Tools,
     Report,
 }
@@ -73,6 +83,8 @@ impl Page {
             Page::Main => "Mechanized Recomp",
             Page::Files => "Mechanized Recomp / Decrypted files",
             Page::Profiles => "Mechanized Recomp / Profiles",
+            Page::Graphics => "Mechanized Recomp / Graphics",
+            Page::Controls => "Mechanized Recomp / Controls",
             Page::Tools => "Mechanized Recomp / Tools",
             Page::Report => "Mechanized Recomp / Report a problem",
         }
@@ -85,26 +97,26 @@ impl Page {
             Page::Profiles => {
                 &[Item::Profile, Item::Name, Item::New, Item::Export, Item::Import, Item::Remove, Item::Back]
             }
+            Page::Graphics => &[Item::Size, Item::Upscaling, Item::Shadows, Item::Filter, Item::Gpu, Item::Back],
+            Page::Controls => &[Item::Mouse, Item::Gyro, Item::Buttons, Item::Keys, Item::Back],
             Page::Tools => &[Item::Steam, Item::Ps5, Item::Report, Item::Folder, Item::Back],
             Page::Report => &[Item::Kind, Item::Saves, Item::Make, Item::Web, Item::Back],
         };
         all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
     }
 }
-const ITEMS: [Item; 15] = [
+const ITEMS: [Item; 13] = [
     Item::Play,
     Item::Disc,
     Item::Files,
     Item::Profile,
     Item::Language,
-    Item::Size,
     Item::Rate,
     Item::FpsOverlay,
-    Item::Shadows,
-    Item::Filter,
     Item::Screen,
     Item::Volume,
-    Item::Gpu,
+    Item::Graphics,
+    Item::Controls,
     Item::Tools,
     Item::Leave,
 ];
@@ -243,7 +255,7 @@ fn listen(ctx: egui::Context) -> Receiver<Action> {
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
     let mut y = 209.0;
-    let small = if items.len() > 13 { 21.5 } else { 30.0 };
+    let small = if items.len() > 10 { 25.0 } else { 30.0 };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
@@ -252,8 +264,11 @@ fn places(items: &[Item]) -> Vec<(f32, f32)> {
         };
         let here = (y, h);
         // A little more room between the groups.
-        y +=
-            h + if matches!(item, Item::Play | Item::Files | Item::Gpu | Item::Remove | Item::Web) { 8.0 } else { 1.5 };
+        y += h + if matches!(item, Item::Play | Item::Files | Item::Volume | Item::Gpu | Item::Remove | Item::Web) {
+            7.0
+        } else {
+            1.5
+        };
         here
     };
     items.iter().map(place).collect()
@@ -355,6 +370,8 @@ impl App {
             Page::Main => return false,
             Page::Files => self.open(Page::Main, Item::Files),
             Page::Profiles => self.open(Page::Main, Item::Profile),
+            Page::Graphics => self.open(Page::Main, Item::Graphics),
+            Page::Controls => self.open(Page::Main, Item::Controls),
             Page::Tools => self.open(Page::Main, Item::Tools),
             Page::Report => self.open(Page::Tools, Item::Report),
         }
@@ -682,8 +699,14 @@ impl App {
             (Item::Rate, by) => s.rate = step(&RATES, &s.rate, by.unwrap_or(1)),
             (Item::FpsOverlay, by) => s.fps_overlay = step(&FpsOverlay::ALL, &s.fps_overlay, by.unwrap_or(1)),
             (Item::Size, by) => s.size = step(&SIZES, &s.size, by.unwrap_or(1)),
+            (Item::Upscaling, _) => s.upscaling = !s.upscaling,
             (Item::Shadows, by) => s.shadows = step(&SHADOWS, &s.shadows, by.unwrap_or(1)),
             (Item::Filter, by) => s.filter = step(&FILTERS, &s.filter, by.unwrap_or(1)),
+            (Item::Mouse, by) => s.mouse = step(&TURNS, &s.mouse, by.unwrap_or(1)),
+            (Item::Gyro, by) => s.gyro = step(&TURNS, &s.gyro, by.unwrap_or(1)),
+            (Item::Buttons, by) => {
+                s.buttons = step(&BUTTONS.map(|b| b.0.to_string()), &s.buttons, by.unwrap_or(1));
+            }
             (Item::Screen, _) => s.fullscreen = !s.fullscreen,
             (Item::Volume, Some(by)) => s.volume = s.volume.saturating_add_signed(by as i32 * 5).min(100),
             (Item::Gpu, by) => s.gpu = step(&self.gpus, &s.gpu, by.unwrap_or(1)),
@@ -703,6 +726,14 @@ impl App {
             (Item::Export, None) => self.export(ctx),
             (Item::Import, None) => self.choose(ctx, Want::Saves, mouse),
             (Item::Remove, None) => self.remove_profile(),
+            (Item::Graphics, None) => self.open(Page::Graphics, Item::Size),
+            (Item::Controls, None) => self.open(Page::Controls, Item::Mouse),
+            (Item::Keys, None) => {
+                let file = mech_runtime::keys_file(&self.data);
+                if let Err(e) = file.and_then(|f| report::open(f.as_os_str())) {
+                    self.trouble = Some(format!("keys.toml: {e}"));
+                }
+            }
             (Item::Tools, None) => self.open(Page::Tools, Item::Steam),
             (Item::Ps5, None) => self.for_ps5(ctx),
             (Item::Report, None) => self.open(Page::Report, Item::Kind),
@@ -779,6 +810,11 @@ impl App {
                 size_name(s.size),
                 "What the game is drawn with. More than your screen has makes edges smoother. Wide ones show more to the sides.",
             ),
+            Item::Upscaling => (
+                "Upscaling",
+                if s.upscaling { "FSR 1" } else { "Plain" }.into(),
+                "How a picture that is smaller than your screen is made larger. FSR 1 keeps edges sharp.",
+            ),
             Item::Shadows => (
                 "Shadows",
                 match s.shadows {
@@ -792,6 +828,21 @@ impl App {
                 "Texture filter",
                 if s.filter == 1 { "As on the console".into() } else { format!("{}x", s.filter) },
                 "Keeps ground and walls sharp in the distance. It costs little.",
+            ),
+            Item::Mouse => (
+                "Mouse",
+                if s.mouse == 0 { "Off".into() } else { format!("{} %", s.mouse) },
+                "How far the mouse turns in missions. F8 frees the pointer. In menus the left button is Cross and the right one Circle.",
+            ),
+            Item::Gyro => (
+                "Motion aiming",
+                if s.gyro == 0 { "Off".into() } else { format!("{} %", s.gyro) },
+                "How far the game turns when you tilt a controller with motion sensors. In Steam, set them to mouse instead.",
+            ),
+            Item::Buttons => (
+                "Button pictures",
+                BUTTONS.iter().find(|b| b.0 == s.buttons).map_or("Automatic", |b| b.1).into(),
+                "Whose buttons the game shows. Automatic follows what you touched last.",
             ),
             Item::Screen => (
                 "Window",
@@ -822,6 +873,15 @@ impl App {
                 "Profile",
                 self.profile().name,
                 "Each profile has its own saves and trophies. Enter shows more: a name, a new one, and saves as a zip.",
+            ),
+            Item::Graphics => {
+                ("Graphics", size_name(s.size), "Resolution, upscaling, shadows, textures, and the graphics card.")
+            }
+            Item::Controls => ("Controls", String::new(), "Mouse, keys, and aiming by tilting the controller."),
+            Item::Keys => (
+                "Keys",
+                String::new(),
+                "Opens keys.toml, a text file that says which key or mouse button is which button of the controller.",
             ),
             Item::Tools => (
                 "Tools",
@@ -1071,8 +1131,12 @@ impl App {
                         | Item::Rate
                         | Item::FpsOverlay
                         | Item::Size
+                        | Item::Upscaling
                         | Item::Shadows
                         | Item::Filter
+                        | Item::Mouse
+                        | Item::Gyro
+                        | Item::Buttons
                         | Item::Screen
                         | Item::Volume
                         | Item::Gpu
@@ -1310,9 +1374,13 @@ mod tests {
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 905.0, Item::Rate);
         middle(&mut app, 1200.0, Item::FpsOverlay);
+        app.open(Page::Graphics, Item::Size);
         middle(&mut app, 1200.0, Item::Size);
         middle(&mut app, 905.0, Item::Shadows);
         middle(&mut app, 1200.0, Item::Filter);
+        middle(&mut app, 1200.0, Item::Upscaling);
+        assert!(app.settings.upscaling);
+        app.open(Page::Main, Item::Play);
         middle(&mut app, 1200.0, Item::Screen);
         middle(&mut app, 905.0, Item::Volume);
         middle(&mut app, 1200.0, Item::Language);
@@ -1349,11 +1417,13 @@ mod tests {
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
         go(&mut app, &[Leave]);
         assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Files));
-        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1), Move(1), Change(1)]);
-        assert_eq!(app.settings.language, "spanish");
-        assert_eq!((app.settings.size, app.settings.rate), ([1280, 800], 60));
+        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1)]);
+        assert_eq!((&*app.settings.language, app.settings.rate), ("spanish", 60));
         go(&mut app, &[Move(1), Change(1), Use]);
         assert_eq!((app.items[app.at], app.settings.fps_overlay), (Item::FpsOverlay, FpsOverlay::Detailed));
+        go(&mut app, &[Move(3), Use, Change(1), Move(1), Use, Leave]);
+        assert_eq!((app.settings.size, app.settings.upscaling), ([1280, 800], true));
+        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Graphics));
         go(&mut app, &[Move(99)]);
         assert_eq!(app.items[app.at], Item::Leave);
         std::fs::remove_dir_all(&top).unwrap();
@@ -1423,10 +1493,10 @@ mod tests {
 
     #[test]
     fn all_rows_fit_into_the_menu() {
-        for (steam, page) in [false, true]
-            .into_iter()
-            .flat_map(|s| [Page::Main, Page::Files, Page::Profiles, Page::Tools, Page::Report].map(|p| (s, p)))
-        {
+        for (steam, page) in [false, true].into_iter().flat_map(|s| {
+            [Page::Main, Page::Files, Page::Profiles, Page::Graphics, Page::Controls, Page::Tools, Page::Report]
+                .map(|p| (s, p))
+        }) {
             let all = places(&page.items(steam));
             assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
             let (y, h) = all[all.len() - 1];

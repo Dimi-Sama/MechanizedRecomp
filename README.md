@@ -154,6 +154,9 @@ Without a choice the game looks as on the console.
 | Resolution; the file takes any size from 480x360 to 7680x4320 | `resolution = "1280x800"` | `MECH_SIZE=1280x800` |
 | Sharpness of shadows in percent, 25 to 400 | `shadows = 100` | `MECH_SHADOWS=100` |
 | Texture filter, 1 to 16 | `filtering = 1` | `MECH_ANISOTROPY=1` |
+| Making a small picture larger: `plain`, or `fsr` for sharper edges | `upscaling = "fsr"` | |
+| How far the mouse and motion sensors turn, in percent, 0 for off | `mouse = 100`, `gyro = 0` | |
+| Buttons shown in the game: `auto`, `playstation`, `xbox`, `nintendo`, `deck`, `keyboard` | `buttons = "auto"` | |
 | Language; the USA disc shows English for German and Italian | `language = "french"` | `MECH_LANGUAGE=french` |
 
 Wide pictures show more of the world to the sides, and those of the Steam Deck, 16:10, more above and below. Menus and the display in fights keep
@@ -165,15 +168,21 @@ Gamepads work without setup, in the launcher too, and vibrate as the game asks (
 
 | Pad | Keyboard | Pad | Keyboard |
 |---|---|---|---|
-| Left stick | W A S D | Right stick | I J K L |
+| Left stick | W A S D | Right stick | Mouse, or I J K L |
 | Cross | Space or X | Circle | C or Escape |
 | Square | Z | Triangle | V |
-| L1, R1 | Q, E | L2, R2 | 1, 3 |
-| L3, R3 | F, G | Direction pad | Arrows |
-| Start | Enter | Select | Backspace |
+| L1, R1 | Left and right mouse button, or Q, E | L2, R2 | Left Shift, mouse button 4, or 1, 3 |
+| L3, R3 | Mouse button 5 and the middle one, or F, G | Direction pad | Arrows |
+| Start | Enter | Select | Tab or Backspace |
 
+- **Other keys:** **Controls > Keys** in the launcher opens `keys.toml`. Letters there are places on a QWERTY keyboard, so W A S D is Z Q S D on an AZERTY one, and
+  the game shows them that way.
+- **Mouse:** it belongs to the game in missions, and F8 frees it. In menus, left is Cross, right is Circle, and the wheel goes up and down.
+- **Motion aiming:** off by default, under **Controls**. It works with DualShock 4 and DualSense on Windows and with sensors that Linux knows. For a Steam Deck or anything else
+  under Steam Input, set the gyro to mouse in Steam.
+- **Button pictures** in the game follow what you touched last. Steam Input shows most controllers to games as an Xbox one, so choose yours under **Controls** if needed.
 - **Leave the game:** hold Select and Start (View and Menu on a Steam Deck) for a second.
-- **Resolution while you play:** Select + L3 (View and the left stick on a Steam Deck) or F9 opens a small menu for resolution, shadows and the FPS overlay. Changes show at once and are kept for the next start. The game goes on below it, so pause first.
+- **Resolution while you play:** Select + L3 (View and the left stick on a Steam Deck) or F9 opens a small menu for resolution, upscaling, shadows, motion aiming, the mouse and the FPS overlay. Changes show at once and are kept for the next start. The game goes on below it, so pause first.
 - **Full screen:** F11.
 - **FPS overlay:** choose Off, Simple or Detailed on the launcher's FPS overlay row with the D-pad or mouse. It starts off by default. In game, F10 or Select + R3 cycles through the three modes. Both visible modes show FPS and the slowest frame in the past second. Detailed adds a frame-time graph and draw count.
 - **Typing with a controller:** Cross types, Square deletes, Triangle is the space, L2 the capitals (twice to keep them), L3 signs and accents, L1 and R1 move the

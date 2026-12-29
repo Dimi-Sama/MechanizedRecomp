@@ -49,7 +49,7 @@ pub const LIBRARY: Library = &[
             mem::w32(d, 0);
             return error(NO_DEVICE);
         }
-        let p = *PAD.lock().unwrap();
+        let p = crate::input::seen();
         let pressure = *PRESSURE.lock().unwrap();
         let length = if pressure { 20 } else { 8 };
         mem::bytes(d, 132).fill(0);

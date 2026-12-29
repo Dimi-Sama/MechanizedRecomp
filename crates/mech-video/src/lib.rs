@@ -6,6 +6,7 @@
 
 mod count;
 pub mod fragment;
+mod fsr;
 mod gpu;
 pub mod kept;
 mod late;
@@ -18,15 +19,18 @@ mod recipe;
 pub mod record;
 mod scale;
 pub mod shader;
+mod swap;
 mod target;
 pub mod texture;
 mod transfer;
 pub mod vertex;
 
+pub use fsr::{set_upscaling, upscaling};
 pub use gpu::{Card, Window, cards, faster_than_screen, prefer, window_size};
 pub use panel::{Panel, show_panel};
 pub use picture::{ask_picture, ask_record};
 pub use scale::{Quality, quality, set_quality};
+pub use swap::{Swap, swap_texture};
 pub use target::COPIES_LAST;
 pub use transfer::{Area, Blit};
 
@@ -277,6 +281,9 @@ pub struct Renderer {
     recorded: Option<picture::Record>,
     /// The picture with a panel over it.
     composed: Option<Image>,
+    swapped: swap::Swapped,
+    /// Made when first needed. `Some(None)` if that was not possible.
+    fsr: Option<Option<fsr::Fsr>>,
     fps_panel: Option<Panel>,
     fps_image: Option<Image>,
     fps_changed: bool,
@@ -358,6 +365,8 @@ impl Renderer {
             picture_every: every,
             recorded: None,
             composed: None,
+            swapped: Default::default(),
+            fsr: None,
             fps_panel: None,
             fps_image: None,
             fps_changed: false,
@@ -578,7 +587,9 @@ impl Renderer {
             return Ok(true);
         }
         let start = std::time::Instant::now();
-        let Some(levels) = t.decode(data) else { return Ok(false) };
+        let instead = swap::instead(new).filter(|_| t.shape == Shape::Flat);
+        let other = instead.is_some();
+        let Some(levels) = instead.map(|l| vec![l]).or_else(|| t.decode(data)) else { return Ok(false) };
         self.ready()?;
         if let Some(old) = self.textures.remove(t) {
             self.retire(old);
@@ -586,8 +597,9 @@ impl Renderer {
         let kind = if t.shape == Shape::Volume { vk::ImageType::TYPE_3D } else { vk::ImageType::TYPE_2D };
         let usage =
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
-        let size = [t.width, t.height, t.depth];
-        let mut image = self.gpu.image(kind, format, size, t.levels, t.shape == Shape::Cube, usage)?;
+        let format = if other { vk::Format::R8G8B8A8_UNORM } else { format };
+        let (size, count) = if other { (levels[0].size, 1) } else { ([t.width, t.height, t.depth], t.levels) };
+        let mut image = self.gpu.image(kind, format, size, count, t.shape == Shape::Cube, usage)?;
 
         let total: u64 = levels.iter().map(|l| align(l.data.len() as u64, 16)).sum();
         // Big textures get memory of their own, so that they do not crowd out the frame's vertices.
@@ -725,6 +737,7 @@ impl Renderer {
             self.submit(None)?;
         }
         self.forget_old();
+        self.follow_swaps()?;
         self.take_prepared();
         self.turn_record()
     }
@@ -789,10 +802,11 @@ impl Renderer {
         };
         let w = self.window.as_ref().unwrap();
         let (to, extent, done) = (w.images[n as usize], w.extent, w.done[n as usize]);
-        let main = self.main()?;
         // As large as fits, with the picture's own proportions.
         let k = (extent.width as f32 / size[0] as f32).min(extent.height as f32 / size[1] as f32);
         let (sw, sh) = ((size[0] as f32 * k) as i32, (size[1] as f32 * k) as i32);
+        let (image, size) = self.larger(image, size, [sw as u32, sh as u32])?;
+        let main = self.main()?;
         let (x, y) = ((extent.width as i32 - sw) / 2, (extent.height as i32 - sh) / 2);
         let whole =
             vk::ImageSubresourceRange::default().aspect_mask(vk::ImageAspectFlags::COLOR).level_count(1).layer_count(1);
@@ -822,6 +836,25 @@ impl Renderer {
             self.remake()?;
         }
         Ok(())
+    }
+    /// The picture as large as it is shown, if the player wants that done well. It lies ready to be copied, as before.
+    fn larger(&mut self, image: vk::Image, size: [u32; 2], to: [u32; 2]) -> Result<(vk::Image, [u32; 2])> {
+        if !fsr::wanted(size, to) {
+            return Ok((image, size));
+        }
+        if self.fsr.is_none() {
+            let made = fsr::Fsr::new(&self.gpu);
+            self.fsr = Some(made.map_err(|e| eprintln!("note: pictures are made larger the plain way: {e:#}")).ok());
+        }
+        let Some(Some(f)) = &mut self.fsr else { return Ok((image, size)) };
+        if let Some((images, views)) = f.prepare(&mut self.gpu, [size, to])? {
+            let now = self.now();
+            now.images.extend(images);
+            now.views.extend(views);
+        }
+        let main = self.main()?;
+        let Some(Some(f)) = &self.fsr else { unreachable!("made above") };
+        Ok((f.draw(&self.gpu, main, image), to))
     }
     fn remake(&mut self) -> Result<()> {
         // SAFETY: this thread owns the device's only queue.

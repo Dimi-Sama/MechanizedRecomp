@@ -47,6 +47,11 @@ its source. AGPL-3.0 does (section 13 of both licenses). `tools/ps5/link_title.s
 `crates/mech-mp3` is adapted from nanomp3-core 0.2.0 by Robert B. Langer, a port of minimp3 (CC0) to Rust. It is used under the MIT
 license, whose text is in `crates/mech-mp3/LICENSE-MIT`. What was changed is described at the top of `src/layer3.rs`.
 
+`crates/mech-video/src/fsr.rs` holds the two steps of AMD FidelityFX Super Resolution 1.0, written anew in WGSL after AMD's `ffx_fsr1.h` (MIT license, text in
+`crates/mech-video/LICENSE-FSR`).
+
+The pictures of buttons in `crates/mech-runtime/src/icons.rs` are drawn by this program. No picture from the game or from a maker of controllers is in it.
+
 ## Fonts
 
 `crates/mech-launcher/fonts` holds Michroma and Jura (the game uses Jura too, for its keyboard and questions), unchanged, under the SIL Open Font License 1.1; its text lies beside them.

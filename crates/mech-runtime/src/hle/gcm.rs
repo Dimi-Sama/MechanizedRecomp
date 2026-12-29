@@ -3,7 +3,7 @@
 use super::{Call, Library, sysutil::error};
 use crate::rsx::{self, FLIP, LOCAL, LOCAL_SIZE};
 use crate::{mem, once, stop, thread};
-use std::sync::atomic::{AtomicU32, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock, mpsc};
 use std::time::{Duration, Instant};
 
@@ -372,6 +372,13 @@ pub const LIBRARY: Library = &[
         0
     }),
     ("cellGcmSetFlipMode", |c| {
+        // The game's own function has this call at its end, and what it was asked for is still in the next register: 1 for
+        // the pace of menus and 2 for that of missions. Its title has the pace of missions too, before any menu, and
+        // menus for less than a picture at the very start. Seen in both versions.
+        static MENUS: AtomicBool = AtomicBool::new(false);
+        let pace = c.arg(1);
+        MENUS.fetch_or(pace == 1 && FLIPS.load(Ordering::Relaxed) > 60, Ordering::Relaxed);
+        crate::input::MISSION.store(pace == 2 && MENUS.load(Ordering::Relaxed), Ordering::Relaxed);
         if c.arg(0) != 2 {
             once!("flips always wait for the vertical blank; the program asked for mode {}", c.arg(0));
         }

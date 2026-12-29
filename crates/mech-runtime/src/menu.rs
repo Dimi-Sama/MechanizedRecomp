@@ -5,7 +5,7 @@ use crate::canvas::{CHOSEN, Canvas, DIM, Hold, KEY, LIGHT, WHITE};
 use crate::fps::{self, FpsOverlay};
 use crate::hle::sysutil::{Speech, speech};
 use crate::hle::{choose, osk};
-use crate::{leave, screen, vfs};
+use crate::{aim, leave, screen, vfs};
 use std::sync::Mutex;
 
 const CIRCLE: u16 = 1 << 5;
@@ -18,7 +18,10 @@ const LEFT: u16 = 1 << 15;
 pub const CHORD: u16 = 1 << 8 | 1 << 9;
 
 const SHADOWS: [u32; 5] = [50, 100, 150, 200, 300];
-const ROWS: usize = 4;
+/// The mouse is the last one, and a console has none.
+const ROWS: usize = if cfg!(feature = "desktop") { 7 } else { 6 };
+/// How far a move turns, in percent.
+const TURNS: [u32; 9] = [0, 25, 50, 75, 100, 150, 200, 300, 400];
 /// What the next start will speak, if the player chose it. The program asks for its language only once.
 static LATER: Mutex<Option<Speech>> = Mutex::new(None);
 
@@ -28,13 +31,24 @@ pub struct Chosen {
     pub picture: [u32; 2],
     pub shadows: u32,
     pub fps_overlay: FpsOverlay,
+    pub gyro: u32,
+    pub upscaling: bool,
+    pub mouse: u32,
     language: Speech,
 }
 impl Chosen {
     fn now() -> Chosen {
         let q = mech_video::quality();
         let language = LATER.lock().unwrap().unwrap_or_else(speech);
-        Chosen { picture: q.picture, shadows: q.shadows, fps_overlay: fps::mode(), language }
+        Chosen {
+            picture: q.picture,
+            shadows: q.shadows,
+            fps_overlay: fps::mode(),
+            gyro: aim::gyro(),
+            upscaling: mech_video::upscaling(),
+            mouse: aim::mouse(),
+            language,
+        }
     }
     /// As in `Options::language`, for the next start.
     pub fn language(&self) -> &'static str {
@@ -47,6 +61,9 @@ impl Chosen {
             0 => Chosen { picture: next(sizes, self.picture, up, |s| s[1]), ..self },
             1 => Chosen { shadows: next(&SHADOWS, self.shadows, up, |s| *s), ..self },
             2 => Chosen { fps_overlay: next(&FpsOverlay::ALL, self.fps_overlay, up, |m| *m as u32), ..self },
+            4 => Chosen { gyro: next(&TURNS, self.gyro, up, |n| *n), ..self },
+            5 => Chosen { upscaling: up, ..self },
+            6 => Chosen { mouse: next(&TURNS, self.mouse, up, |n| *n), ..self },
             _ => Chosen { language: next(languages(), self.language, up, |l| *l as u32), ..self },
         }
     }
@@ -120,7 +137,11 @@ pub fn pressed(buttons: u16) {
         let q = mech_video::quality();
         if (new.picture, new.shadows) != (old.picture, old.shadows) {
             mech_video::set_quality(mech_video::Quality { picture: new.picture, shadows: new.shadows, ..q });
+            #[cfg(feature = "desktop")]
+            crate::icons::resized();
         }
+        aim::set(new.mouse, new.gyro);
+        mech_video::set_upscaling(new.upscaling);
         fps::choose(new.fps_overlay);
         if new.language != old.language {
             *LATER.lock().unwrap() = Some(new.language);
@@ -132,36 +153,41 @@ pub fn pressed(buttons: u16) {
 fn draw(row: usize, now: &Chosen) -> Canvas {
     let (names, modes, [done, later]) = match speech() {
         Speech::English => (
-            ["Resolution", "Shadows", "FPS overlay", "Language"],
+            ["Resolution", "Shadows", "FPS overlay", "Language", "Motion aiming", "Upscaling", "Mouse"],
             ["Off", "Simple", "Detailed"],
             ["Done", "Language: at the next start"],
         ),
         Speech::French => (
-            ["Résolution", "Ombres", "Compteur FPS", "Langue"],
+            ["Résolution", "Ombres", "Compteur FPS", "Langue", "Visée gyro", "Agrandissement", "Souris"],
             ["Non", "Simple", "Détaillé"],
             ["Terminé", "Langue : au prochain lancement"],
         ),
         Speech::Spanish => (
-            ["Resolución", "Sombras", "Contador FPS", "Idioma"],
+            ["Resolución", "Sombras", "Contador FPS", "Idioma", "Giroscopio", "Ampliación", "Ratón"],
             ["No", "Simple", "Detallado"],
             ["Listo", "Idioma: en el próximo inicio"],
         ),
         Speech::German => (
-            ["Auflösung", "Schatten", "FPS-Anzeige", "Sprache"],
+            ["Auflösung", "Schatten", "FPS-Anzeige", "Sprache", "Bewegung", "Vergrößern", "Maus"],
             ["Aus", "Einfach", "Genau"],
             ["Fertig", "Sprache: beim nächsten Start"],
         ),
         Speech::Italian => (
-            ["Risoluzione", "Ombre", "Contatore FPS", "Lingua"],
+            ["Risoluzione", "Ombre", "Contatore FPS", "Lingua", "Giroscopio", "Ingrandimento", "Mouse"],
             ["No", "Semplice", "Dettagliato"],
             ["Fatto", "Lingua: al prossimo avvio"],
         ),
     };
     let [w, h] = now.picture;
     let mode = modes[now.fps_overlay as usize].into();
-    let values = [format!("{w}x{h}"), format!("{} %", now.shadows), mode, now.language.own_name().into()];
-    let mut c = Canvas::new([460, 192]);
-    for (n, (name, value)) in names.into_iter().zip(&values).enumerate() {
+    let turns = |n: u32| if n == 0 { modes[0].into() } else { format!("{n} %") };
+    let language = now.language.own_name().into();
+    let larger = if now.upscaling { "FSR 1".into() } else { modes[0].into() };
+    let values =
+        [format!("{w}x{h}"), format!("{} %", now.shadows), mode, language, turns(now.gyro), larger, turns(now.mouse)];
+    let last = 32 + ROWS as u32 * 34;
+    let mut c = Canvas::new([460, last + 24]);
+    for (n, (name, value)) in names.into_iter().zip(&values).take(ROWS).enumerate() {
         let y = 26 + n as u32 * 34;
         let ink = if n == row { WHITE } else { DIM };
         if n == row {
@@ -172,10 +198,10 @@ fn draw(row: usize, now: &Chosen) -> Canvas {
         c.write([22, y], Hold::Left, 20, name, ink);
         c.write([336, y], Hold::Middle, 20, value, ink);
     }
-    c.button([30, 168], 1, LIGHT);
-    c.write([50, 168], Hold::Left, 18, done, LIGHT);
+    c.button([30, last], 1, LIGHT);
+    c.write([50, last], Hold::Left, 18, done, LIGHT);
     if now.language != speech() {
-        c.write([446, 168], Hold::Right, 16, later, CHOSEN);
+        c.write([446, last], Hold::Right, 16, later, CHOSEN);
     }
     c
 }
@@ -188,7 +214,15 @@ mod tests {
     fn values_change_one_by_one_and_stop_at_the_ends() {
         let sizes = screen::sizes([3840, 2160]);
         let language = Speech::English;
-        let four_k = Chosen { picture: [3840, 2160], shadows: 100, fps_overlay: FpsOverlay::Off, language };
+        let four_k = Chosen {
+            picture: [3840, 2160],
+            shadows: 100,
+            fps_overlay: FpsOverlay::Off,
+            gyro: 0,
+            upscaling: false,
+            mouse: 100,
+            language,
+        };
         assert_eq!(four_k.step(0, true, &sizes), four_k);
         let less = four_k.step(0, false, &sizes);
         assert_eq!(less.picture, [3200, 1800]);
@@ -200,6 +234,7 @@ mod tests {
         assert_eq!(four_k.step(1, true, &sizes).shadows, 150);
         assert_eq!(four_k.step(2, true, &sizes).fps_overlay, FpsOverlay::Simple);
         assert_eq!(four_k.step(2, false, &sizes), four_k);
+        assert_eq!((four_k.step(4, true, &sizes).gyro, four_k.step(6, false, &sizes).mouse), (25, 75));
         assert_eq!(four_k.step(3, true, &sizes).language(), "french");
     }
 
@@ -209,6 +244,9 @@ mod tests {
             picture: [7680, 4320],
             shadows: 300,
             fps_overlay: FpsOverlay::Detailed,
+            gyro: 400,
+            upscaling: true,
+            mouse: 0,
             language: Speech::Italian,
         };
         for row in 0..ROWS {

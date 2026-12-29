@@ -2,14 +2,19 @@
 
 use crate::hle::io::{PAD, Pad};
 use crate::hle::{choose, osk};
-use crate::{leave, menu, rumble, search, thread};
-use std::sync::Mutex;
-use std::time::Duration;
 #[cfg(feature = "desktop")]
-use winit::keyboard::KeyCode;
+use crate::icons::{self, Look};
+#[cfg(feature = "desktop")]
+use crate::keys::{Does, Key, Keys};
+use crate::{aim, leave, menu, rumble, search, thread};
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+#[cfg(feature = "desktop")]
+use std::sync::atomic::Ordering::Relaxed;
+use std::time::Duration;
 
 /// Bits of `Pad::buttons`.
-const NAMES: [(&str, u16); 16] = [
+pub const NAMES: [(&str, u16); 16] = [
     ("l2", 0),
     ("r2", 1),
     ("l1", 2),
@@ -28,8 +33,14 @@ const NAMES: [(&str, u16); 16] = [
     ("left", 15),
 ];
 
+/// Names of `Pad::sticks`.
+pub const STICKS: [&str; 4] = ["rx", "ry", "lx", "ly"];
+
+/// The game has a mission on the screen and not a menu, as far as it says.
+pub static MISSION: AtomicBool = AtomicBool::new(false);
+
 const MIDDLE: Pad = Pad { buttons: 0, sticks: [128; 4] };
-/// Keyboard, gamepad, and `MECH_INPUT`.
+/// Keyboard and mouse, gamepad, and `MECH_INPUT`.
 static SOURCES: Mutex<[Pad; 3]> = Mutex::new([MIDDLE; 3]);
 
 /// All of them as one.
@@ -62,6 +73,25 @@ fn update(n: usize, change: impl FnOnce(&mut Pad)) {
         _ => menu::pressed,
     };
     *PAD.lock().unwrap() = HELD.lock().unwrap().filter(all, leaving || choosing || typing || changing, entry);
+}
+
+/// True while something of ours lies over the picture and has the buttons.
+pub fn covered() -> bool {
+    leave::asking() || choose::open() || osk::open() || menu::open()
+}
+/// What the program sees when it asks.
+pub fn seen() -> Pad {
+    let mut p = *PAD.lock().unwrap();
+    if covered() {
+        aim::forget();
+        return p;
+    }
+    let turn = aim::stick();
+    // A thumb on the stick comes first, but a stick that only rests a little beside its middle does not count.
+    if turn != [128; 2] && p.sticks[..2].iter().all(|v| v.abs_diff(128) < 40) {
+        p.sticks[..2].copy_from_slice(&turn);
+    }
+    p
 }
 
 /// The buttons that are down now, also those that the program does not see.
@@ -108,53 +138,68 @@ impl Held {
     }
 }
 
+/// Which keys are down, and what each of them did then.
 #[cfg(feature = "desktop")]
-pub fn key(code: KeyCode, down: bool) {
-    use KeyCode as K;
-    let button = |bit: u16| update(0, |p| if down { p.buttons |= 1 << bit } else { p.buttons &= !(1 << bit) });
-    let stick = |n: usize, v: u8| {
-        update(0, |p| {
-            if down {
-                p.sticks[n] = v
-            } else if p.sticks[n] == v {
-                p.sticks[n] = 128
-            }
-        })
-    };
-    match code {
-        K::KeyQ => button(2),
-        K::KeyE => button(3),
-        K::Digit1 => button(0),
-        K::Digit3 => button(1),
-        K::KeyV => button(4),
-        K::KeyC | K::Escape => button(5),
-        K::Space | K::KeyX => button(6),
-        K::KeyZ => button(7),
-        K::Backspace => button(8),
-        K::KeyF => button(9),
-        K::KeyG => button(10),
-        K::Enter => button(11),
-        K::ArrowUp => button(12),
-        K::ArrowRight => button(13),
-        K::ArrowDown => button(14),
-        K::ArrowLeft => button(15),
-        K::KeyA => stick(2, 0),
-        K::KeyD => stick(2, 255),
-        K::KeyW => stick(3, 0),
-        K::KeyS => stick(3, 255),
-        K::KeyJ => stick(0, 0),
-        K::KeyL => stick(0, 255),
-        K::KeyI => stick(1, 0),
-        K::KeyK => stick(1, 255),
-        _ => {}
+static KEYS_HELD: Mutex<Vec<(Key, Does)>> = Mutex::new(Vec::new());
+/// A key or mouse button went down or up.
+#[cfg(feature = "desktop")]
+pub fn key(key: Key, down: bool) {
+    let mut held = KEYS_HELD.lock().unwrap();
+    // What it did when it went down is what ends, also when a mission has begun since.
+    let before = held.iter().position(|h| h.0 == key).map(|n| held.swap_remove(n).1);
+    let Some(does) = before.or_else(|| keys().of(key, MISSION.load(Relaxed))) else { return };
+    if down {
+        icons::touched(Look::Keyboard);
+        held.push((key, does));
+    } else if held.iter().any(|h| h.1 == does) {
+        // Another key for the same is still down.
+        return;
     }
+    update(0, |p| match does {
+        Does::Button(bit) if down => p.buttons |= 1 << bit,
+        Does::Button(bit) => p.buttons &= !(1 << bit),
+        Does::Stick(n, v) if down => p.sticks[n] = v,
+        Does::Stick(n, v) if p.sticks[n] == v => p.sticks[n] = 128,
+        Does::Stick(..) => {}
+    });
+}
+#[cfg(feature = "desktop")]
+static KEYS: std::sync::OnceLock<Keys> = std::sync::OnceLock::new();
+#[cfg(feature = "desktop")]
+/// The key that a button or a push of a stick has, by its name on this keyboard.
+#[cfg(feature = "desktop")]
+pub fn key_of(name: &str) -> Option<String> {
+    keys().name_of(name)
+}
+#[cfg(feature = "desktop")]
+fn keys() -> &'static Keys {
+    KEYS.get_or_init(|| Keys::load(crate::vfs::data()))
+}
+/// One step of the wheel. The program would miss a button that is let go at once.
+#[cfg(feature = "desktop")]
+pub fn wheel(up: bool) {
+    static STEPS: std::sync::LazyLock<std::sync::mpsc::Sender<bool>> = std::sync::LazyLock::new(|| {
+        let (to, from) = std::sync::mpsc::channel();
+        let press = move || {
+            for up in from {
+                let k = if up { Key::WheelUp } else { Key::WheelDown };
+                key(k, true);
+                std::thread::sleep(Duration::from_millis(50));
+                key(k, false);
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        };
+        std::thread::Builder::new().name("wheel".into()).spawn(press).expect("host thread");
+        to
+    });
+    let _ = STEPS.send(up);
 }
 
 /// Bits for names like `up+cross`; sticks as `lx-`, `lx+`, `ly-`, ... for a full push.
 fn parse(names: &str) -> Pad {
     let mut pad = MIDDLE;
     for name in names.split('&').flat_map(|n| if n.ends_with('+') { vec![n] } else { n.split('+').collect() }) {
-        let stick = ["rx", "ry", "lx", "ly"].iter().position(|s| name.starts_with(s));
+        let stick = STICKS.iter().position(|s| name.starts_with(s));
         if let Some(n) = NAMES.iter().find(|n| n.0 == name) {
             pad.buttons |= 1 << n.1;
         } else if let Some(n) = stick {
@@ -202,6 +247,29 @@ fn follow(path: &str) {
                     press(names, number(2, 0.12));
                     std::thread::sleep(Duration::from_millis(80));
                 }
+                // Holds a stick: `stick rx 150 0.5`, or `both` ways of the right one.
+                ["stick", name, ..] => {
+                    let held = |s: &str| s == name || (name == "both" && s.starts_with('r'));
+                    let set = |v: u8| {
+                        let ways = (0..4).filter(|n| held(STICKS[*n]));
+                        ways.for_each(|n| update(2, |p| p.sticks[n] = v));
+                    };
+                    set(number(2, 128.0) as u8);
+                    std::thread::sleep(Duration::from_secs_f64(number(3, 1.0).clamp(0.0, 600.0)));
+                    set(128);
+                }
+                // Whose buttons the game shows: `buttons xbox`.
+                #[cfg(feature = "desktop")]
+                ["buttons", name] => icons::choose(name),
+                // As if the mouse moved: counts to the right and down, in so many steps of 8 ms.
+                #[cfg(feature = "desktop")]
+                ["mouse", ..] => {
+                    let steps = number(3, 25.0).max(1.0);
+                    for _ in 0..steps as u32 {
+                        aim::moved([number(1, 0.0) / steps, number(2, 0.0) / steps]);
+                        std::thread::sleep(Duration::from_millis(8));
+                    }
+                }
                 ["wait", ..] => std::thread::sleep(Duration::from_secs_f64(number(1, 1.0).clamp(0.0, 600.0))),
                 // Steadier than a time when the computer is busy.
                 ["pictures", n] => {
@@ -212,9 +280,10 @@ fn follow(path: &str) {
                     }
                 }
                 ["say", what] => eprintln!(
-                    "{what}: {:.3} s, {} pictures",
+                    "{what}: {:.3} s, {} pictures, {}",
                     thread::since_boot().as_secs_f64(),
-                    crate::hle::gcm::FLIPS.load(std::sync::atomic::Ordering::Relaxed)
+                    crate::hle::gcm::FLIPS.load(std::sync::atomic::Ordering::Relaxed),
+                    if MISSION.load(std::sync::atomic::Ordering::Relaxed) { "mission" } else { "menu" }
                 ),
                 ["shot", name] => mech_video::ask_picture(name.into()),
                 ["frame", folder] => mech_video::ask_record(folder.into()),
@@ -228,7 +297,9 @@ fn follow(path: &str) {
                 ["size", w, h, ..] => {
                     let size = crate::screen::parse_size(&format!("{w}x{h}"));
                     let q = mech_video::quality();
-                    mech_video::set_quality(mech_video::Quality { picture: size.unwrap_or(q.picture), ..q })
+                    mech_video::set_quality(mech_video::Quality { picture: size.unwrap_or(q.picture), ..q });
+                    #[cfg(feature = "desktop")]
+                    icons::resized();
                 }
                 ["shadows", ..] => mech_video::set_quality(mech_video::Quality {
                     shadows: number(1, 100.0).clamp(25.0, 400.0) as u32,
@@ -306,6 +377,8 @@ fn gamepads() {
     };
     // Each by itself, so that one which lies on the table does not let go what is held on another.
     let mut all: Vec<(gilrs::GamepadId, Pad)> = Vec::new();
+    let first = g.gamepads().next().map(|(_, p)| icons::of_maker(p.vendor_id()));
+    icons::touched(first.unwrap_or(Look::Keyboard));
     loop {
         let Some(e) = g.next_event_blocking(None) else { continue };
         use gilrs::{Axis, Button as B};
@@ -344,6 +417,7 @@ fn gamepads() {
         if gone {
             rumble::gone(e.id);
         } else if touched {
+            icons::touched(icons::of_maker(g.gamepad(e.id).vendor_id()));
             rumble::held(&mut g, e.id);
         }
         all.retain(|p| p.0 != e.id);
@@ -363,6 +437,7 @@ fn gamepads() {
 /// No key is down any more.
 #[cfg(feature = "desktop")]
 pub fn let_go() {
+    KEYS_HELD.lock().unwrap().clear();
     update(0, |p| *p = MIDDLE);
 }
 
@@ -377,6 +452,8 @@ fn begin() {
     };
     #[cfg(any(mech_ps5, feature = "desktop"))]
     spawn("gamepads", Box::new(gamepads));
+    #[cfg(feature = "desktop")]
+    spawn("motion sensors", Box::new(crate::gyro::follow));
     spawn("leaving", Box::new(leave::watch));
     if let Ok(text) = std::env::var("MECH_INPUT") {
         spawn("input script", Box::new(move || script(&text)));

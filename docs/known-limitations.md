@@ -23,6 +23,10 @@
   for a minute and ended as won by an event sent into the game, so nobody knows yet whether each can be played through.
 - Movies: only what the 25 on the disc use is written (progressive MPEG-2, sound without compression). Only the ones of the
   tutorial and the prologue have been seen where they belong.
+- Mouse and motion sensors move the game's right stick. The game turns by at most about 67 degrees per second with the first machine, so quick moves are cut short.
+- Motion aiming was written after documents and has not been tried with a real controller, on no system. Neither have the button pictures with a Nintendo one.
+- Button pictures are replaced in the game's one small texture of them, which is the same in the USA and the European version. Pictures of buttons anywhere else, if there are any, stay those of the console.
+- There is no DLSS and no FSR 2 or later. They need to know how each pixel moved, which this game does not tell, and DLSS is a closed library.
 - No online play, voice, microphone or camera.
 - Indices and vertices inside the command stream, clears of single colour channels and stencil values in packed depth are
   missing. Each prints a note the first time the game asks for it.

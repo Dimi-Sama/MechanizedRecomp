@@ -53,6 +53,8 @@ pub(crate) fn sizes(picture: [u32; 2]) -> Vec<[u32; 2]> {
 /// Before anything is drawn.
 pub(crate) fn start() {
     mech_video::set_quality(wanted());
+    #[cfg(feature = "desktop")]
+    crate::icons::resized();
 }
 
 #[cfg(test)]
