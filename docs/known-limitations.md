@@ -80,7 +80,7 @@
 
 ## Tools and code
 
-- Decrypting `EBOOT.BIN` and the SDATA files is left to the player's own RPCS3, which the launcher starts, or to other tools.
+- Decrypting `EBOOT.BIN` and the SDATA files is left to the player's own RPCS3, which the launcher starts, to one that the launcher downloads if asked, or to other tools.
 - `mech recompile` writes raw code for measuring size. It has no header and cannot be loaded.
 - `lwarx`/`stwcx.` are only checked on one thread. `mftb` and system calls are not covered by `mech check`.
 - Random states reach the end of about 40 % of functions. For the rest, only their single instructions are checked.

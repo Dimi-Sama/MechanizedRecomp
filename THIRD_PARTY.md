@@ -10,7 +10,7 @@ permissive license that agrees with it.
 | MIT OR Apache-2.0 (any spelling, also with others as a further choice) | 262 |
 | MIT | 75 |
 | Apache-2.0 WITH LLVM-exception | 15: cranelift-assembler-x64, cranelift-assembler-x64-meta, cranelift-bforest, cranelift-bitset, cranelift-codegen, cranelift-codegen-meta, cranelift-codegen-shared, cranelift-control, cranelift-entity, cranelift-frontend, cranelift-isle, cranelift-srcgen, regalloc2, target-lexicon, wasmtime-internal-core |
-| Apache-2.0 | 15: ab_glyph, ab_glyph_rasterizer, codespan-reporting, cpal, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, owned_ttf_parser, spirv, unicode-general-category, winit |
+| Apache-2.0 | 17: lzma-rust2, sevenz-rust2, ab_glyph, ab_glyph_rasterizer, codespan-reporting, cpal, gethostname, gl_generator, glutin, glutin_egl_sys, glutin_glx_sys, glutin_wgl_sys, khronos_api, owned_ttf_parser, spirv, unicode-general-category, winit |
 | Unicode-3.0 | 4: yoke, yoke-derive, zerofrom, zerofrom-derive |
 | Zlib | 4: foldhash, foldhash, slotmap, zlib-rs |
 | ISC | 3: inotify, inotify-sys, libloading |
@@ -73,4 +73,5 @@ matches an import of this game were kept. No code came with them.
 ## Tools used, not included
 
 RPCS3 0.0.44-20782 (GPL-2.0) decrypted the executables, and runs the game to compare pictures. No code was taken from it.
+If the player asks for it, the launcher downloads one build of RPCS3 from https://github.com/RPCS3, starts it as a program of its own and deletes it. It is in no archive of ours.
 Capstone 5.0.7 (BSD) checked the decoder.

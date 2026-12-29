@@ -1090,3 +1090,5 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 - What the hand moves is owed to the game as time of a full stick and paid with the next pictures, 0.12 s at most.
 - All buttons are in one texture, 256x128, DXT5, known by its digest. `mech-video/src/swap.rs` shows another picture for such a digest; `icons.rs` draws it, as sharp as the picture is.
 - FSR 1: both steps in WGSL after AMD's header. A test draws a slanted edge larger and compares it with the exact one.
+- The launcher can download RPCS3 for a player who has none (`fetch.rs`): one build with a fixed checksum, by the system's curl. Tried on Windows 11 and a Steam Deck with
+  `cargo test -p mech-launcher downloads -- --ignored`: files decrypted, nothing left. RPCS3 does not run from a folder for temporary files.

@@ -4,6 +4,8 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## Not released yet
 
+- **No RPCS3? The launcher gets it.** Under **Decrypted files**, "Make them with RPCS3" downloads it from its project's GitHub page if you have none (36 MB on Windows, 84 MB on
+  Linux), decrypts the files and removes it again. Nothing is downloaded without that click. An RPCS3 in a downloads folder with a name in another language is found now too.
 - **Mouse and keyboard:** the mouse aims in missions, and its buttons fire. In menus, left is Cross, right is Circle, and the wheel goes up and down. All
   keys can be changed in `keys.toml` (launcher: **Controls > Keys**). The game turns no faster than its machine can, so a very quick move is cut short.
 - **Motion aiming,** off by default: DualShock 4 and DualSense on Windows, and controllers whose sensors Linux knows. With Steam Input, set the sensors to mouse instead.

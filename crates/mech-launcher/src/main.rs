@@ -6,6 +6,7 @@
 
 mod browse;
 mod decrypt;
+mod fetch;
 mod look;
 mod output;
 mod pad;

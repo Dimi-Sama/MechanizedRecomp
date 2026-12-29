@@ -19,7 +19,7 @@ fn find(disc: &Path, files: &Path, data: &Path, version: Version) -> Result<Decr
         }
     }
     let rpcs3 = decrypt::in_folder(files).or_else(decrypt::find);
-    let rpcs3 = rpcs3.ok_or("RPCS3 was not found. Go to Decrypted files on the first page, and choose its folder.")?;
+    let rpcs3 = rpcs3.ok_or("RPCS3 was not found. Go to Decrypted files on the first page, which can download it.")?;
     check_decrypted(&decrypt::make(&rpcs3, disc, data)?)
 }
 

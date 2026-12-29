@@ -77,8 +77,8 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 7 GB: 6 for the disc image, and some for caches. Nothing is installed from it: the game reads the image itself.
 - Your own **decrypted disc image** (`.iso`), USA or European version. **It is the only game file you have to provide.**
-- [RPCS3](https://rpcs3.net), for one step before the first start: it decrypts three files from your disc image. It needs no PlayStation 3
-  firmware for that, and playing does not need RPCS3.
+- For one step before the first start, [RPCS3](https://rpcs3.net) decrypts three files from your disc image. If you do not have it, the launcher can download
+  it for that and remove it afterwards. No PlayStation 3 firmware is needed, and playing does not need RPCS3.
 
 This project holds no keys, and cannot give you a disc image or tell you where to get one. Please do not ask for it in issues.
 
@@ -95,7 +95,8 @@ On Linux and the Steam Deck you can take the `.AppImage` instead: one file, noth
 **Start** `MechanizedRecomp` (`target/release/MechanizedRecomp` if you built it), then:
 
 1. Choose your disc image.
-2. Take **Decrypted files > Make them with RPCS3**. This is needed once.
+2. Take **Decrypted files > Make them with RPCS3**. This is needed once. Without RPCS3 on your computer, the row says **Download it**: the launcher then gets it from its project's
+   GitHub page, checks it, uses it and removes it.
 3. Take **Sortie**.
 
 The first start compiles the game, which took 22 seconds

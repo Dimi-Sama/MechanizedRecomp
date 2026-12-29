@@ -19,8 +19,14 @@ const LONGEST: Duration = Duration::from_secs(120);
 pub struct Rpcs3 {
     /// `None` for the Flatpak.
     program: Option<PathBuf>,
+    /// Where it keeps its own things, if not at the usual place.
+    keeps: Option<PathBuf>,
 }
 impl Rpcs3 {
+    /// It leaves nothing outside of this folder. On Windows it never does.
+    pub fn alone(self, folder: &Path) -> Rpcs3 {
+        Rpcs3 { keeps: Some(folder.into()), ..self }
+    }
     pub fn name(&self) -> String {
         self.program.as_ref().map_or_else(|| "Flatpak".into(), |p| p.display().to_string())
     }
@@ -45,7 +51,19 @@ pub fn in_folder(folder: &Path) -> Option<Rpcs3> {
         std::fs::read_dir(folder).ok()?.flatten().map(|e| e.path()).filter(|p| is_program(p)).collect();
     all.sort();
     let program = all.pop()?;
-    Some(Rpcs3 { program: Some(program) })
+    Some(Rpcs3 { program: Some(program), keeps: None })
+}
+
+/// Folders that have another name in every language, as `~/.config/user-dirs.dirs` has them.
+fn named_folders(text: &str, home: &Path) -> Vec<PathBuf> {
+    let line = |l: &str| {
+        let (name, folder) = l.trim().split_once('=')?;
+        let folder = folder.trim_matches('"');
+        ["XDG_DOWNLOAD_DIR", "XDG_DESKTOP_DIR", "XDG_DOCUMENTS_DIR"]
+            .contains(&name)
+            .then(|| folder.strip_prefix("$HOME/").map_or_else(|| PathBuf::from(folder), |f| home.join(f)))
+    };
+    text.lines().filter_map(line).collect()
 }
 
 /// Looks where people usually put it.
@@ -54,6 +72,10 @@ pub fn find() -> Option<Rpcs3> {
     let home = home();
     for f in ["", "Downloads", "Desktop", "Documents", "Games", "Emulators", "Applications", ".local/bin"] {
         places.extend(home.as_ref().map(|h| h.join(f)));
+    }
+    if let Some(h) = home.as_ref().filter(|_| !cfg!(windows)) {
+        let text = std::fs::read_to_string(h.join(".config/user-dirs.dirs"));
+        places.extend(named_folders(&text.unwrap_or_default(), h));
     }
     if cfg!(windows) {
         for name in ["LOCALAPPDATA", "ProgramFiles", "ProgramFiles(x86)"] {
@@ -68,7 +90,7 @@ pub fn find() -> Option<Rpcs3> {
     }
     places.iter().find_map(|p| find_below(p)).or_else(|| {
         let own = home?.join(".var/app").join(FLATPAK);
-        (!cfg!(windows) && own.is_dir()).then_some(Rpcs3 { program: None })
+        (!cfg!(windows) && own.is_dir()).then_some(Rpcs3 { program: None, keeps: None })
     })
 }
 /// In the folder itself, or in one below it that is called after it.
@@ -141,6 +163,24 @@ fn run(rpcs3: &Rpcs3, work: &Path, names: &[String]) -> Result<(), String> {
         // It takes one file for each of these.
         c.arg("--decrypt").arg(work.join(n));
     }
+    if let Some(folder) = &rpcs3.keeps {
+        for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
+            c.env(name, folder);
+        }
+    }
+    #[cfg(unix)]
+    if let Some(p) = &rpcs3.program {
+        use std::os::unix::fs::PermissionsExt;
+        // Browsers save an AppImage as a file that cannot be started. And without FUSE it has to unpack itself.
+        if let Ok(m) = std::fs::metadata(p)
+            && m.permissions().mode() & 0o100 == 0
+        {
+            let _ = std::fs::set_permissions(p, PermissionsExt::from_mode(m.permissions().mode() | 0o100));
+        }
+        if !Path::new("/dev/fuse").exists() {
+            c.env("APPIMAGE_EXTRACT_AND_RUN", "1");
+        }
+    }
     let c = c.current_dir(work).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     let mut child = c.spawn().map_err(|e| format!("RPCS3 does not start: {e}"))?;
     let begin = Instant::now();
@@ -162,6 +202,13 @@ fn run(rpcs3: &Rpcs3, work: &Path, names: &[String]) -> Result<(), String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_have_names_in_other_languages() {
+        let text = "# made by a program\nXDG_DESKTOP_DIR=\"$HOME/Bureau\"\nXDG_MUSIC_DIR=\"$HOME/Musique\"\nXDG_DOWNLOAD_DIR=\"/big/Téléchargements\"\n";
+        let want = [Path::new("/home/me/Bureau"), Path::new("/big/Téléchargements")];
+        assert_eq!(named_folders(text, Path::new("/home/me")), want);
+    }
 
     #[test]
     fn finds_it_in_a_folder_and_says_what_is_missing() {

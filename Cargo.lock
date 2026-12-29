@@ -1593,6 +1593,12 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "5d15f86d12da44cd8d4ec3c73984537eb7f4cadcb9776a575a0a8a05ca11005c"
 
 [[package]]
+name = "lzma-rust2"
+version = "0.27.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "20067898f0c218545f6e00c366a15d9e266ef4214de13dd68923f4d57a62ce9f"
+
+[[package]]
 name = "mach2"
 version = "0.6.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1615,7 +1621,7 @@ dependencies = [
 
 [[package]]
 name = "mech-analysis"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "mech-elf",
  "mech-ppu",
@@ -1625,14 +1631,14 @@ dependencies = [
 
 [[package]]
 name = "mech-cache"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-cli"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1650,7 +1656,7 @@ dependencies = [
 
 [[package]]
 name = "mech-codegen"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "cranelift-codegen",
@@ -1669,7 +1675,7 @@ dependencies = [
 
 [[package]]
 name = "mech-disc"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -1678,7 +1684,7 @@ dependencies = [
 
 [[package]]
 name = "mech-elf"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "serde",
@@ -1687,7 +1693,7 @@ dependencies = [
 
 [[package]]
 name = "mech-launcher"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "eframe",
@@ -1698,6 +1704,7 @@ dependencies = [
  "mech-video",
  "png",
  "rfd",
+ "sevenz-rust2",
  "sha2",
  "toml",
  "windows-sys 0.61.2",
@@ -1706,7 +1713,7 @@ dependencies = [
 
 [[package]]
 name = "mech-memory"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "libc",
@@ -1716,22 +1723,22 @@ dependencies = [
 
 [[package]]
 name = "mech-movie"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
 ]
 
 [[package]]
 name = "mech-mp3"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "mech-ppu"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "mech-runtime"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "ab_glyph",
  "anyhow",
@@ -1756,11 +1763,11 @@ dependencies = [
 
 [[package]]
 name = "mech-spu"
-version = "0.1.2"
+version = "0.1.3"
 
 [[package]]
 name = "mech-validation"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "mech-analysis",
@@ -1774,7 +1781,7 @@ dependencies = [
 
 [[package]]
 name = "mech-video"
-version = "0.1.2"
+version = "0.1.3"
 dependencies = [
  "anyhow",
  "ash",
@@ -2897,6 +2904,18 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "9c187e0a369471c550af028cba56d4f4fa2a489ad28151ae95a4d340a2a8b782"
 dependencies = [
  "serde_core",
+]
+
+[[package]]
+name = "sevenz-rust2"
+version = "0.30.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "efc3f083f72b3e6eb599b32659a3fad0297d5b0eb36ba219c56c7143c3fc768d"
+dependencies = [
+ "crc32fast",
+ "js-sys",
+ "lzma-rust2",
+ "wasm-bindgen",
 ]
 
 [[package]]

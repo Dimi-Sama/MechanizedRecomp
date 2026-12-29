@@ -2,6 +2,7 @@
 
 use crate::browse::{Browser, Entry, Want};
 use crate::decrypt::{self, Rpcs3};
+use crate::fetch;
 use crate::files::{Decrypted, Version, check_decrypted, check_disc};
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
 use crate::profiles::{self, Profile};
@@ -66,6 +67,13 @@ enum Item {
     Web,
     Back,
 }
+
+/// The number is [`fetch::MEGABYTES`].
+const NO_RPCS3: &str = if cfg!(windows) {
+    "No RPCS3 here. This gets it from its project's GitHub page (36 MB), decrypts the files, and removes it again."
+} else {
+    "No RPCS3 here. This gets it from its project's GitHub page (84 MB), decrypts the files, and removes it again."
+};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
@@ -435,15 +443,24 @@ impl App {
             Ok(Done { say, new: None, files: None, show: Some(file) })
         });
     }
-    /// Lets the player's RPCS3 decrypt what the game needs.
-    fn decrypt(&mut self, ctx: &egui::Context, rpcs3: Rpcs3) {
+    /// Lets the player's RPCS3 decrypt what the game needs, or one that is downloaded for that.
+    fn decrypt(&mut self, ctx: &egui::Context, rpcs3: Option<Rpcs3>) {
         if !self.disc.good() {
             self.trouble = Some("Choose your disc image first.".into());
             return;
         }
-        let (disc, data) = (self.settings.disc.clone(), self.data.clone());
+        let (disc, data, percent) = (self.settings.disc.clone(), self.data.clone(), self.percent.clone());
         self.work(ctx, move || {
-            let made = decrypt::make(&rpcs3, &disc, &data)?;
+            let made = match rpcs3 {
+                Some(r) => decrypt::make(&r, &disc, &data),
+                None => {
+                    let made = fetch::make(&disc, &data, &|part| {
+                        percent.store((part * 100.0) as u32, Ordering::Relaxed);
+                    });
+                    percent.store(0, Ordering::Relaxed);
+                    made
+                }
+            }?;
             let say = "RPCS3 has decrypted the files. The game can start now.".into();
             Ok(Done { say, new: None, files: Some(made), show: None })
         });
@@ -546,7 +563,7 @@ impl App {
     fn choose_files(&mut self, ctx: &egui::Context, p: PathBuf) {
         if let Some(rpcs3) = decrypt::in_folder(&p) {
             self.rpcs3 = Check { coming: None, result: Some(Ok(rpcs3.clone())) };
-            return self.decrypt(ctx, rpcs3);
+            return self.decrypt(ctx, Some(rpcs3));
         }
         self.files = Check::start(ctx, &p, check_decrypted);
         self.settings.files = p;
@@ -679,13 +696,12 @@ impl App {
             (Item::Files, None) => {
                 self.open(Page::Files, Item::Decrypt);
                 if self.rpcs3.coming.is_none() && !self.rpcs3.good() {
-                    self.rpcs3 =
-                        Check::run(ctx, || decrypt::find().ok_or_else(|| "Not found: choose its folder".into()));
+                    self.rpcs3 = Check::run(ctx, || decrypt::find().ok_or_else(|| "Download it".into()));
                 }
             }
             (Item::Decrypt, None) => match &self.rpcs3.result {
-                Some(Ok(r)) => self.decrypt(ctx, r.clone()),
-                Some(Err(_)) => self.choose(ctx, Want::Folder, mouse),
+                Some(Ok(r)) => self.decrypt(ctx, Some(r.clone())),
+                Some(Err(_)) => self.decrypt(ctx, None),
                 None => {}
             },
             (Item::Choose, None) => self.choose(ctx, Want::Folder, mouse),
@@ -768,17 +784,21 @@ impl App {
             Item::Decrypt => (
                 "Make them with RPCS3",
                 match &self.rpcs3.result {
-                    _ if self.work.coming.is_some() => "Working…".into(),
+                    _ if self.work.coming.is_some() => self.busy(),
                     Some(Ok(r)) => short(Path::new(&r.name()), 28),
                     Some(Err(why)) => why.clone(),
                     None => "Looking for it…".into(),
                 },
-                "Your RPCS3 decrypts what the game needs from your disc image. It needs no firmware for that.",
+                if self.rpcs3.good() || self.rpcs3.result.is_none() {
+                    "Your RPCS3 decrypts what the game needs from your disc image. It needs no firmware for that."
+                } else {
+                    NO_RPCS3
+                },
             ),
             Item::Choose => (
                 "Choose a folder",
                 String::new(),
-                "One with EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
+                "The one with your RPCS3, or with EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat.",
             ),
             Item::Language => (
                 "Language",
@@ -1427,6 +1447,11 @@ mod tests {
         go(&mut app, &[Move(99)]);
         assert_eq!(app.items[app.at], Item::Leave);
         std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn the_size_of_the_download_is_right() {
+        assert!(NO_RPCS3.contains(&format!("({} MB)", fetch::MEGABYTES)));
     }
 
     #[test]

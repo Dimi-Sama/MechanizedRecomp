@@ -15,7 +15,7 @@ saving and reloading. The European test save showed Free Battle disabled offline
 When reporting a slowdown, include the mission, location, hardware and whether it repeats on a second visit. Use **Tools > Report a problem** and review the zip before attaching it.
 """
 BRING = """
-You need your own disc image, and RPCS3 once to decrypt files from it. Nothing of the game is in these archives. See the
+You need your own disc image. RPCS3 decrypts files from it once; the launcher can download it for that. Nothing of the game is in these archives. See the
 [guide](https://github.com/Dimi-Sama/MechanizedRecomp#getting-started).
 """
 
