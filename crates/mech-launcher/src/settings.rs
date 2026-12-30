@@ -2,6 +2,7 @@
 //! itself, and one that makes no sense only loses its own value.
 
 use crate::files::Version;
+use crate::update::CHANNELS;
 use mech_runtime::FpsOverlay;
 use std::path::{Path, PathBuf};
 use toml::Value;
@@ -70,6 +71,8 @@ pub struct Settings {
     pub buttons: String,
     /// Whose saves are used: the number of a profile.
     pub profile: u32,
+    /// Which newer versions the launcher offers.
+    pub updates: String,
 }
 impl Default for Settings {
     fn default() -> Settings {
@@ -91,6 +94,7 @@ impl Default for Settings {
             upscaling: false,
             buttons: BUTTONS[0].0.into(),
             profile: 1,
+            updates: CHANNELS[0].0.into(),
         }
     }
 }
@@ -119,6 +123,7 @@ impl Settings {
                 ("gyro", _) => s.gyro = number.filter(|n| *n <= 1000).unwrap_or(s.gyro),
                 ("upscaling", Some(v)) => s.upscaling = v == "fsr",
                 ("buttons", Some(v)) if BUTTONS.iter().any(|b| b.0 == v) => s.buttons = v.into(),
+                ("updates", Some(v)) if CHANNELS.iter().any(|c| c.0 == v) => s.updates = v.into(),
                 ("volume", _) => s.volume = number.map_or(s.volume, |n| n.min(100)),
                 ("fullscreen", _) => s.fullscreen = value.as_bool().unwrap_or(s.fullscreen),
                 _ => {}
@@ -159,6 +164,8 @@ buttons = {}
 gyro = {}
 # Whose saves are used: the number of a folder in dev_hdd0/home.
 profile = {}
+# Which newer versions the launcher offers: stable, beta (also versions for testing), or off.
+updates = {}
 # The disc image, and the folder with the decrypted files.
 disc = {}
 files = {}
@@ -177,6 +184,7 @@ files = {}
             quoted(&self.buttons),
             self.gyro,
             self.profile,
+            quoted(&self.updates),
             path(&self.disc),
             path(&self.files)
         )
@@ -237,6 +245,7 @@ mod tests {
             upscaling: true,
             buttons: "xbox".into(),
             profile: 3,
+            updates: "beta".into(),
         };
         assert_eq!(Settings::parse(&s.text()), s);
     }

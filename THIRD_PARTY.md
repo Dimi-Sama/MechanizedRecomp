@@ -20,7 +20,7 @@ permissive license that agrees with it.
 | Others with MIT or Apache-2.0 as a choice | 6: byteorder-lite, constant_time_eq, memchr, moxcms, pxfm, self_cell |
 | More than one at once | 4: dpi, epaint_default_fonts, unicode-ident, unicode-properties |
 
-The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs (gamepads), cpal (sound), egui and
+The largest ones used directly: ash and ash-window (Vulkan), naga (shaders), winit (window), gilrs and, on Windows, SDL3 (gamepads), cpal (sound), egui and
 eframe (launcher), rfd (file dialogs), ab_glyph (letters over the game), png, zip (saves and reports).
 The Apache-2.0 crates cannot be combined with GPL-2.0-only code.
 

@@ -24,6 +24,8 @@ mod look;
 mod lv2;
 mod mem;
 mod menu;
+#[cfg(all(windows, feature = "desktop"))]
+pub mod pads;
 mod processor;
 mod profile;
 mod rate;
@@ -202,8 +204,10 @@ pub fn run(config: Config) -> Result<Infallible> {
     let new = known.is_none();
     let image = known.map_or_else(
         || {
-            let analysis = mech_analysis::analyze(elf, &linked.imports);
-            mech_codegen::compile(elf, &analysis, true, |_| true)
+            processor::gently(&cache.join("preparing"), || {
+                let analysis = mech_analysis::analyze(elf, &linked.imports);
+                mech_codegen::compile(elf, &analysis, true, |_| true)
+            })
         },
         Ok,
     )?;

@@ -1092,3 +1092,43 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
 - FSR 1: both steps in WGSL after AMD's header. A test draws a slanted edge larger and compares it with the exact one.
 - The launcher can download RPCS3 for a player who has none (`fetch.rs`): one build with a fixed checksum, by the system's curl. Tried on Windows 11 and a Steam Deck with
   `cargo test -p mech-launcher downloads -- --ignored`: files decrypted, nothing left. RPCS3 does not run from a folder for temporary files.
+
+### 2026-12-29: the glowing AC in the workshop
+
+- Two players (0.1.2, Windows 10, RTX 2060 and an AMD card) wrote that ACs glow in the workshop and when parts are chosen. The user saw it on a PS5 and a Steam Deck too: "too
+  metallic", "a bit transparent at the edges". There were three faults, one behind the other. RPCS3 showed what the pictures have to look like.
+- **Reflections.** The game draws what is around the AC into a cube of 128x128 with five levels, and makes each smaller level by sampling the cube itself. The unit has all five
+  levels by then, but only the first is drawn. `assemble` wanted all of them and gave up, so levels 1 to 4 were black. Now those that are not there yet come from memory.
+- **Light from around.** The program itself reads small copies of that cube (32, 16 and 8 pixels, and 128 to 8 in the workshop) from local memory, to calculate the light on the AC.
+  We never wrote them there. Small square levels are written back now. That was the dark AC with bright edges.
+- **Lost pieces of files.** Files are unpacked by tasks on the SPUs, 64 kB each, which get their work through a queue without locks with 16 places. `_cellSpursLFQueuePushBody` took
+  the word at 4 for how far the queue is read. It is how far readers have *taken* places, which they also do before there is anything to read. So up to four entries that nobody had
+  read were overwritten, and their 64 kB kept what was in memory before. The first half of the word at 0 is what is done.
+  In the textures that say which of the six paints a pixel has, the old data gave paint 0, and that one is never set: the game leaves whatever was on its stack (RPCS3 has the
+  same wrong number in memory, but no pixel that uses it). Hence black or sparkling patches, in other places at each start.
+- How it was found: the textures `b880f00` and `ada7580` differed between runs, all others did not; each piece that arrived was unpacked correctly (checked with zlib); the wrong ones had
+  not been written at all. With the fix, nine runs of the workshop in both versions had the same bytes.
+- The small levels are read back with one wait for the GPU, not one for each of the 18: that had cost 5 to 7 ms each time, 38 times in the first three seconds of a fight.
+- Speed in the UNAC fight (RTX 5070, 240 at most): about 205 pictures/s now, and between 162 and 240 with the version before, on a PC with other work. A few per cent may be lost;
+  a better measurement is still to be made. Not measured on a Steam Deck.
+- Wrong guesses on the way: rounding between passes, a half float copied through a full register, the driver, the liveness analysis.
+- One run stopped earlier that day at guest address 0x24 in function 0x111f394, and none since. Lost data could do that, but it is **not proven**.
+- A recorded frame (`frame folder`) now also has pictures of what earlier frames drew (`before-*.png`).
+
+### 2026-12-29: controllers on Windows
+
+- Issue 1 (0.1.2, Windows 11): a DualSense and an Xbox Series X controller do nothing on USB, and work badly through Steam. No such controller was here to see it. `gilrs` asks
+  Windows.Gaming.Input, which only answers a process with a window in front, and its thread ends silently on some errors.
+- Windows now uses SDL 3.4, built into the program without its other parts. It asks XInput and the controllers of Sony themselves, also has the motion sensors and the motors, and knows
+  the controllers that Steam makes. Our own reading of Sony's sensors is gone. Linux stays with `gilrs`, which works on the Steam Deck.
+- Tested only with a controller that SDL makes up. **No real one was tried.**
+
+### 2026-12-30: a start that always crashes on one computer
+
+- Issue 2 (0.1.2, Windows): a panic inside Cranelift ("inst888 has no results") on a compiler thread, then heap corruption (0xC0000374) after 4 s. With the `.cache` folder of a friend, the
+  game runs. `.cache` is ours, not RPCS3's.
+- `program.bin` is only taken if its key fits, and the key is made of the decrypted program and ours. So that computer had the same input as the friend's, where it compiled.
+  At that point no code of the game runs yet and there is no window: it is analysis and Cranelift on all threads. An unstable processor or memory (all cores busy, AVX2) would look
+  like this, and so would software that puts itself into the process. **Not proven**; the player's hardware is not known.
+- `processor::gently` leaves a note while it works. If the note is still there at the next start, a quarter of the threads are used, then one. Tried by ending the program in the
+  middle: 9.8 s on 6 threads for all 95182 functions, and the note was gone.

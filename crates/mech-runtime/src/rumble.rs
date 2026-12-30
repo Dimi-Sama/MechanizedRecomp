@@ -1,6 +1,9 @@
 //! The motors in the user's controller, as the program sets them.
 
-use gilrs::{GamepadId, Gilrs};
+#[cfg(windows)]
+use crate::pads::Id;
+#[cfg(unix)]
+use gilrs::{GamepadId as Id, Gilrs};
 use motors::Motors;
 use std::sync::Mutex;
 use std::time::{Duration, Instant};
@@ -13,9 +16,9 @@ struct State {
     asked: Strength,
     told: Option<Instant>,
     /// The controller that the user has in the hands, which is the one touched last.
-    held: Option<GamepadId>,
+    held: Option<Id>,
     touched: Option<Instant>,
-    all: Vec<(GamepadId, Motors)>,
+    all: Vec<(Id, Motors)>,
 }
 static STATE: Mutex<State> =
     Mutex::new(State { asked: [0; 2], told: None, held: None, touched: None, all: Vec::new() });
@@ -45,7 +48,15 @@ pub fn set(asked: Strength) {
 }
 
 /// The user touched this controller.
-pub fn held(g: &mut Gilrs, id: GamepadId) {
+#[cfg(unix)]
+pub fn held(g: &mut Gilrs, id: Id) {
+    touched(id, || Motors::of(g, id));
+}
+#[cfg(windows)]
+pub fn held(id: Id) {
+    touched(id, || Some(Motors(id)));
+}
+fn touched(id: Id, motors: impl FnOnce() -> Option<Motors>) {
     let mut s = STATE.lock().unwrap();
     let busy = s.touched.is_some_and(|t| t.elapsed() < RESTS);
     if s.held == Some(id) || s.held.is_some() && busy {
@@ -56,13 +67,13 @@ pub fn held(g: &mut Gilrs, id: GamepadId) {
     }
     (s.held, s.touched) = (Some(id), Some(Instant::now()));
     if !s.all.iter().any(|m| m.0 == id)
-        && let Some(m) = Motors::of(g, id)
+        && let Some(m) = motors()
     {
         s.all.push((id, m));
     }
     s.tell();
 }
-pub fn gone(id: GamepadId) {
+pub fn gone(id: Id) {
     let mut s = STATE.lock().unwrap();
     s.all.retain(|m| m.0 != id);
     if s.held == Some(id) {
@@ -80,7 +91,7 @@ pub fn end() {
     {
         s.asked = [0; 2];
         s.tell();
-        // The thread that speaks to controllers looks every 50 ms.
+        // Some controllers are told by a thread of their own.
         std::thread::sleep(Duration::from_millis(120));
     }
 }
@@ -88,37 +99,14 @@ pub fn end() {
 #[cfg(windows)]
 mod motors {
     use super::Strength;
-    use gilrs::ff::{BaseEffect, BaseEffectType, Effect, EffectBuilder, Repeat, Replay, Ticks};
-    use gilrs::{GamepadId, Gilrs};
+    use crate::pads;
 
-    /// One effect for each motor. They run all the time, and their gain is how strongly.
-    pub struct Motors([Effect; 2]);
+    pub struct Motors(pub pads::Id);
 
     impl Motors {
-        /// `None` for a controller without motors.
-        pub fn of(g: &mut Gilrs, id: GamepadId) -> Option<Motors> {
-            if !g.gamepad(id).is_ff_supported() {
-                return None;
-            }
-            let mut start = |kind| {
-                let scheduling = Replay { play_for: Ticks::from_ms(1000), ..Default::default() };
-                let effect = EffectBuilder::new()
-                    .add_effect(BaseEffect { kind, scheduling, ..Default::default() })
-                    .repeat(Repeat::Infinitely)
-                    .gain(0.0)
-                    .gamepads(&[id])
-                    .finish(g)
-                    .and_then(|e| e.play().map(|()| e));
-                effect.map_err(|e| eprintln!("note: the controller does not vibrate: {e}")).ok()
-            };
-            let magnitude = u16::MAX;
-            Some(Motors([start(BaseEffectType::Weak { magnitude })?, start(BaseEffectType::Strong { magnitude })?]))
-        }
         pub fn run(&self, [light, heavy]: Strength) {
-            for (e, gain) in self.0.iter().zip([(light != 0) as u8 as f32, heavy as f32 / 255.0]) {
-                // Fails only when the controllers' thread is gone.
-                let _ = e.set_gain(gain);
-            }
+            // They stop by themselves after three seconds, as on Linux.
+            pads::shake(self.0, [(light != 0) as u16 * u16::MAX, heavy as u16 * 257], 3000);
         }
     }
 }

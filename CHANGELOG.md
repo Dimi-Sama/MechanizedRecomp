@@ -4,6 +4,16 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## Not released yet
 
+- **ACs look as they should in the workshop and before a mission.** They were dark there, with edges like glowing metal, and had black or sparkling patches. They
+  did not get the light of what is around them, and parts of their paint were lost while loading. Reported by two players.
+- **Loading no longer loses data.** When much was unpacked at once, pieces of 64 kB could go missing, and what was in memory before stayed in their place. That hit textures most
+  visibly, but could have been anything.
+- **Windows: controllers go through SDL3 now.** A player's DualSense and Xbox controller did nothing without Steam. **Not tried with a real controller yet.**
+  A DualSense or DualShock 4 can vibrate on Windows now too.
+- **A crash while the game prepares itself does not have to come back.** On one player's computer, the first start ended with an error each time. After such a crash, the
+  next start now prepares with fewer processor threads, which takes longer but asks less of the computer. The cause there is **not known for sure**.
+- **The launcher updates itself.** When there is a newer version, a row **Update** gets it, puts it in the place of the old one and starts it; saves, settings and shortcuts stay.
+  Only stable versions, unless you choose betas under **Tools > Updates**, where it can be turned off too. Under RecompLauncher it leaves this to RecompLauncher.
 - **No RPCS3? The launcher gets it.** Under **Decrypted files**, "Make them with RPCS3" downloads it from its project's GitHub page if you have none (36 MB on Windows, 84 MB on
   Linux), decrypts the files and removes it again. Nothing is downloaded without that click. An RPCS3 in a downloads folder with a name in another language is found now too.
 - **Mouse and keyboard:** the mouse aims in missions, and its buttons fire. In menus, left is Cross, right is Circle, and the wheel goes up and down. All

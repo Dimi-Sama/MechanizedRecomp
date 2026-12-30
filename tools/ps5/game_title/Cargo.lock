@@ -592,6 +592,7 @@ dependencies = [
  "mech-spu",
  "mech-video",
  "png",
+ "rayon",
  "serde_json",
  "windows-sys",
 ]

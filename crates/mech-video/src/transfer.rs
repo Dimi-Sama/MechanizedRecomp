@@ -126,8 +126,41 @@ impl Renderer {
     }
 
     /// Main memory is where programs look at pixels themselves, so what goes there has to arrive.
-    pub(crate) fn write_back(&mut self, t: &Area, image: vk::Image, [x, y]: [u32; 2]) -> Result<()> {
+    pub(crate) fn write_back(&mut self, t: &Area, image: vk::Image, corner: [u32; 2]) -> Result<()> {
+        self.write_all_back(&[(*t, image, corner)])
+    }
+    /// The same for several, which waits for the GPU only once.
+    pub(crate) fn write_all_back(&mut self, all: &[(Area, vk::Image, [u32; 2])]) -> Result<()> {
+        if all.is_empty() {
+            return Ok(());
+        }
         let start = std::time::Instant::now();
+        let mut copies = Vec::new();
+        for (t, image, corner) in all {
+            copies.push(self.copy_back(t, *image, *corner)?);
+        }
+        self.submit(None)?;
+        // SAFETY: the device lives, and only this thread gives it work.
+        unsafe { self.gpu.device.device_wait_idle()? };
+        let mut total = 0;
+        for ((t, ..), (b, to)) in all.iter().zip(copies) {
+            let size = (t.width * t.height * 4) as usize;
+            // SAFETY: the buffer has this size, and the GPU is done with it.
+            let pixels = unsafe { std::slice::from_raw_parts(b.mapped, size) }.to_vec();
+            self.gpu.free_buffer(&b);
+            for (n, row) in pixels.chunks_exact(t.width as usize * 4).enumerate() {
+                let row: Vec<u8> = row.chunks_exact(4).flat_map(|p| [p[3], p[2], p[1], p[0]]).collect();
+                (self.store)(t.main, t.offset + n as u32 * t.pitch, &row);
+            }
+            self.mark_drawn(to);
+            self.is_written(to);
+            total += size as u64;
+        }
+        crate::new_work(9, start, total);
+        Ok(())
+    }
+    /// Lets the GPU copy a rectangle into a buffer: that, and the place of the target it is from.
+    fn copy_back(&mut self, t: &Area, image: vk::Image, [x, y]: [u32; 2]) -> Result<(crate::gpu::Buffer, u32)> {
         let size = (t.width * t.height * 4) as u64;
         let b = self.gpu.buffer(size, vk::BufferUsageFlags::TRANSFER_DST, true)?;
         let layers = vk::ImageSubresourceLayers::default().aspect_mask(vk::ImageAspectFlags::COLOR).layer_count(1);
@@ -167,20 +200,7 @@ impl Renderer {
             .image_offset(vk::Offset3D { x: corner[0], y: corner[1], z: 0 })
             .image_extent(vk::Extent3D { width: t.width, height: t.height, depth: 1 });
         // SAFETY: the image is in this layout and holds the rectangle; the buffer is read after the GPU is done.
-        let pixels = unsafe {
-            self.gpu.device.cmd_copy_image_to_buffer(main, image, from, b.buffer, &[copy]);
-            self.submit(None)?;
-            self.gpu.device.device_wait_idle()?;
-            std::slice::from_raw_parts(b.mapped, size as usize).to_vec()
-        };
-        self.gpu.free_buffer(&b);
-        for (n, row) in pixels.chunks_exact(t.width as usize * 4).enumerate() {
-            let row: Vec<u8> = row.chunks_exact(4).flat_map(|p| [p[3], p[2], p[1], p[0]]).collect();
-            (self.store)(t.main, t.offset + n as u32 * t.pitch, &row);
-        }
-        self.mark_drawn(to);
-        self.is_written(to);
-        crate::new_work(9, start, size);
-        Ok(())
+        unsafe { self.gpu.device.cmd_copy_image_to_buffer(main, image, from, b.buffer, &[copy]) };
+        Ok((b, to))
     }
 }

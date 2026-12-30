@@ -50,6 +50,10 @@ fn commit() {
     let changed = git(&["status", "--porcelain", "--untracked-files=no"]).is_some_and(|s| !s.is_empty());
     // A beta is told its number by the workflow that builds it.
     let version = std::env::var("MECH_VERSION").unwrap_or_else(|_| env!("CARGO_PKG_VERSION").into());
+    // Only a program from a release knows which one of the project's files it is.
+    if std::env::var_os("MECH_VERSION").is_some() {
+        println!("cargo:rustc-env=MECH_RELEASE=1");
+    }
     println!("cargo:rerun-if-env-changed=MECH_VERSION");
     println!("cargo:rustc-env=MECH_VERSION={version}");
     println!("cargo:rustc-env=MECH_COMMIT={name}{}", if changed { ", changed" } else { "" });

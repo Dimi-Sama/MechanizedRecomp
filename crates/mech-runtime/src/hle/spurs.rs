@@ -975,9 +975,10 @@ fn flag_wait(c: &mut Call) -> u64 {
 
 /// Where things are in a queue without locks, a line of 128 bytes.
 mod queue {
-    /// How far it is read, then written: a number that is taken first, and one that says what is done. They run up to twice
-    /// the depth, so that a full queue differs from an empty one.
-    pub const READ_DONE: usize = 4;
+    /// How far it is read, then written. They run up to twice the depth, so that a full queue differs from an empty one.
+    /// A word with the number that readers have taken follows the first one. It is ahead of what is read, and even of what
+    /// is written while readers wait, so it does not say where there is room.
+    pub const READ_DONE: usize = 0;
     pub const WRITE_TAKEN: usize = 8;
     pub const WRITE_DONE: usize = 0xc;
     pub const SIZE: u32 = 0x10;
@@ -1061,6 +1062,11 @@ fn wake_at_queue(l: &mut [u8; 128]) -> Option<(u8, u8)> {
     w16(l, queue::SLEEP, numbers & 0x83ff | next << 10);
     Some((l[place], l[place + 1]))
 }
+/// Where the next entry goes, unless the queue is full. Up to twice the depth.
+fn free_place(l: &[u8; 128], depth: u32) -> Option<u32> {
+    let (n, read) = (r16(l, queue::WRITE_TAKEN) as u32, r16(l, queue::READ_DONE) as u32);
+    ((n + 2 * depth - read) % (2 * depth) < depth).then_some(n)
+}
 /// (queue, entry, whether it may wait for room)
 fn queue_push(c: &mut Call) -> u64 {
     let (at, from) = (c.arg(0), c.arg(1));
@@ -1070,10 +1076,7 @@ fn queue_push(c: &mut Call) -> u64 {
     let after = |n: u32| (n + 1) % (2 * depth);
     let take = || {
         mem::change(at, |l| {
-            let (n, read) = (r16(l, queue::WRITE_TAKEN) as u32, jobs::word(l, queue::READ_DONE));
-            if (n + 2 * depth - read) % (2 * depth) >= depth {
-                return None;
-            }
+            let n = free_place(l, depth)?;
             w16(l, queue::WRITE_TAKEN, after(n) as u16);
             Some(n)
         })
@@ -1115,6 +1118,21 @@ fn tasks_at_a_queue_wake_in_order() {
     assert_eq!(r16(&l, queue::SLEEP), 0x03a2);
     assert_eq!((wake_at_queue(&mut l), r16(&l, queue::SLEEP)), (Some((9, 3)), 0x07a2));
     assert_eq!((wake_at_queue(&mut l), wake_at_queue(&mut l)), (Some((9, 0)), None));
+}
+
+#[test]
+fn an_entry_that_is_still_being_read_keeps_its_place() {
+    // Read to 0x12, taken by readers to 0x13, written to `n`.
+    let line = |n: u16| {
+        let mut l = [0; 128];
+        w16(&mut l, 0, 0x12);
+        jobs::set_word(&mut l, 4, 0x13);
+        w16(&mut l, queue::WRITE_TAKEN, n);
+        l
+    };
+    assert_eq!(free_place(&line(0x12), 16), Some(0x12));
+    assert_eq!(free_place(&line(1), 16), Some(1));
+    assert_eq!(free_place(&line(2), 16), None);
 }
 
 #[test]

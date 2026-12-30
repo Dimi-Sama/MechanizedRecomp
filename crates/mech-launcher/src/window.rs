@@ -8,6 +8,7 @@ use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, 
 use crate::profiles::{self, Profile};
 use crate::report::{self, KINDS};
 use crate::settings::{BUTTONS, FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, TURNS, languages};
+use crate::update::{self, CHANNELS, New};
 use crate::{output, pad, ps5, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -22,6 +23,8 @@ use std::sync::mpsc::{Receiver, channel};
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Item {
+    /// Only there when there is a newer version.
+    Update,
     Play,
     Disc,
     Files,
@@ -56,6 +59,7 @@ enum Item {
     Import,
     Remove,
     // Of the page with tools.
+    Channel,
     Steam,
     Ps5,
     Report,
@@ -107,7 +111,7 @@ impl Page {
             }
             Page::Graphics => &[Item::Size, Item::Upscaling, Item::Shadows, Item::Filter, Item::Gpu, Item::Back],
             Page::Controls => &[Item::Mouse, Item::Gyro, Item::Buttons, Item::Keys, Item::Back],
-            Page::Tools => &[Item::Steam, Item::Ps5, Item::Report, Item::Folder, Item::Back],
+            Page::Tools => &[Item::Steam, Item::Ps5, Item::Report, Item::Folder, Item::Channel, Item::Back],
             Page::Report => &[Item::Kind, Item::Saves, Item::Make, Item::Web, Item::Back],
         };
         all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
@@ -203,6 +207,13 @@ struct Done {
     files: Option<PathBuf>,
     /// A file to show to the user.
     show: Option<PathBuf>,
+    /// This program was replaced.
+    updated: bool,
+}
+impl Done {
+    fn say(say: String) -> Done {
+        Done { say, new: None, files: None, show: None, updated: false }
+    }
 }
 
 struct App {
@@ -233,6 +244,8 @@ struct App {
     /// The player's RPCS3, which can decrypt the files.
     rpcs3: Check<Rpcs3>,
     gpus: Vec<String>,
+    /// A version that is newer than this one, once that is known.
+    newer: Check<Option<New>>,
     trouble: Option<String>,
     pad: Receiver<Action>,
     /// The game while it starts, and since when.
@@ -263,7 +276,11 @@ fn listen(ctx: egui::Context) -> Receiver<Action> {
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
     let mut y = 209.0;
-    let small = if items.len() > 10 { 25.0 } else { 30.0 };
+    let small = match items.len() {
+        ..=10 => 30.0,
+        11..=13 => 25.0,
+        _ => 24.0,
+    };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
@@ -342,6 +359,7 @@ impl App {
             steam: if crate::own_program().is_ok_and(|p| steam::has(&p)) { InSteam::Yes } else { InSteam::No },
             at: 0,
             gpus,
+            newer: Check { coming: None, result: None },
             trouble,
             back: None,
             logo: None,
@@ -370,6 +388,9 @@ impl App {
     fn open(&mut self, page: Page, on: Item) {
         self.page = page;
         self.items = page.items(self.steam_here);
+        if page == Page::Main && self.new_version().is_some() {
+            self.items.insert(0, Item::Update);
+        }
         self.at = self.items.iter().position(|i| *i == on).unwrap_or(0);
     }
     /// Closes a page. False if there is only the first one.
@@ -386,6 +407,35 @@ impl App {
         true
     }
 
+    fn new_version(&self) -> Option<&New> {
+        self.newer.result.as_ref()?.as_ref().ok()?.as_ref()
+    }
+    /// Looks for a newer version in the channel that is chosen.
+    fn look_for_updates(&mut self, ctx: &egui::Context) {
+        let channel = self.settings.updates.clone();
+        self.newer = Check { coming: None, result: None };
+        if update::possible() && channel != "off" {
+            self.newer = Check::run(ctx, move || update::look(&channel));
+        }
+    }
+    fn follow_updates(&mut self) {
+        let waited = self.newer.coming.is_some();
+        self.newer.look();
+        if waited && self.newer.coming.is_none() && self.page == Page::Main {
+            // The cursor stays where the player has put it.
+            self.open(Page::Main, self.items[self.at]);
+        }
+    }
+    fn update(&mut self, ctx: &egui::Context) {
+        let Some(new) = self.new_version().cloned() else { return };
+        let percent = self.percent.clone();
+        self.work(ctx, move || {
+            let done = update::install(&new, &|part| percent.store((part * 100.0) as u32, Ordering::Relaxed));
+            percent.store(0, Ordering::Relaxed);
+            done.map(|()| Done { updated: true, ..Done::say(format!("Version {} is in place.", new.version)) })
+        });
+    }
+
     fn profile(&self) -> Profile {
         let mine = self.profiles.iter().find(|p| p.number == self.settings.profile);
         mine.unwrap_or(&self.profiles[0]).clone()
@@ -400,12 +450,8 @@ impl App {
         let (data, profile) = (self.data.clone(), self.profile());
         self.work(ctx, move || {
             let file = profiles::export(&data, &profile)?;
-            Ok(Done {
-                say: format!("Written to the folder \"shared\": {}", file_name(&file)),
-                new: None,
-                files: None,
-                show: Some(file),
-            })
+            let say = format!("Written to the folder \"shared\": {}", file_name(&file));
+            Ok(Done { show: Some(file), ..Done::say(say) })
         });
     }
     fn import(&mut self, ctx: &egui::Context, zip: PathBuf) {
@@ -413,7 +459,7 @@ impl App {
         self.work(ctx, move || {
             let new = profiles::import(&data, &zip)?;
             let say = format!("The saves are in a new profile: {}. It is chosen now.", new.name);
-            Ok(Done { say, new: Some(new), files: None, show: None })
+            Ok(Done { new: Some(new), ..Done::say(say) })
         });
     }
     fn report(&mut self, ctx: &egui::Context) {
@@ -423,7 +469,7 @@ impl App {
             let file = report::make(&data, &s, version, kind, with_saves)?;
             let say =
                 format!("Written to the folder \"shared\": {}. Look into it before you attach it.", file_name(&file));
-            Ok(Done { say, new: None, files: None, show: Some(file) })
+            Ok(Done { show: Some(file), ..Done::say(say) })
         });
     }
     /// Makes the one file for the console.
@@ -440,7 +486,7 @@ impl App {
             percent.store(0, Ordering::Relaxed);
             let file = file?;
             let say = format!("Copy this one file into the folder \"game\" on the PS5: {}", file_name(&file));
-            Ok(Done { say, new: None, files: None, show: Some(file) })
+            Ok(Done { show: Some(file), ..Done::say(say) })
         });
     }
     /// Lets the player's RPCS3 decrypt what the game needs, or one that is downloaded for that.
@@ -462,7 +508,7 @@ impl App {
                 }
             }?;
             let say = "RPCS3 has decrypted the files. The game can start now.".into();
-            Ok(Done { say, new: None, files: Some(made), show: None })
+            Ok(Done { files: Some(made), ..Done::say(say) })
         });
     }
     fn follow_work(&mut self, ctx: &egui::Context) {
@@ -471,6 +517,15 @@ impl App {
         match self.work.result.take() {
             Some(Ok(done)) => {
                 self.news = Some(done.say);
+                if done.updated {
+                    self.newer.result = None;
+                    // The new program reads them from the file.
+                    let again = self.settings.save(&self.data).and_then(|()| update::restart());
+                    match again {
+                        Ok(()) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+                        Err(e) => self.trouble = Some(format!("The new version is in place. Start it again: {e}")),
+                    }
+                }
                 if let Some(p) = done.files {
                     self.choose_files(ctx, p);
                     self.open(Page::Main, Item::Play);
@@ -676,7 +731,7 @@ impl App {
         if (item, action) != (Item::Remove, Action::Use) {
             self.sure = false;
         }
-        if self.work.coming.is_some() && matches!(item, Item::Play | Item::Remove) {
+        if self.work.coming.is_some() && matches!(item, Item::Play | Item::Remove | Item::Update) {
             return;
         }
         if action == Action::Leave && self.back() {
@@ -691,6 +746,11 @@ impl App {
             Action::Use => None,
         };
         match (item, by) {
+            (Item::Update, None) => self.update(ctx),
+            (Item::Channel, by) => {
+                s.updates = step(&CHANNELS.map(|c| c.0.to_string()), &s.updates, by.unwrap_or(1));
+                self.look_for_updates(ctx);
+            }
             (Item::Play, None) if ready => self.start(ctx.input(|i| i.time)),
             (Item::Disc, None) => self.choose(ctx, Want::Disc, mouse),
             (Item::Files, None) => {
@@ -903,10 +963,24 @@ impl App {
                 String::new(),
                 "Opens keys.toml, a text file that says which key or mouse button is which button of the controller.",
             ),
+            Item::Update => (
+                "Update",
+                if self.work.coming.is_some() {
+                    self.busy()
+                } else {
+                    self.new_version().map(|n| format!("Get version {}", n.version)).unwrap_or_default()
+                },
+                "Downloads the new version, puts it in the place of this one, and starts it. Saves and settings stay.",
+            ),
+            Item::Channel => (
+                "Updates",
+                CHANNELS.iter().find(|c| c.0 == s.updates).map_or("", |c| c.1).into(),
+                "What the launcher offers. Beta has versions for testing too, which may have more bugs. Off does not ask GitHub.",
+            ),
             Item::Tools => (
                 "Tools",
                 String::new(),
-                "Add to Steam, prepare for a PS5, report a problem, and the folder with saves and logs.",
+                "Add to Steam, prepare for a PS5, report a problem, updates, and the folder with saves and logs.",
             ),
             Item::Name => (
                 "Name",
@@ -1009,7 +1083,7 @@ impl App {
         } else if item == Item::Steam {
             let color = if matches!(self.steam, InSteam::Yes | InSteam::Restart) { GREEN } else { YELLOW };
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, color);
-        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make | Item::Decrypt) {
+        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make | Item::Decrypt | Item::Update) {
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, if item == Item::Name { LIGHT } else { YELLOW });
         } else if !value.is_empty() {
             // Between two arrows at fixed places, so that they stay below the pointer.
@@ -1076,6 +1150,7 @@ impl App {
         }
         self.follow(&ctx);
         self.follow_work(&ctx);
+        self.follow_updates();
 
         let mut actions: Vec<Action> = self.pad.try_iter().collect();
         let mut clicks = Vec::new();
@@ -1163,6 +1238,7 @@ impl App {
                         | Item::Profile
                         | Item::Kind
                         | Item::Saves
+                        | Item::Channel
                 );
                 clicks.push(match (choices, back) {
                     // Its own page is behind the name of the row.
@@ -1343,6 +1419,7 @@ pub fn show(settings: Settings, data: &Path, trouble: Option<String>) -> Result<
     let create: eframe::AppCreator<'_> = Box::new(move |c| {
         c.egui_ctx.set_fonts(look::fonts());
         let mut app = App::new(&c.egui_ctx, settings, data, trouble);
+        app.look_for_updates(&c.egui_ctx);
         app.out = to;
         Ok(Box::new(app))
     });
@@ -1522,11 +1599,36 @@ mod tests {
             [Page::Main, Page::Files, Page::Profiles, Page::Graphics, Page::Controls, Page::Tools, Page::Report]
                 .map(|p| (s, p))
         }) {
-            let all = places(&page.items(steam));
+            let mut items = page.items(steam);
+            if page == Page::Main {
+                items.insert(0, Item::Update);
+            }
+            let all = places(&items);
             assert!(all.windows(2).all(|w| w[0].0 + w[0].1 < w[1].0));
             let (y, h) = all[all.len() - 1];
             assert!(y + h < 650.0, "{}", y + h);
         }
+    }
+
+    #[test]
+    fn a_newer_version_gets_a_row() {
+        let ctx = egui::Context::default();
+        let data = std::env::temp_dir().join(format!("mech-newer-{}", std::process::id()));
+        let mut app = App::new(&ctx, Settings::default(), &data, None);
+        app.open(Page::Main, Item::Rate);
+        let (to, coming) = channel();
+        app.newer.coming = Some(coming);
+        app.follow_updates();
+        assert_eq!(app.items[0], Item::Play);
+        to.send(Ok(Some(New::default()))).unwrap();
+        app.follow_updates();
+        assert_eq!((app.items[0], app.items[app.at]), (Item::Update, Item::Rate));
+        app.open(Page::Tools, Item::Channel);
+        app.act(&ctx, Action::Change(1), false);
+        assert_eq!(app.settings.updates, "beta");
+        // A program that is not from a release does not ask, so there is nothing newer now.
+        app.act(&ctx, Action::Leave, false);
+        assert_eq!((app.items[0], app.items[app.at]), (Item::Play, Item::Tools));
     }
 
     #[test]

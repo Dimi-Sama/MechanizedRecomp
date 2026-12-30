@@ -11,8 +11,8 @@ mech-disc.workspace = true
 mech-runtime.workspace = true
 mech-video.workspace = true
 anyhow.workspace = true
+serde_json.workspace = true
 sha2.workspace = true
-gilrs = "0.11"
 eframe = { version = "0.38", default-features = false, features = ["glow", "default_fonts", "x11", "wayland"] }
 png = "0.18"
 rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
@@ -24,6 +24,7 @@ sevenz-rust2 = { version = "0.30", default-features = false, features = ["util"]
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_System_Console", "Win32_System_Registry", "Win32_System_SystemInformation"] }
 
 [target.'cfg(unix)'.dependencies]
+gilrs = "0.11"
 libc = "0.2"
 
 [build-dependencies]

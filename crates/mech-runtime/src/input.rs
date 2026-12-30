@@ -369,7 +369,7 @@ fn follow(path: &str) {
     }
 }
 
-#[cfg(feature = "desktop")]
+#[cfg(all(unix, not(mech_ps5), feature = "desktop"))]
 fn gamepads() {
     let mut g = match gilrs::Gilrs::new() {
         Ok(g) => g,
@@ -428,6 +428,48 @@ fn gamepads() {
     }
 }
 
+#[cfg(all(windows, feature = "desktop"))]
+fn gamepads() {
+    use crate::pads::{self, Event};
+    let mut all: Vec<(pads::Id, Pad)> = Vec::new();
+    let mut turning = Vec::new();
+    icons::touched(Look::Keyboard);
+    pads::watch(
+        || aim::gyro() > 0,
+        |id, e| {
+            let s = match e {
+                Event::Turns(speed) => {
+                    let at = turning.iter().position(|(n, _)| *n == id).unwrap_or_else(|| {
+                        turning.push((id, crate::gyro::Turning::new()));
+                        turning.len() - 1
+                    });
+                    turning[at].1.says(speed);
+                    return true;
+                }
+                Event::Is(s) => Some(s),
+                Event::Gone => None,
+            };
+            // Each by itself, so that one which lies on the table does not let go what is held on another.
+            let new = !all.iter().any(|p| p.0 == id);
+            all.retain(|p| p.0 != id);
+            if let Some(s) = s {
+                if new || s.buttons != 0 || s.sticks.iter().any(|v| v.abs_diff(128) > 40) {
+                    icons::touched(icons::of_maker(s.maker));
+                }
+                if s.buttons != 0 || s.sticks.iter().any(|v| v.abs_diff(128) > 40) {
+                    rumble::held(id);
+                }
+                all.push((id, Pad { buttons: s.buttons, sticks: s.sticks }));
+            } else {
+                rumble::gone(id);
+                turning.retain(|t| t.0 != id);
+            }
+            update(1, |p| *p = merge(all.iter().map(|p| &p.1)));
+            true
+        },
+    );
+}
+
 /// The controller goes on being heard of from here.
 #[cfg(mech_ps5)]
 fn gamepads() {
@@ -452,7 +494,7 @@ fn begin() {
     };
     #[cfg(any(mech_ps5, feature = "desktop"))]
     spawn("gamepads", Box::new(gamepads));
-    #[cfg(feature = "desktop")]
+    #[cfg(all(unix, feature = "desktop"))]
     spawn("motion sensors", Box::new(crate::gyro::follow));
     spawn("leaving", Box::new(leave::watch));
     if let Ok(text) = std::env::var("MECH_INPUT") {

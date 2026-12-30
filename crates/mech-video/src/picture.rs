@@ -48,7 +48,16 @@ impl Renderer {
                 let i = &s.image;
                 format!("surface {p:x}: {:?}, {:x?}, pitch {:x}, drawn at {}\n", i.format, i.size, s.pitch, s.version())
             });
-            self.recorded = Some(Record { folder, text: text.collect(), passes: 0, programs: Default::default() });
+            let text = text.collect();
+            // Also what earlier frames drew and this one only looks at, such as reflections.
+            let old = all.iter().filter(|(_, deep, s)| !deep && !s.is_new());
+            let old: Vec<_> = old.map(|(p, _, s)| (*p, s.image.format)).collect();
+            self.recorded = Some(Record { folder, text, passes: 0, programs: Default::default() });
+            for c in old {
+                let t = crate::target::Targets { colors: [c].into_iter().collect(), ..Default::default() };
+                self.record_targets(&t)?;
+            }
+            self.recorded.as_mut().unwrap().passes = 0;
         }
         Ok(())
     }
@@ -57,7 +66,11 @@ impl Renderer {
         let Some(r) = &mut self.recorded else { return Ok(()) };
         r.passes += 1;
         let (n, folder) = (r.passes, r.folder.clone());
-        self.record(|| format!("-- end of pass {n}"));
+        // A pass has a size.
+        let earlier = t.size == [0; 2];
+        if !earlier {
+            self.record(|| format!("-- end of pass {n}"));
+        }
         let colors = t.colors.iter().map(|c| (c.0, false));
         for (place, deep) in colors.chain(t.depth.map(|d| (d, true))) {
             let map = if deep { &self.surfaces.depths } else { &self.surfaces.colors };
@@ -121,7 +134,8 @@ impl Renderer {
                     _ => [c[0], c[1], c[2], c[3]],
                 })
                 .collect();
-            let name = format!("{n:03}-{place:08x}{}.png", if deep { "-depth" } else { "" });
+            let n = if earlier { "before".into() } else { format!("{n:03}") };
+            let name = format!("{n}-{place:08x}{}.png", if deep { "-depth" } else { "" });
             std::fs::write(folder.join(name), png(&out, w, h))?;
         }
         Ok(())

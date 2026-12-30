@@ -33,13 +33,17 @@ pub struct Surface {
     version: u64,
     /// Something was copied from it since. For depth only.
     copied: bool,
-    /// The version that guest memory holds as well, for targets in main memory.
+    /// The version that guest memory holds as well.
     written: u64,
     fresh: bool,
     used: u64,
 }
 
 impl Surface {
+    /// Square, of ordinary colours, and as small as a picture of the surroundings.
+    fn is_small(&self) -> bool {
+        self.size[0] == self.size[1] && self.size[0] <= 128 && self.image.format == vk::Format::B8G8R8A8_UNORM
+    }
     pub fn version(&self) -> u64 {
         self.version
     }
@@ -320,14 +324,20 @@ impl Renderer {
         Ok(())
     }
 
-    /// Before the program is told that drawing is done: it reads targets in main memory itself.
+    /// Before the program is told that drawing is done: it reads targets in main memory itself, and small pictures with
+    /// all their smaller levels in local memory too. Those are the surroundings of a machine, out of which it works out the
+    /// light that comes from everywhere. Not if the program has put something else into that memory since.
     pub fn write_targets(&mut self) -> Result<()> {
         if !std::mem::take(&mut self.surfaces.unwritten) {
             return Ok(());
         }
-        let new = |(p, s): (&u32, &Surface)| (*p >> 31 != 0 && s.version > s.written).then_some((*p, s.version));
+        let new = |(p, s): (&u32, &Surface)| {
+            ((*p >> 31 != 0 || self.is_level(*p, s) && self.holds(*p, s)) && s.version > s.written)
+                .then_some((*p, s.version))
+        };
         let mut all: Vec<_> = self.surfaces.colors.iter().filter_map(new).collect();
         all.sort_by_key(|a| a.1);
+        let mut back = Vec::new();
         for (place, _) in all {
             let s = &self.surfaces.colors[&place];
             if s.image.format != vk::Format::B8G8R8A8_UNORM {
@@ -336,12 +346,28 @@ impl Renderer {
                 continue;
             }
             let [width, height] = s.size;
-            let area = crate::Area { main: true, offset: place & 0x7fff_ffff, pitch: s.pitch, width, height };
-            let image = s.image.image;
-            self.end_pass();
-            self.write_back(&area, image, [0, 0])?;
+            let area =
+                crate::Area { main: place >> 31 != 0, offset: place & 0x7fff_ffff, pitch: s.pitch, width, height };
+            back.push((area, s.image.image, [0, 0]));
         }
-        Ok(())
+        if back.is_empty() {
+            return Ok(());
+        }
+        self.end_pass();
+        self.write_all_back(&back)
+    }
+    /// Whether a target in local memory is one level of a small square picture whose next smaller or larger level was drawn
+    /// as well, right behind it or before it.
+    fn is_level(&self, place: u32, s: &Surface) -> bool {
+        let level = |at: Option<u32>, size: u32| {
+            let other = at.and_then(|at| self.surfaces.colors.get(&at));
+            other.is_some_and(|o| o.is_small() && o.size[0] == size && o.pitch == s.pitch)
+        };
+        let size = s.size[0];
+        // The smallest targets have 8 pixels, also for levels that are smaller.
+        s.is_small()
+            && (level(place.checked_add(s.pitch * size), (size / 2).max(8))
+                || level(place.checked_sub(s.pitch * size * 2), size * 2))
     }
     /// Before the program looks at a place in local memory: what was drawn there goes into guest memory, if it is not there yet.
     pub fn write_drawn(&mut self, offset: u32, pitch: u32) -> Result<()> {
@@ -433,7 +459,8 @@ impl Renderer {
         // The views belong to images in the right layouts, all at least as big as the area.
         self.later(Command::Begin(t.real(scale), colors, depth));
         self.surfaces.scale = scale;
-        self.surfaces.unwritten |= t.colors.iter().any(|c| c.0 >> 31 != 0);
+        let small = |c: &(u32, vk::Format)| self.surfaces.colors.get(&c.0).is_some_and(|s| s.is_small());
+        self.surfaces.unwritten |= t.colors.iter().any(|c| c.0 >> 31 != 0 || small(c));
         self.surfaces.pass = Some(t.clone());
         Ok(())
     }
@@ -662,39 +689,73 @@ impl Renderer {
         Ok(Some((v, deep)))
     }
 
-    /// Puts a texture with several faces or levels together if each of them was drawn, for example a reflection that
-    /// the program renders into a cube. True if it is now among the textures.
+    /// Puts a texture with several faces or levels together from what was drawn, for example a reflection that the program
+    /// renders into a cube. True if it is now among the textures. All faces must be there in full size. Smaller levels
+    /// that nothing drew come from memory: programs make them one after the other out of the larger ones, and the unit
+    /// has all levels by then.
     pub(crate) fn assemble(&mut self, t: &Description) -> Result<bool> {
         if t.levels == 1 && t.shape == Shape::Flat || !self.surfaces.colors.contains_key(&t.place) {
             return Ok(false);
         }
         let (Some(parts), Some((format, _))) = (t.rectangles(), t.host()) else { return Ok(false) };
         let mut versions = Vec::new();
-        for (_, level, place, pitch) in &parts {
+        let mut missing = Vec::new();
+        for (face, level, place, pitch) in &parts {
             let size = t.size_of_level(*level);
             let s = self.surfaces.colors.get(place).filter(|s| {
                 let fits = s.image.format == format && s.pitch == *pitch && s.scale == [1.0; 2];
-                fits && s.size[0] >= size[0] && s.size[1] >= size[1]
+                fits && s.size[0] >= size[0] && s.size[1] >= size[1] && self.holds(*place, s)
             });
-            let Some(s) = s else { return Ok(false) };
-            versions.extend(s.version.to_le_bytes());
+            let version = match s {
+                Some(s) => s.version,
+                None if *level == 0 => return Ok(false),
+                None => {
+                    missing.push((*face, *level));
+                    self.mark(*place, pitch * size[1])
+                }
+            };
+            versions.extend(version.to_le_bytes());
+            versions.push(s.is_some() as u8);
         }
         let now = digest(&versions);
         let frame = self.frame;
-        let known = self.textures.get(t).filter(|c| c.digest == now);
-        if known.is_some_and(|c| c.checked == frame) {
-            return Ok(true);
-        }
-        let valid = |p: &u32| self.holds(*p, &self.surfaces.colors[p]);
-        if !parts.iter().all(|(_, _, p, _)| valid(p)) {
-            return Ok(false);
-        }
         if let Some(c) = self.textures.get_mut(t).filter(|c| c.digest == now) {
             c.checked = frame;
             return Ok(true);
         }
+        let mut levels = Vec::new();
+        if !missing.is_empty() {
+            let data = t.bytes().and_then(|n| (self.fetch)(t.place >> 31 != 0, t.place & 0x7fff_ffff, n));
+            let Some(all) = data.and_then(|d| t.decode(d)) else { return Ok(false) };
+            levels.extend(all.into_iter().filter(|l| missing.contains(&(l.face, l.level))));
+        }
         self.finish_pass()?;
-        self.record(|| format!("{t:x?} is put together"));
+        self.record(|| format!("{t:x?} is put together, from memory: {missing:?}"));
+        self.ready()?;
+        let total = levels.iter().map(|l| l.data.len().next_multiple_of(16) as u64).sum::<u64>();
+        let from_memory = if total == 0 {
+            None
+        } else {
+            let b = self.gpu.buffer(total, vk::BufferUsageFlags::TRANSFER_SRC, false)?;
+            let mut at = 0;
+            let mut copies = Vec::new();
+            for l in &levels {
+                // SAFETY: the levels' sizes add up to `total`.
+                unsafe { b.mapped.add(at).copy_from_nonoverlapping(l.data.as_ptr(), l.data.len()) };
+                let layers = vk::ImageSubresourceLayers::default()
+                    .aspect_mask(vk::ImageAspectFlags::COLOR)
+                    .mip_level(l.level)
+                    .base_array_layer(l.face)
+                    .layer_count(1);
+                let extent = vk::Extent3D { width: l.size[0], height: l.size[1], depth: l.size[2] };
+                let copy = vk::BufferImageCopy::default().buffer_offset(at as u64);
+                copies.push(copy.image_subresource(layers).image_extent(extent));
+                at += l.data.len().next_multiple_of(16);
+            }
+            let source = b.buffer;
+            self.now().buffers.push(b);
+            Some((source, copies))
+        };
         let main = self.main()?;
         let usage =
             vk::ImageUsageFlags::SAMPLED | vk::ImageUsageFlags::TRANSFER_DST | vk::ImageUsageFlags::TRANSFER_SRC;
@@ -703,7 +764,12 @@ impl Renderer {
         let mut image = self.gpu.image(vk::ImageType::TYPE_2D, format, size, t.levels, cube, usage)?;
         let (from, to) = (vk::ImageLayout::TRANSFER_SRC_OPTIMAL, vk::ImageLayout::TRANSFER_DST_OPTIMAL);
         self.change(main, &mut image, to);
-        for (face, level, place, _) in parts {
+        if let Some((source, copies)) = from_memory {
+            // SAFETY: the image is in this layout, and the copies stay inside of both.
+            unsafe { self.gpu.device.cmd_copy_buffer_to_image(main, source, image.image, to, &copies) };
+        }
+        let drawn = parts.into_iter().filter(|(face, level, ..)| !missing.contains(&(*face, *level)));
+        for (face, level, place, _) in drawn {
             let s = self.surfaces.colors.get_mut(&place).unwrap();
             barrier(&self.gpu, main, s.image.image, s.image.aspect, s.image.layout, from);
             s.image.layout = from;

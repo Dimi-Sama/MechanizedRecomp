@@ -15,6 +15,7 @@ mod ps5;
 mod report;
 mod settings;
 mod steam;
+mod update;
 mod window;
 
 use anyhow::{Context, Result};
@@ -292,6 +293,7 @@ fn main() -> ExitCode {
                 play(s, data)
             }
             Mode::Window => {
+                update::clean();
                 launcher(s, data)?;
                 ExitCode::SUCCESS
             }
