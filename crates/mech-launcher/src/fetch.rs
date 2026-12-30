@@ -32,9 +32,17 @@ pub const MEGABYTES: u64 = BUILD.bytes / 1_000_000;
 
 /// Downloads RPCS3, lets it decrypt the files, and removes it again. Returns the folder with the files.
 pub fn make(disc: &Path, data: &Path, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
+    with(data, progress, |rpcs3| decrypt::make(rpcs3, disc, data))
+}
+/// Downloads RPCS3 for some work, and removes it again.
+pub fn with<T>(
+    data: &Path,
+    progress: &dyn Fn(f32),
+    work: impl FnOnce(&Rpcs3) -> Result<T, String>,
+) -> Result<T, String> {
     let folder = data.join(format!("rpcs3-{}", std::process::id()));
     std::fs::create_dir_all(&folder).map_err(|e| format!("{}: {e}", folder.display()))?;
-    let made = get(&folder, progress).and_then(|rpcs3| decrypt::make(&rpcs3, disc, data));
+    let made = get(&folder, progress).and_then(|rpcs3| work(&rpcs3));
     // Only the download and what it wrote itself are in there.
     let _ = std::fs::remove_dir_all(&folder);
     made
@@ -75,7 +83,16 @@ pub fn curl() -> Command {
 
 /// Gets a file of a known size.
 pub fn download(address: &str, bytes: u64, file: &Path, progress: &dyn Fn(f32)) -> Result<(), String> {
-    let mut c = curl();
+    download_from(&mut curl(), address, bytes, file, progress)
+}
+/// The same, with a [`curl`] that was told more.
+pub fn download_from(
+    c: &mut Command,
+    address: &str,
+    bytes: u64,
+    file: &Path,
+    progress: &dyn Fn(f32),
+) -> Result<(), String> {
     c.arg("--max-filesize").arg(bytes.to_string()).arg("--output").arg(file).arg(address);
     let mut child = c.spawn().map_err(|e| format!("curl: {e}."))?;
     loop {

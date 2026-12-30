@@ -26,7 +26,7 @@ mech recompile <EBOOT.elf> <output file>                      compile the PPU co
 mech check <EBOOT.elf> [every Nth function] [seed]            compare native code with the interpreter
 mech bench <EBOOT.elf> [every Nth function] [seed]            time native code against the interpreter
 mech link <EBOOT.elf> <module.prx>...                         link firmware modules and describe their code
-mech run <disc.iso> <EBOOT.elf> <data folder> <decrypted SDATA folder>";
+mech run <disc.iso> <EBOOT.elf> <data folder> <decrypted SDATA folder> [folder with the update]";
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
@@ -39,7 +39,7 @@ fn main() -> Result<()> {
         ["recompile", elf, out] => recompile(elf, out),
         ["link", elf, prx @ ..] => link(elf, prx),
         ["check", elf, rest @ ..] => check(elf, rest),
-        ["run", disc, executable, data, sdata] => mech_runtime::run(mech_runtime::Config {
+        ["run", disc, executable, data, sdata, update @ ..] => mech_runtime::run(mech_runtime::Config {
             disc: disc.into(),
             executable: Source::File(executable.into()),
             data: data.into(),
@@ -47,6 +47,14 @@ fn main() -> Result<()> {
                 .flatten()
                 .map(|e| (e.file_name().to_string_lossy().into_owned(), Source::File(e.path())))
                 .collect(),
+            update: match update {
+                [] => None,
+                [folder, ..] => {
+                    let version = mech_disc::game_files::check_disc(Path::new(disc)).map_err(anyhow::Error::msg)?;
+                    let found = mech_disc::game_files::find_update(Path::new(folder), version);
+                    Some(found.context("there is no whole update in this folder")?)
+                }
+            },
         })
         .map(|never| match never {}),
         ["bench", elf, rest @ ..] => bench(elf, rest),

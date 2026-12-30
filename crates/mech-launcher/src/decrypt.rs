@@ -27,6 +27,9 @@ impl Rpcs3 {
     pub fn alone(self, folder: &Path) -> Rpcs3 {
         Rpcs3 { keeps: Some(folder.into()), ..self }
     }
+    pub fn is_flatpak(&self) -> bool {
+        self.program.is_none()
+    }
     pub fn name(&self) -> String {
         self.program.as_ref().map_or_else(|| "Flatpak".into(), |p| p.display().to_string())
     }
@@ -135,7 +138,7 @@ fn work_in(work: &Path, rpcs3: &Rpcs3, disc: &Path, version: Version, out: &Path
     }
     run(rpcs3, work, &names)?;
 
-    let own = out.join(if version == Version::Usa { "BLUS31194" } else { "BLES01898" });
+    let own = out.join(version.id());
     std::fs::create_dir_all(&own).map_err(|e| format!("{}: {e}", own.display()))?;
     let take = |name: &str, to: &Path| {
         if !work.join(name).is_file() {
@@ -150,7 +153,73 @@ fn work_in(work: &Path, rpcs3: &Rpcs3, disc: &Path, version: Version, out: &Path
     Ok(())
 }
 
+/// Puts a copy of the program into `folder`, so that it keeps everything there. Elsewhere than on Windows a variable does
+/// that, and nothing is copied.
+fn own_copy(rpcs3: &Rpcs3, folder: &Path) -> Result<Rpcs3, String> {
+    std::fs::create_dir_all(folder).map_err(|e| format!("{}: {e}", folder.display()))?;
+    let Some(program) = rpcs3.program.as_ref().filter(|_| cfg!(windows)) else {
+        return Ok(rpcs3.clone().alone(folder));
+    };
+    let from = program.parent().ok_or("RPCS3 is in no folder.")?;
+    let copy = |from: &Path, to: &Path| {
+        // The same file under another name takes no space, but only on the same drive.
+        std::fs::hard_link(from, to).or_else(|_| std::fs::copy(from, to).map(drop))
+    };
+    let all = || -> std::io::Result<()> {
+        for e in std::fs::read_dir(from)? {
+            let path = e?.path();
+            if path.extension().is_some_and(|e| e.eq_ignore_ascii_case("dll")) {
+                copy(&path, &folder.join(path.file_name().unwrap_or_default()))?;
+            }
+        }
+        copy_folder(&from.join("qt6"), &folder.join("qt6"), &copy)?;
+        copy(program, &folder.join("rpcs3.exe"))
+    };
+    all().map_err(|e| format!("Copying RPCS3: {e}"))?;
+    in_folder(folder).ok_or("RPCS3 could not be copied.".into())
+}
+type Copy<'a> = &'a dyn Fn(&Path, &Path) -> std::io::Result<()>;
+fn copy_folder(from: &Path, to: &Path, copy: Copy) -> std::io::Result<()> {
+    std::fs::create_dir_all(to)?;
+    for e in std::fs::read_dir(from)? {
+        let e = e?;
+        let to = to.join(e.file_name());
+        if e.file_type()?.is_dir() { copy_folder(&e.path(), &to, copy)? } else { copy(&e.path(), &to)? }
+    }
+    Ok(())
+}
+
+/// Unpacks the package of an update with a copy of RPCS3 in `work`, and puts what the game needs below `out`.
+pub fn unpack(rpcs3: &Rpcs3, work: &Path, package: &Path, version: Version, out: &Path) -> Result<(), String> {
+    let rpcs3 = own_copy(rpcs3, work)?;
+    run_with(&rpcs3, work, |c| {
+        c.args(["--headless", "--installpkg"]).arg(package);
+    })?;
+    let below = Path::new("dev_hdd0/game").join(version.id());
+    let made = [work.to_path_buf(), work.join("rpcs3")].map(|f| f.join(&below)).into_iter().find(|f| f.is_dir());
+    let made = made.ok_or("RPCS3 did not unpack the update.")?;
+    let user = made.join("USRDIR");
+    run_with(&rpcs3, work, |c| {
+        c.arg("--decrypt").arg(user.join("EBOOT.BIN"));
+    })?;
+    let to = out.join(version.id());
+    std::fs::create_dir_all(&to).map_err(|e| format!("{}: {e}", to.display()))?;
+    for from in [user.join("EBOOT.elf"), made.join("PARAM.SFO"), user.join("bind/patch.bnd")] {
+        let name = from.file_name().unwrap_or_default();
+        std::fs::rename(&from, to.join(name)).map_err(|e| format!("The update's {}: {e}", name.display()))?;
+    }
+    Ok(())
+}
+
 fn run(rpcs3: &Rpcs3, work: &Path, names: &[String]) -> Result<(), String> {
+    run_with(rpcs3, work, |c| {
+        for n in names {
+            // It takes one file for each of these.
+            c.arg("--decrypt").arg(work.join(n));
+        }
+    })
+}
+fn run_with(rpcs3: &Rpcs3, work: &Path, arguments: impl FnOnce(&mut Command)) -> Result<(), String> {
     let mut c = match &rpcs3.program {
         Some(p) => Command::new(p),
         None => {
@@ -159,10 +228,7 @@ fn run(rpcs3: &Rpcs3, work: &Path, names: &[String]) -> Result<(), String> {
             c
         }
     };
-    for n in names {
-        // It takes one file for each of these.
-        c.arg("--decrypt").arg(work.join(n));
-    }
+    arguments(&mut c);
     if let Some(folder) = &rpcs3.keeps {
         for name in ["XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME"] {
             c.env(name, folder);

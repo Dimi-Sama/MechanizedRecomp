@@ -7,6 +7,7 @@
 mod browse;
 mod decrypt;
 mod fetch;
+mod game_update;
 mod look;
 mod output;
 mod pad;
@@ -34,6 +35,7 @@ MechanizedRecomp --import=<zip>  makes a profile with the saves of such a zip
 MechanizedRecomp --ps5           makes the one file for the PS5 version, without a window
   --game=<disc.iso>              the decrypted disc image, USA or European version
   --files=<folder>               the folder with the decrypted files
+  --update=<file.pkg>            the game's last update, for --prepare; without it, it comes from Sony
   --data=<folder>                where saves, settings, caches and logs go";
 
 /// The files of the user are missing or wrong.
@@ -55,12 +57,13 @@ struct Arguments {
     mode: Mode,
     game: Option<PathBuf>,
     files: Option<PathBuf>,
+    update: Option<PathBuf>,
     data: Option<PathBuf>,
 }
 impl Arguments {
     /// `None` for anything that is not known.
     fn parse(all: impl Iterator<Item = String>) -> Option<Arguments> {
-        let mut a = Arguments { mode: Mode::Window, game: None, files: None, data: None };
+        let mut a = Arguments { mode: Mode::Window, game: None, files: None, update: None, data: None };
         for text in all {
             let (name, value) = text.split_once('=').map_or((&*text, None), |(n, v)| (n, Some(v)));
             match (name, value) {
@@ -72,6 +75,9 @@ impl Arguments {
                 ("--import", Some(v)) => a.mode = Mode::Import(v.into()),
                 ("--game", Some(v)) => a.game = Some(v.into()),
                 ("--files", Some(v)) => a.files = Some(v.into()),
+                // RecompLauncher can leave it empty: then nothing was chosen.
+                ("--update", Some("")) => {}
+                ("--update", Some(v)) => a.update = Some(v.into()),
                 ("--data", Some(v)) => a.data = Some(v.into()),
                 _ => return None,
             }
@@ -125,7 +131,7 @@ fn couch() -> bool {
     big_picture() || steam::gaming_mode()
 }
 
-fn prepare(s: &Settings, data: &Path) -> ExitCode {
+fn prepare(s: &Settings, update: Option<&Path>, data: &Path) -> ExitCode {
     let wrong = |input: &str, why: String| {
         println!("wrong-input {input} {why}");
         ExitCode::from(WRONG_FILES)
@@ -149,6 +155,16 @@ fn prepare(s: &Settings, data: &Path) -> ExitCode {
     println!("progress 0.5 Checking your decrypted files");
     if let Err(why) = files::check_decrypted(&files).and_then(|f| f.executable(version).map(|_| ())) {
         return wrong("files", why);
+    }
+    println!(
+        "progress 0.7 {}",
+        match update {
+            Some(_) => "Unpacking the game's update",
+            None => "Getting the game's update from Sony",
+        }
+    );
+    if let Err(why) = game_update::prepare(update, &s.files, version, &s.disc, data) {
+        return wrong("update", why);
     }
     println!("progress 1 Everything is there");
     ExitCode::SUCCESS
@@ -188,9 +204,15 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         let made = decrypt::in_folder(&s.files).map(|_| decrypt::folder(&data));
         let all = files::check_decrypted(ps5::decrypted(&s.disc, made.as_deref().unwrap_or(&s.files)));
         let all = all.and_then(|f| f.executable(version).cloned().map(|e| (e, f)));
-        all.map_err(|why| format!("{}: {why}", s.files.display()))
+        let (executable, found) = all.map_err(|why| format!("{}: {why}", s.files.display()))?;
+        let update = game_update::find(&s.disc, &data, version);
+        Ok((
+            executable,
+            found,
+            update.ok_or("The game's update is missing. Get it in the launcher, under Setup game.")?,
+        ))
     });
-    let (executable, found) = match found {
+    let (executable, found, update) = match found {
         Ok(f) => f,
         Err(why) => {
             eprintln!("Error: {why}");
@@ -216,7 +238,8 @@ fn play(s: Settings, data: PathBuf) -> ExitCode {
         user: s.profile,
     };
     mech_runtime::choose(options);
-    let Err(e) = mech_runtime::run(mech_runtime::Config { disc: s.disc, executable, data, sdata: found.sdata });
+    let config = mech_runtime::Config { disc: s.disc, executable, data, sdata: found.sdata, update: Some(update) };
+    let Err(e) = mech_runtime::run(config);
     eprintln!("Error: {e:#}");
     ExitCode::FAILURE
 }
@@ -262,6 +285,7 @@ fn main() -> ExitCode {
         };
         take(|s| &mut s.disc, a.game)?;
         take(|s| &mut s.files, a.files)?;
+        let update = a.update.map(std::path::absolute).transpose()?;
         let told = |done: Result<String, String>| match done {
             Ok(text) => {
                 println!("{text}");
@@ -281,7 +305,7 @@ fn main() -> ExitCode {
                 told(profiles::import(&data, &zip).map(|p| format!("profile {}: {}", p.number, p.name)))
             }
             Mode::Ps5 => told(ps5::make(&s.disc, &s.files, &data, &|_| {}).map(|p| p.display().to_string())),
-            Mode::Prepare => prepare(&s, &data),
+            Mode::Prepare => prepare(&s, update.as_deref(), &data),
             Mode::Play => {
                 // Before the log, which belongs to the other one.
                 if !alone(&data).with_context(|| format!("writing to {}", data.display()))? {

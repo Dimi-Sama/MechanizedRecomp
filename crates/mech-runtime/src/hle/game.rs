@@ -9,6 +9,8 @@ use std::sync::{Mutex, OnceLock};
 const NONE: u64 = 2;
 const DISC: u32 = 1;
 const GAME_DATA: u32 = 3;
+/// The program that runs is the one of an update.
+const FROM_UPDATE: u32 = 1;
 const NOT_A_PATCH: u32 = 0x8002_cb27;
 const PARAM: u32 = 0x8002_cb07;
 const BUSY: u32 = 0x8002_cb23;
@@ -22,8 +24,11 @@ fn param() -> &'static BTreeMap<String, String> {
     static P: OnceLock<BTreeMap<String, String>> = OnceLock::new();
     P.get_or_init(|| {
         let e = vfs::on_disc("/PS3_GAME/PARAM.SFO").unwrap_or_else(|| stop("the disc has no PARAM.SFO"));
-        let data = vfs::files().disc.read(e).and_then(|d| mech_disc::sfo::parse(&d));
-        data.unwrap_or_else(|e| stop(&format!("PARAM.SFO: {e}")))
+        let data = match vfs::of_update("PARAM.SFO") {
+            Some(d) => Ok(d.to_vec()),
+            None => vfs::files().disc.read(e),
+        };
+        data.and_then(|d| mech_disc::sfo::parse(&d)).unwrap_or_else(|e| stop(&format!("PARAM.SFO: {e}")))
     })
 }
 fn put_size(at: u32) {
@@ -43,7 +48,7 @@ fn host(path: &str) -> std::path::PathBuf {
 fn boot_check(c: &mut Call) -> u64 {
     mem::w32(c.arg(0), DISC);
     if c.arg(1) != 0 {
-        mem::w32(c.arg(1), 0);
+        mem::w32(c.arg(1), if vfs::update().is_some() { FROM_UPDATE } else { 0 });
     }
     put_size(c.arg(2));
     if c.arg(3) != 0 {
@@ -109,7 +114,12 @@ static LAST_NAME: Mutex<Option<String>> = Mutex::new(None);
 
 pub const LIBRARY: Library = &[
     ("cellGameBootCheck", boot_check),
-    ("cellGamePatchCheck", |_| error(NOT_A_PATCH)),
+    ("cellGamePatchCheck", |c| {
+        let Some(folder) = vfs::update() else { return error(NOT_A_PATCH) };
+        put_size(c.arg(0));
+        *CHECKED.lock().unwrap() = Some(folder);
+        0
+    }),
     ("cellGameDataCheck", |c| {
         *LAST_NAME.lock().unwrap() = Some(c.text(1));
         data_check(c)

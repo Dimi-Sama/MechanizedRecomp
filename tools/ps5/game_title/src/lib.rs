@@ -30,6 +30,8 @@ use std::path::{Path, PathBuf};
 /// Where a player puts the game. The title's own folder is lost when the title is deleted, and this one is not.
 const FOLDER: &str = "/data/mechanizedrecomp/";
 
+const NO_UPDATE: &str = "The game's update is missing. Make this file again with the launcher on a PC, or put the launcher's folder \"update\" beside it.";
+
 /// A folder to look in, and whether it is only for this game. Others hold whatever their owner put there.
 type Place = (PathBuf, bool);
 
@@ -43,6 +45,7 @@ struct Game {
     disc: PathBuf,
     executable: mech_disc::pack::Source,
     sdata: Vec<mech_disc::pack::Named>,
+    update: files::Update,
 }
 
 /// The first game in these places that is whole. Otherwise, what is wrong with the first that is not.
@@ -82,8 +85,12 @@ fn check(disc: &Path, folder: &Path, own: bool) -> Result<Game, Option<Missing>>
     let found = files::check_decrypted(if whole { disc } else { folder });
     let found = found.and_then(|f| f.executable(version).cloned().map(|e| (e, f.sdata)));
     let (executable, sdata) = found.map_err(|why| Some(Missing::Wrong(name(), why)))?;
+    // Behind the disc image, or beside it as the launcher on a PC has it: `update/<number of the game>`.
+    let update = files::find_update(disc, version).or_else(|| files::find_update(folder, version));
+    let update = update.or_else(|| files::find_update(Path::new(FOLDER), version));
+    let update = update.ok_or_else(|| Some(Missing::Wrong(name(), NO_UPDATE.into())))?;
     eprintln!("{}: {}", version.name(), disc.display());
-    Ok(Game { disc: disc.into(), executable, sdata })
+    Ok(Game { disc: disc.into(), executable, sdata, update })
 }
 
 /// Reads the settings, or writes the first ones: 4K, and the language of the console.
@@ -211,7 +218,13 @@ mod console {
                 Err(e) => eprintln!("note: the game stays on the drive: {e}"),
             }
         }
-        let config = mech_runtime::Config { disc: game.disc, executable: game.executable, data, sdata: game.sdata };
+        let config = mech_runtime::Config {
+            disc: game.disc,
+            executable: game.executable,
+            data,
+            sdata: game.sdata,
+            update: Some(game.update),
+        };
         let Err(e) = mech_runtime::run(config);
         eprintln!("Error: {e:#}");
         mech_runtime::give_up(&format!("{e:#}"))

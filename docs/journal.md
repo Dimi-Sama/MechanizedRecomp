@@ -1132,3 +1132,16 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
   like this, and so would software that puts itself into the process. **Not proven**; the player's hardware is not known.
 - `processor::gently` leaves a note while it works. If the note is still there at the next start, a quarter of the threads are used, then one. Tried by ending the program in the
   middle: 9.8 s on 6 threads for all 95182 functions, and the note was gone.
+
+### 2026-12-30: the publisher's update
+
+- Sony's list has 01.02 for BLUS31194, 01.01 for BLES01898 and 01.03 for BLJM61014. The two that matter here are the same: all 31 files that both packages have are equal, the others are
+  texts of a language or region, and 99.995 % of the code, in pieces of 12 instructions without addresses, is in both (the discs: 99.991 %).
+- All changes to the program (`look`, `aspect`, `rate`, `room`) are found again. Two patterns had a distance from `r2` in them, which moved; `rate` ignores such distances now.
+- The package is unpacked by RPCS3 without a window (`--headless --installpkg`), as a copy in a folder of its own, because it installs into its own folder on Windows. The one of a player can
+  be too old for that (0.0.40 on the Steam Deck here), and then the known build is downloaded. It took 11 s on the Deck with both downloads.
+- Only files with known checksums are used: the program, `PARAM.SFO` and `patch.bnd`. They are in `update/<number>` of the data folder, or behind the disc image for the PS5.
+- Tried by script on the PC: the USA version from an old save into the fighting of mission 1, and the European one through the UNAC fight. **Not tried:** a mission to its end, a new game, and the
+  PS5.
+- RecompLauncher installs full releases only, and runs `--prepare` again after each. The update is an optional input there; left out or empty, it comes from Sony. Tried as it would call it: with
+  no file, the right one, and one of another region (`wrong-input update …`). Not tried inside RecompLauncher. Its rules forbid "a game download", but allow files that a project may not ship.

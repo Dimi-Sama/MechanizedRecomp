@@ -60,6 +60,7 @@ pub use starting::{Missing, bring, wait_for_game};
 
 use anyhow::{Context, Result};
 use mech_codegen::{Image, stored};
+use mech_disc::game_files::Update;
 use mech_disc::pack::{Named, Source};
 use mech_elf::{Elf, PT_LOAD, PT_TLS, prx};
 use std::convert::Infallible;
@@ -75,6 +76,8 @@ pub struct Config {
     pub data: PathBuf,
     /// Decrypted copies of the disc's SDATA files, with `.unedat` behind the names.
     pub sdata: Vec<Named>,
+    /// The publisher's update of the game, which has its own program. That one then runs.
+    pub update: Option<Update>,
 }
 
 /// What the user can choose. `MECH_RATE`, `MECH_FULLSCREEN`, `MECH_GPU`, `MECH_SIZE`,
@@ -179,13 +182,20 @@ pub fn choose(options: Options) {
 pub fn run(config: Config) -> Result<Infallible> {
     let begin = Instant::now();
     processor::check()?;
-    vfs::init(&config.disc, &config.data, config.sdata)?;
     starting::begin();
     let modules = match firmware() {
         Some(f) => MODULES.iter().map(|m| read(&f.join(m))).collect::<Result<Vec<_>>>()?,
         None => Vec::new(),
     };
-    let mut executable = config.executable.read().context("reading the decrypted program")?;
+    let (program, update) = match config.update {
+        Some(u) => {
+            eprintln!("with the game's update {}", u.number);
+            (u.executable, Some(u.files))
+        }
+        None => (config.executable, None),
+    };
+    vfs::init(&config.disc, &config.data, config.sdata, update)?;
+    let mut executable = program.read().context("reading the decrypted program")?;
     rate::adjust(&mut executable);
     room::adjust(&mut executable);
     let look = look::adjust(&mut executable);
@@ -260,7 +270,8 @@ pub fn run(config: Config) -> Result<Infallible> {
     let (entry, page) = (elf.entry as u32, param.malloc_page_size);
     // argv, then envp, each a list of 64-bit pointers that ends with 0.
     let args = mem::system(0x100);
-    mem::put_cstr(args + 0x40, 0xc0, PROGRAM_PATH);
+    let program = vfs::update().map_or(PROGRAM_PATH.into(), |u| format!("{u}/USRDIR/EBOOT.BIN"));
+    mem::put_cstr(args + 0x40, 0xc0, &program);
     mem::w64(args, args as u64 + 0x40);
     thread::since_boot();
     thread::start(main.clone(), entry, 0, move |c| {

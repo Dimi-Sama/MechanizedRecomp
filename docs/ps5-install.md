@@ -6,7 +6,7 @@ Nothing of the game is in here: you need your own disc image, and a PC with RPCS
 ## Installing
 
 1. **On a PC**, start [MechanizedRecomp](https://github.com/Dimi-Sama/MechanizedRecomp/releases) and choose your decrypted disc image. Then take **Tools > Prepare for PS5**. It makes one file,
-   `MechanizedRecomp-PS5-….iso`, beside your disc image, which stays as it is. If the decrypted files are not there yet, your RPCS3 makes them.
+   `MechanizedRecomp-PS5-….iso`, beside your disc image, which stays as it is. If the decrypted files or the game's update are not there yet, they are made and downloaded first.
 2. **The game's folder:** download `MechanizedRecomp-v…-PS5.zip` from the [releases](https://github.com/Dimi-Sama/MechanizedRecomp/releases), unpack it, and copy the folder `PPSA99413` to `/data/homebrew/` with an FTP
    program. ShadowMountPlus then shows it on the home screen. RecompStore can do this step.
 3. Put **that one file** in one of these places:
@@ -21,6 +21,9 @@ Nothing of the game is in here: you need your own disc image, and a PC with RPCS
 Saves are in `PPSA99413/data`, wherever the file is. **Deleting the title deletes them.**
 
 To take your saves from a PC along, copy `dev_hdd0/home` from the data folder there (**Tools > Open data folder**) to `PPSA99413/data/dev_hdd0/home`.
+
+**Coming from 0.1.2?** The game now needs the publisher's update. Take **Prepare for PS5** again, with the new launcher. Or, without copying the large file once more, copy the folder `update`
+from the launcher's data folder (**Tools > Open data folder**) beside the game file on the console, for example to `/data/mechanizedrecomp/update`.
 
 **Coming from 0.1.1?** Your files in `game` still work. The folder `data/dev_hdd0/game` is not needed any more.
 

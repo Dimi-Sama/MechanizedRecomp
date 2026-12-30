@@ -6,9 +6,6 @@ use crate::fetch;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 
-/// Which versions are offered, as in the settings and in the menu.
-pub const CHANNELS: [(&str, &str); 3] = [("stable", "Stable"), ("beta", "Beta"), ("off", "Off")];
-
 const LIST: &str = "https://api.github.com/repos/Dimi-Sama/MechanizedRecomp/releases?per_page=30";
 const FILES: &str = "https://github.com/Dimi-Sama/MechanizedRecomp/releases/download/";
 /// More than any version has, so that a wrong answer does not fill the disk.

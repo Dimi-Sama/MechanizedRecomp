@@ -16,11 +16,19 @@
       "help": "RPCS3 decrypts what the game needs. Or choose a folder with EBOOT.elf, script.bhd.sdat.unedat and script.bdt.sdat.unedat from the disc.",
       "role": "other",
       "formats": [{ "type": "folder" }]
+    },
+    {
+      "id": "update",
+      "label": "The game's last update (.pkg): 1.02 for BLUS31194, 1.01 for BLES01898",
+      "help": "Only if you have it as a file. Otherwise it is downloaded from Sony's server.",
+      "role": "update",
+      "optional": true,
+      "formats": [{ "type": "file", "extensions": ["pkg"] }]
     }
   ],
   "prepare": {
     "program": ["MechanizedRecomp.exe", "MechanizedRecomp-Linux-x64.AppImage", "MechanizedRecomp"],
-    "args": ["--prepare", "--game={input:game}", "--files={input:files}", "--data={data}"],
+    "args": ["--prepare", "--game={input:game}", "--files={input:files}", "--update={input:update}", "--data={data}"],
     "label": "Checking your files"
   },
   "start": {

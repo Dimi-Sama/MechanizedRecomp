@@ -17,6 +17,8 @@ pub struct Files {
     pub sdata: Vec<Named>,
     /// The folder that the game installs itself to, if it is answered from the disc image, and what is in its `install.dat`.
     installed: Option<(String, &'static [u8])>,
+    /// The folder where a console has the publisher's update, and what is in it, if that is in use.
+    update: Option<(String, Vec<(String, &'static [u8])>)>,
 }
 static FILES: OnceLock<Files> = OnceLock::new();
 
@@ -25,12 +27,25 @@ static FILES: OnceLock<Files> = OnceLock::new();
 pub fn data() -> &'static Path {
     &files().data
 }
-pub fn init(image: &Path, data: &Path, sdata: Vec<Named>) -> Result<()> {
+/// `update` has the files that belong to the program, if it is the one of an update.
+pub fn init(image: &Path, data: &Path, sdata: Vec<Named>, update: Option<Vec<Named>>) -> Result<()> {
     for d in ["dev_hdd0/game", "dev_hdd1"] {
         std::fs::create_dir_all(data.join(d))?;
     }
-    let mut f = Files { image: image.into(), disc: Disc::open(image)?, data: data.into(), sdata, installed: None };
+    let mut f = Files {
+        image: image.into(),
+        disc: Disc::open(image)?,
+        data: data.into(),
+        sdata,
+        installed: None,
+        update: None,
+    };
     let id = f.disc.disc_id.replace('-', "");
+    if let Some(all) = update {
+        // It is 3 MB, and read all the time.
+        let read = |(name, source): Named| anyhow::Ok((name, &*source.read()?.leak()));
+        f.update = Some((id.clone(), all.into_iter().map(read).collect::<Result<_>>()?));
+    }
     if let Some((_, date)) = DATES.iter().find(|d| d.0 == id) {
         let name = format!("{id}_INSTALL");
         let mut archives = Vec::new();
@@ -59,6 +74,14 @@ fn whole(dir: &Path, archives: &[(&str, u64)]) -> bool {
     size(dir.join("PARAM.SFO")) > 0
         && size(user.join("install.dat")) > 0
         && archives.iter().all(|(name, bytes)| size(user.join("bind").join(name)) == *bytes)
+}
+/// The folder of the game's update as the program sees it, if it is in use.
+pub fn update() -> Option<String> {
+    files().update.as_ref().map(|u| format!("/dev_hdd0/game/{}", u.0))
+}
+/// A file of the update.
+pub fn of_update(name: &str) -> Option<&'static [u8]> {
+    files().update.as_ref()?.1.iter().find(|f| f.0.eq_ignore_ascii_case(name)).map(|f| f.1)
 }
 /// Whether this folder of `/dev_hdd0/game` is answered from the image.
 pub fn from_image(name: &str) -> bool {
@@ -169,6 +192,14 @@ pub fn resolve(path: &str) -> Option<Place> {
             ["USRDIR", "install.dat"] => files().installed.as_ref().map(|i| Place::Own(i.1)),
             _ => Some(Place::Disc("/PS3_GAME".to_string() + &rest(3))),
         },
+        "dev_hdd0"
+            if parts.len() > 3 && parts[1] == "game" && files().update.as_ref().is_some_and(|u| u.0 == parts[2]) =>
+        {
+            match parts[3..] {
+                ["PARAM.SFO"] | ["USRDIR", "bind", _] => of_update(parts[parts.len() - 1]).map(Place::Own),
+                _ => None,
+            }
+        }
         "dev_hdd0" | "dev_hdd1" => {
             let parts = with_user(&parts, crate::options().user);
             Some(Place::Host(parts.iter().fold(files().data.clone(), |p, x| p.join(x))))

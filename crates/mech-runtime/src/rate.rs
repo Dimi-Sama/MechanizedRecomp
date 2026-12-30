@@ -80,10 +80,19 @@ fn changes(blanks: u32, processors: usize) -> Vec<Change> {
     all
 }
 
-/// Where these instructions lie in the file, if they are there exactly once.
+/// Where these instructions lie in the file, if they are there exactly once. Loads that count from `r2`, where the program
+/// keeps the addresses of its data, may have any distance: an update of the game moves its data.
 fn find(code: &[u32], file: &[u8]) -> Option<usize> {
-    let code: Vec<u8> = code.iter().flat_map(|w| w.to_be_bytes()).collect();
-    let mut found = (0..file.len()).step_by(4).filter(|n| file[*n..].starts_with(&code));
+    let of_data = |w: u32| w >> 26 == 32 && w >> 16 & 31 == 2;
+    let same = |w: &[u8], c: &u32| {
+        let w = u32::from_be_bytes(w.try_into().unwrap());
+        w == *c || of_data(*c) && w >> 16 == c >> 16
+    };
+    let fits = |n: &usize| {
+        let here = &file[*n..];
+        here.len() >= code.len() * 4 && here.chunks_exact(4).zip(code).all(|(w, c)| same(w, c))
+    };
+    let mut found = (0..file.len()).step_by(4).filter(fits);
     let first = found.next()?;
     found.next().is_none().then_some(first)
 }
@@ -120,6 +129,9 @@ mod tests {
         file.extend(&code);
         assert_eq!(find(&words, &file), None);
         assert_eq!(find(&words, &code[..4]), None);
+        // `lwz r30, 0x3a50(r2)` finds the one with another distance, but not from another register.
+        let file = [0x83c2_3a80u32, 7].map(u32::to_be_bytes).concat();
+        assert_eq!((find(&[0x83c2_3a50, 7], &file), find(&[0x83c3_3a50, 7], &file)), (Some(0), None));
     }
 
     #[test]

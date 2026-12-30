@@ -9,6 +9,8 @@ pub enum Want {
     Folder,
     /// A zip with saves.
     Saves,
+    /// The package of the game's update.
+    Package,
 }
 #[derive(Clone, PartialEq, Debug)]
 pub enum Entry {
@@ -72,7 +74,11 @@ impl Browser {
             None => places().into_iter().map(Entry::Folder).collect(),
             Some(f) => {
                 let (folders, files) = inside(f);
-                let end = if self.want == Want::Saves { "zip" } else { "iso" };
+                let end = match self.want {
+                    Want::Saves => "zip",
+                    Want::Package => "pkg",
+                    Want::Disc | Want::Folder => "iso",
+                };
                 let fits = |p: &PathBuf| p.extension().is_some_and(|e| e.eq_ignore_ascii_case(end));
                 let first = if self.want == Want::Folder { vec![Entry::Here, Entry::Up] } else { vec![Entry::Up] };
                 let files = files.into_iter().filter(|p| self.want != Want::Folder && fits(p)).map(Entry::File);

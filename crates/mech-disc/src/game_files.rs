@@ -12,6 +12,12 @@ pub enum Version {
     Europe,
 }
 impl Version {
+    pub fn id(self) -> &'static str {
+        match self {
+            Version::Usa => "BLUS31194",
+            Version::Europe => "BLES01898",
+        }
+    }
     pub fn name(self) -> &'static str {
         match self {
             Version::Usa => "USA version, BLUS31194",
@@ -21,6 +27,73 @@ impl Version {
 }
 const USA_PROGRAM: &str = "58242fdddb81afdc4ef5ad29cd29efbb4b2886a4dabeba4c456ce02ad3c57b3d";
 const EUROPE_PROGRAM: &str = "b58e130f78cd2a6fdc8a26a148a4117b7e753afd3af9885e335a20c3f1632bad";
+
+/// The publisher's last update of a version. Players meet each other only with it.
+struct Known {
+    of: Version,
+    number: &'static str,
+    /// SHA-256 of [`UPDATE`]'s files.
+    sums: [&'static str; 3],
+}
+const UPDATES: [Known; 2] = [
+    Known {
+        of: Version::Usa,
+        number: "1.02",
+        sums: [
+            "3fe28771dd4b72a35bc88e86057fdff69223039f791796cd7acfb8817581e24a",
+            "a56caa39b0d1a2bf082fc5dd14e4222ab2db102790df8cae3d82eafe496a79b8",
+            "af1bd94374b1265e2d709c7d9ff37960e610dce2d033759a2f5ffbee72f1aa0e",
+        ],
+    },
+    Known {
+        of: Version::Europe,
+        number: "1.01",
+        sums: [
+            "780f53c703611e5937217570582c069542aec5bb2516c31d0ce95099a71f5040",
+            "92c4f1ff763d49538976a5c3da39a014dc857cb0ce03514bed96ca4337940ce0",
+            "530d58dc583b10da184831170e5f4c4afff47478a2d1f083283b520523b9728e",
+        ],
+    },
+];
+/// What the program needs of an update: its own successor, what it is, and the data that changed.
+pub const UPDATE: [&str; 3] = [PROGRAM, "PARAM.SFO", "patch.bnd"];
+/// Where an update is among other files: below this, in a folder with the game's number.
+pub const UPDATE_FOLDER: &str = "update";
+
+#[derive(Debug, Clone, PartialEq)]
+pub struct Update {
+    pub number: &'static str,
+    pub executable: Source,
+    /// The others of [`UPDATE`].
+    pub files: Vec<Named>,
+}
+impl Update {
+    /// With these files, if they are the ones that the publisher made.
+    fn of(version: Version, find: impl Fn(&str) -> Option<Source>) -> Option<Update> {
+        let known = UPDATES.iter().find(|u| u.of == version)?;
+        let mut files = Vec::new();
+        for (name, sum) in UPDATE.iter().zip(known.sums) {
+            let source = find(name)?;
+            if iso::hash(&mut &source.read().ok()?[..]).ok()? != sum {
+                return None;
+            }
+            files.push((name.to_string(), source));
+        }
+        let executable = files.remove(0).1;
+        Some(Update { number: known.number, executable, files })
+    }
+}
+/// The update of a version, if it is whole. `place` is a folder with [`UPDATE_FOLDER`] in it, or a disc image that has
+/// the files behind it.
+pub fn find_update(place: &Path, version: Version) -> Option<Update> {
+    if place.is_file() {
+        let files = pack::open(place).ok()??.files;
+        let named = |name: &str| format!("{UPDATE_FOLDER}/{name}");
+        return Update::of(version, |n| files.iter().find(|f| f.0 == named(n)).map(|f| f.1.clone()));
+    }
+    let folder = place.join(UPDATE_FOLDER).join(version.id());
+    Update::of(version, |n| Some(folder.join(n)).filter(|p| p.is_file()).map(Source::File))
+}
 
 /// Reasons are sentences for the user.
 pub fn check_disc(path: &Path) -> Result<Version, String> {
@@ -95,9 +168,19 @@ const PROGRAM: &str = "EBOOT.elf";
 const SDATA: [&str; 2] = ["script.bhd.sdat.unedat", "script.bdt.sdat.unedat"];
 
 /// Writes one file with the disc image and what belongs to it.
-pub fn write_pack(disc: &Path, found: &Decrypted, to: &Path, progress: &dyn Fn(f32)) -> Result<(), String> {
+pub fn write_pack(
+    disc: &Path,
+    found: &Decrypted,
+    update: &Update,
+    to: &Path,
+    progress: &dyn Fn(f32),
+) -> Result<(), String> {
     let mut files = vec![(PROGRAM, found.executable(check_disc(disc)?)?)];
     files.extend(found.sdata.iter().map(|(name, source)| (name.as_str(), source)));
+    let of_update = [(PROGRAM, &update.executable)].into_iter().chain(update.files.iter().map(|f| (&*f.0, &f.1)));
+    let named: Vec<(String, &Source)> =
+        of_update.map(|(name, source)| (format!("{UPDATE_FOLDER}/{name}"), source)).collect();
+    files.extend(named.iter().map(|(name, source)| (name.as_str(), *source)));
     pack::write(disc, &files, to, progress)
 }
 /// What is behind a disc image, if there is anything.
@@ -175,6 +258,20 @@ mod tests {
         assert!(check_disc(&deep.join("one.sdat")).unwrap_err().contains("not a PlayStation 3"));
         assert!(check_disc(&top).is_err());
         assert!(check_decrypted(&deep.join("eboot.ELF")).unwrap_err().contains("without the decrypted files"));
+        std::fs::remove_dir_all(&top).unwrap();
+    }
+
+    #[test]
+    fn an_update_has_to_be_the_publishers() {
+        let top = std::env::temp_dir().join(format!("mech-update-{}", std::process::id()));
+        let folder = top.join(UPDATE_FOLDER).join("BLUS31194");
+        std::fs::create_dir_all(&folder).unwrap();
+        assert_eq!(find_update(&top, Version::Usa), None);
+        for name in UPDATE {
+            std::fs::write(folder.join(name), b"something else").unwrap();
+        }
+        assert_eq!(find_update(&top, Version::Usa), None);
+        assert_eq!(find_update(&folder.join("patch.bnd"), Version::Usa), None);
         std::fs::remove_dir_all(&top).unwrap();
     }
 }

@@ -76,8 +76,8 @@ It did not reproduce a sustained drop into the 40s. Details are in the [journal]
 - Windows 10 or 11, or Linux, on x86-64, with SSE3, SSSE3, SSE4.1/4.2, POPCNT, AVX, AVX2, FMA, BMI1/2 and LZCNT enabled.
 - A graphics card with Vulkan 1.3 and a current driver. See the [required features](docs/known-limitations.md#hardware-and-installation).
 - About 7 GB: 6 for the disc image, and some for caches. Nothing is installed from it: the game reads the image itself.
-- Your own **decrypted disc image** (`.iso`), USA or European version. **It is the only game file you have to provide.**
-- For one step before the first start, [RPCS3](https://rpcs3.net) decrypts three files from your disc image. If you do not have it, the launcher can download
+- Your own **decrypted disc image** (`.iso`), USA or European version. **It is the only game file you have to provide**; the launcher can get the game's update from Sony.
+- For one step before the first start, [RPCS3](https://rpcs3.net) decrypts three files from your disc image and unpacks the update. If you do not have it, the launcher can download
   it for that and remove it afterwards. No PlayStation 3 firmware is needed, and playing does not need RPCS3.
 
 This project holds no keys, and cannot give you a disc image or tell you where to get one. Please do not ask for it in issues.
@@ -98,9 +98,12 @@ tools are needed, for SDL.
 **Start** `MechanizedRecomp` (`target/release/MechanizedRecomp` if you built it), then:
 
 1. Choose your disc image.
-2. Take **Decrypted files > Make them with RPCS3**. This is needed once. Without RPCS3 on your computer, the row says **Download it**: the launcher then gets it from its project's
+   It is under **Setup game**, like the next two steps. They are needed once.
+2. Take **Decrypted files > Make them with RPCS3**. Without RPCS3 on your computer, the row says **Download it**: the launcher then gets it from its project's
    GitHub page, checks it, uses it and removes it.
-3. Take **Sortie**.
+3. Take **Game update**: the publisher's last update, which this game needs from now on. **Download it from Sony** gets it from the server that the console uses, or **Choose your own file** takes
+   a `.pkg` that you have kept, in case that server is gone one day. It is 1.02 for the USA disc and 1.01 for the European one, which are the same but for the languages. RPCS3 unpacks it.
+4. Take **Sortie**.
 
 The first start compiles the game, which took 22 seconds
 on a Steam Deck. Shaders are made when they are first needed, so the first visit to a place can stutter.

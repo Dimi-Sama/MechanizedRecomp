@@ -3,12 +3,13 @@
 use crate::browse::{Browser, Entry, Want};
 use crate::decrypt::{self, Rpcs3};
 use crate::fetch;
-use crate::files::{Decrypted, Version, check_decrypted, check_disc};
+use crate::files::{Decrypted, Update, Version, check_decrypted, check_disc};
+use crate::game_update;
 use crate::look::{self, Art, DIM, GREEN, LIGHT, Look, ORANGE, RED, SIZE, Sight, YELLOW};
 use crate::profiles::{self, Profile};
 use crate::report::{self, KINDS};
-use crate::settings::{BUTTONS, FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, TURNS, languages};
-use crate::update::{self, CHANNELS, New};
+use crate::settings::{BUTTONS, CHANNELS, FILTERS, LANGUAGES, RATES, SHADOWS, SIZES, Settings, TURNS, languages};
+use crate::update::{self, New};
 use crate::{output, pad, ps5, steam};
 use anyhow::{Result, anyhow};
 use eframe::egui::{self, Align2, Color32, Key, Pos2, Rect, Sense, TextureHandle, TextureOptions, Vec2, pos2, vec2};
@@ -26,12 +27,18 @@ enum Item {
     /// Only there when there is a newer version.
     Update,
     Play,
+    Setup,
+    // Of the page to set up the game.
     Disc,
     Files,
+    Patch,
     // Of the page about the decrypted files.
     Decrypt,
     Choose,
-    // Of the first page again.
+    // Of the page about the game's update.
+    Download,
+    Package,
+    // Of the other pages with settings.
     Language,
     Rate,
     FpsOverlay,
@@ -44,6 +51,7 @@ enum Item {
     Gpu,
     Profile,
     Graphics,
+    Options,
     Controls,
     Tools,
     Leave,
@@ -82,9 +90,12 @@ const NO_RPCS3: &str = if cfg!(windows) {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Page {
     Main,
+    Setup,
     Files,
+    Patch,
     Profiles,
     Graphics,
+    Options,
     Controls,
     Tools,
     Report,
@@ -93,7 +104,10 @@ impl Page {
     fn title(self) -> &'static str {
         match self {
             Page::Main => "Mechanized Recomp",
-            Page::Files => "Mechanized Recomp / Decrypted files",
+            Page::Setup => "Mechanized Recomp / Setup game",
+            Page::Files => "Mechanized Recomp / Setup game / Decrypted files",
+            Page::Patch => "Mechanized Recomp / Setup game / Game update",
+            Page::Options => "Mechanized Recomp / Game options",
             Page::Profiles => "Mechanized Recomp / Profiles",
             Page::Graphics => "Mechanized Recomp / Graphics",
             Page::Controls => "Mechanized Recomp / Controls",
@@ -105,11 +119,23 @@ impl Page {
     fn items(self, steam: bool) -> Vec<Item> {
         let all: &[Item] = match self {
             Page::Main => &ITEMS,
+            Page::Setup => &[Item::Disc, Item::Files, Item::Patch, Item::Back],
             Page::Files => &[Item::Decrypt, Item::Choose, Item::Back],
+            Page::Patch => &[Item::Download, Item::Package, Item::Back],
+            Page::Options => &[Item::Language, Item::Volume, Item::FpsOverlay, Item::Back],
             Page::Profiles => {
                 &[Item::Profile, Item::Name, Item::New, Item::Export, Item::Import, Item::Remove, Item::Back]
             }
-            Page::Graphics => &[Item::Size, Item::Upscaling, Item::Shadows, Item::Filter, Item::Gpu, Item::Back],
+            Page::Graphics => &[
+                Item::Rate,
+                Item::Size,
+                Item::Screen,
+                Item::Upscaling,
+                Item::Shadows,
+                Item::Filter,
+                Item::Gpu,
+                Item::Back,
+            ],
             Page::Controls => &[Item::Mouse, Item::Gyro, Item::Buttons, Item::Keys, Item::Back],
             Page::Tools => &[Item::Steam, Item::Ps5, Item::Report, Item::Folder, Item::Channel, Item::Back],
             Page::Report => &[Item::Kind, Item::Saves, Item::Make, Item::Web, Item::Back],
@@ -117,21 +143,8 @@ impl Page {
         all.iter().copied().filter(|i| steam || *i != Item::Steam).collect()
     }
 }
-const ITEMS: [Item; 13] = [
-    Item::Play,
-    Item::Disc,
-    Item::Files,
-    Item::Profile,
-    Item::Language,
-    Item::Rate,
-    Item::FpsOverlay,
-    Item::Screen,
-    Item::Volume,
-    Item::Graphics,
-    Item::Controls,
-    Item::Tools,
-    Item::Leave,
-];
+const ITEMS: [Item; 8] =
+    [Item::Play, Item::Setup, Item::Profile, Item::Graphics, Item::Options, Item::Controls, Item::Tools, Item::Leave];
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 pub enum Action {
@@ -205,6 +218,8 @@ struct Done {
     new: Option<Profile>,
     /// The folder with decrypted files that was made.
     files: Option<PathBuf>,
+    /// The game's update is there now.
+    patched: bool,
     /// A file to show to the user.
     show: Option<PathBuf>,
     /// This program was replaced.
@@ -212,7 +227,7 @@ struct Done {
 }
 impl Done {
     fn say(say: String) -> Done {
-        Done { say, new: None, files: None, show: None, updated: false }
+        Done { say, new: None, files: None, patched: false, show: None, updated: false }
     }
 }
 
@@ -241,6 +256,8 @@ struct App {
     back: Option<TextureHandle>,
     logo: Option<TextureHandle>,
     files: Check<Decrypted>,
+    /// The game's update, once the disc is known.
+    patch: Check<Option<Update>>,
     /// The player's RPCS3, which can decrypt the files.
     rpcs3: Check<Rpcs3>,
     gpus: Vec<String>,
@@ -260,6 +277,14 @@ fn check_disc_with_art(p: &Path) -> Result<(Version, Art), String> {
     check_disc(p).map(|v| (v, Art::load(p)))
 }
 
+fn check_patch(ctx: &egui::Context, disc: &Path, data: &Path) -> Check<Option<Update>> {
+    if disc.as_os_str().is_empty() {
+        return Check { coming: None, result: None };
+    }
+    let (disc, data) = (disc.to_path_buf(), data.to_path_buf());
+    Check::run(ctx, move || check_disc(&disc).map(|v| game_update::find(&disc, &data, v)))
+}
+
 /// What any controller asks for, as long as somebody listens.
 fn listen(ctx: egui::Context) -> Receiver<Action> {
     let (to, from) = channel();
@@ -276,20 +301,16 @@ fn listen(ctx: egui::Context) -> Receiver<Action> {
 /// Where each row begins, and how high it is.
 fn places(items: &[Item]) -> Vec<(f32, f32)> {
     let mut y = 209.0;
-    let small = match items.len() {
-        ..=10 => 30.0,
-        11..=13 => 25.0,
-        _ => 24.0,
-    };
+    let small = if items.len() <= 8 { 36.0 } else { 32.0 };
     let place = |item: &Item| {
         let h = match item {
             Item::Play => 44.0,
-            Item::Disc | Item::Files => 46.0,
+            Item::Disc | Item::Files | Item::Patch => 52.0,
             _ => small,
         };
         let here = (y, h);
         // A little more room between the groups.
-        y += h + if matches!(item, Item::Play | Item::Files | Item::Volume | Item::Gpu | Item::Remove | Item::Web) {
+        y += h + if matches!(item, Item::Play | Item::Patch | Item::Gpu | Item::Remove | Item::Web | Item::Tools) {
             7.0
         } else {
             1.5
@@ -341,6 +362,7 @@ impl App {
         App {
             disc: Check::start(ctx, &settings.disc, check_disc_with_art),
             files: Check::start(ctx, ps5::decrypted(&settings.disc, &settings.files), check_decrypted),
+            patch: check_patch(ctx, &settings.disc, data),
             rpcs3: Check { coming: None, result: None },
             pad: listen(ctx.clone()),
             data: data.into(),
@@ -380,8 +402,11 @@ impl App {
             _ => Ok(()),
         }
     }
+    fn checking(&self) -> bool {
+        self.disc.coming.is_some() || self.files.coming.is_some() || self.patch.coming.is_some()
+    }
     fn ready(&self) -> bool {
-        self.disc.good() && self.files.good() && self.fits().is_ok()
+        self.disc.good() && self.files.good() && self.fits().is_ok() && self.patched().is_some()
     }
 
     /// Shows a page with the cursor on a row.
@@ -397,7 +422,10 @@ impl App {
     fn back(&mut self) -> bool {
         match self.page {
             Page::Main => return false,
-            Page::Files => self.open(Page::Main, Item::Files),
+            Page::Setup => self.open(Page::Main, Item::Setup),
+            Page::Files => self.open(Page::Setup, Item::Files),
+            Page::Patch => self.open(Page::Setup, Item::Patch),
+            Page::Options => self.open(Page::Main, Item::Options),
             Page::Profiles => self.open(Page::Main, Item::Profile),
             Page::Graphics => self.open(Page::Main, Item::Graphics),
             Page::Controls => self.open(Page::Main, Item::Controls),
@@ -489,6 +517,34 @@ impl App {
             Ok(Done { show: Some(file), ..Done::say(say) })
         });
     }
+    /// Whether the game's update is there.
+    fn patched(&self) -> Option<&Update> {
+        self.patch.result.as_ref()?.as_ref().ok()?.as_ref()
+    }
+    /// Gets the game's update: the player's package, or Sony's.
+    fn get_patch(&mut self, ctx: &egui::Context, own: Option<PathBuf>) {
+        let Some(version) = self.version() else {
+            self.trouble = Some("Choose your disc image first.".into());
+            return;
+        };
+        let rpcs3 = self.rpcs3.result.clone().and_then(|r| r.ok()).or_else(|| decrypt::in_folder(&self.settings.files));
+        let (data, percent) = (self.data.clone(), self.percent.clone());
+        self.work(ctx, move || {
+            let rpcs3 = rpcs3.or_else(decrypt::find);
+            let made = game_update::make(own.as_deref(), rpcs3, version, &data, &|part| {
+                percent.store((part * 100.0) as u32, Ordering::Relaxed);
+            });
+            percent.store(0, Ordering::Relaxed);
+            let say = format!("The game's update {} is there.", made?.number);
+            Ok(Done { patched: true, ..Done::say(say) })
+        });
+    }
+    /// Looks for RPCS3 in the usual places, unless it is known.
+    fn look_for_rpcs3(&mut self, ctx: &egui::Context) {
+        if self.rpcs3.coming.is_none() && !self.rpcs3.good() {
+            self.rpcs3 = Check::run(ctx, || decrypt::find().ok_or_else(|| "Download it".into()));
+        }
+    }
     /// Lets the player's RPCS3 decrypt what the game needs, or one that is downloaded for that.
     fn decrypt(&mut self, ctx: &egui::Context, rpcs3: Option<Rpcs3>) {
         if !self.disc.good() {
@@ -507,7 +563,7 @@ impl App {
                     made
                 }
             }?;
-            let say = "RPCS3 has decrypted the files. The game can start now.".into();
+            let say = "RPCS3 has decrypted the files.".into();
             Ok(Done { files: Some(made), ..Done::say(say) })
         });
     }
@@ -528,7 +584,14 @@ impl App {
                 }
                 if let Some(p) = done.files {
                     self.choose_files(ctx, p);
+                    match self.patched() {
+                        Some(_) => self.open(Page::Main, Item::Play),
+                        None => self.open(Page::Setup, Item::Patch),
+                    }
+                }
+                if done.patched {
                     self.open(Page::Main, Item::Play);
+                    self.patch = check_patch(ctx, &self.settings.disc, &self.data);
                 }
                 if let Some(p) = done.new {
                     self.settings.profile = p.number;
@@ -612,6 +675,7 @@ impl App {
     fn choose_disc(&mut self, ctx: &egui::Context, p: PathBuf) {
         self.disc = Check::start(ctx, &p, check_disc_with_art);
         self.files = Check::start(ctx, ps5::decrypted(&p, &self.settings.files), check_decrypted);
+        self.patch = check_patch(ctx, &p, &self.data);
         self.settings.disc = p;
         (self.back, self.logo) = (None, None);
     }
@@ -665,7 +729,7 @@ impl App {
         let now = match want {
             Want::Disc => &self.settings.disc,
             Want::Folder => &self.settings.files,
-            Want::Saves => &shared,
+            Want::Saves | Want::Package => &shared,
         };
         if !mouse || crate::couch() {
             self.browser = Some(Browser::open(want, now));
@@ -676,6 +740,7 @@ impl App {
             Want::Disc => d.set_title("Your disc image").add_filter("Disc image", &["iso", "ISO"]).pick_file(),
             Want::Folder => d.set_title("The folder with your decrypted files, or with RPCS3").pick_folder(),
             Want::Saves => d.set_title("A zip with saves").add_filter("Zip", &["zip", "ZIP"]).pick_file(),
+            Want::Package => d.set_title("The game's update").add_filter("PS3 package", &["pkg", "PKG"]).pick_file(),
         };
         if let Some(p) = chosen {
             self.chosen(ctx, want, p);
@@ -686,6 +751,7 @@ impl App {
             Want::Disc => self.choose_disc(ctx, p),
             Want::Folder => self.choose_files(ctx, p),
             Want::Saves => self.import(ctx, p),
+            Want::Package => self.get_patch(ctx, Some(p)),
         }
     }
     fn browse(&mut self, ctx: &egui::Context, action: Action) {
@@ -727,7 +793,7 @@ impl App {
             return self.edit(action);
         }
         let item = self.items[self.at];
-        let (ready, version) = (self.ready(), self.version());
+        let (ready, checking, version) = (self.ready(), self.checking(), self.version());
         if (item, action) != (Item::Remove, Action::Use) {
             self.sure = false;
         }
@@ -752,12 +818,20 @@ impl App {
                 self.look_for_updates(ctx);
             }
             (Item::Play, None) if ready => self.start(ctx.input(|i| i.time)),
+            (Item::Play, None) if !checking => {
+                let files = self.files.good() && self.fits().is_ok();
+                let first = [(self.disc.good(), Item::Disc), (files, Item::Files), (false, Item::Patch)];
+                self.open(Page::Setup, first.into_iter().find(|f| !f.0).map_or(Item::Disc, |f| f.1));
+            }
+            (Item::Setup, None) => self.open(Page::Setup, Item::Disc),
+            (Item::Patch, None) => self.open(Page::Patch, Item::Download),
+            (Item::Download, None) => self.get_patch(ctx, None),
+            (Item::Package, None) => self.choose(ctx, Want::Package, mouse),
+            (Item::Options, None) => self.open(Page::Options, Item::Language),
             (Item::Disc, None) => self.choose(ctx, Want::Disc, mouse),
             (Item::Files, None) => {
                 self.open(Page::Files, Item::Decrypt);
-                if self.rpcs3.coming.is_none() && !self.rpcs3.good() {
-                    self.rpcs3 = Check::run(ctx, || decrypt::find().ok_or_else(|| "Download it".into()));
-                }
+                self.look_for_rpcs3(ctx);
             }
             (Item::Decrypt, None) => match &self.rpcs3.result {
                 Some(Ok(r)) => self.decrypt(ctx, Some(r.clone())),
@@ -802,7 +876,7 @@ impl App {
             (Item::Export, None) => self.export(ctx),
             (Item::Import, None) => self.choose(ctx, Want::Saves, mouse),
             (Item::Remove, None) => self.remove_profile(),
-            (Item::Graphics, None) => self.open(Page::Graphics, Item::Size),
+            (Item::Graphics, None) => self.open(Page::Graphics, Item::Rate),
             (Item::Controls, None) => self.open(Page::Controls, Item::Mouse),
             (Item::Keys, None) => {
                 let file = mech_runtime::keys_file(&self.data);
@@ -840,6 +914,35 @@ impl App {
                 "Decrypted files",
                 short(&s.files, 38),
                 "What the disc and the console keep encrypted. Your RPCS3 can make these files, or you choose a folder with them.",
+            ),
+            Item::Setup => (
+                "Setup game",
+                match (self.ready(), self.patched()) {
+                    (true, Some(u)) => format!("Ready, version {}", u.number),
+                    _ if self.checking() => "Checking…".into(),
+                    _ => "Something is missing".into(),
+                },
+                "Your disc image, the decrypted files, and the game's update.",
+            ),
+            Item::Patch => (
+                "Game update",
+                String::new(),
+                "The publisher's last update of the game: 1.02 in the USA, 1.01 in Europe. The game needs it.",
+            ),
+            Item::Download => (
+                "Download it from Sony",
+                self.busy(),
+                "Gets it from the server that the console uses (37 MB). RPCS3 unpacks it, and is downloaded for that if you have none.",
+            ),
+            Item::Package => (
+                "Choose your own file",
+                self.busy(),
+                "The update as a .pkg file, if you have kept one or the server is gone. You can also drop it on this window.",
+            ),
+            Item::Options => (
+                "Game options",
+                LANGUAGES.iter().find(|l| l.0 == s.language).map_or("", |l| l.1).into(),
+                "Language, volume, and the FPS overlay.",
             ),
             Item::Decrypt => (
                 "Make them with RPCS3",
@@ -954,9 +1057,11 @@ impl App {
                 self.profile().name,
                 "Each profile has its own saves and trophies. Enter shows more: a name, a new one, and saves as a zip.",
             ),
-            Item::Graphics => {
-                ("Graphics", size_name(s.size), "Resolution, upscaling, shadows, textures, and the graphics card.")
-            }
+            Item::Graphics => (
+                "Graphics",
+                size_name(s.size),
+                "Frame rate, resolution, full screen, shadows, textures, and the graphics card.",
+            ),
             Item::Controls => ("Controls", String::new(), "Mouse, keys, and aiming by tilting the controller."),
             Item::Keys => (
                 "Keys",
@@ -1052,6 +1157,12 @@ impl App {
         let status = match item {
             Item::Disc => Some(self.disc.status("Not chosen yet")),
             Item::Files => Some(self.fits().map_or_else(|why| (why, RED), |()| self.files.status("Not chosen yet"))),
+            Item::Patch => Some(match (&self.patch.result, self.patched()) {
+                _ if self.patch.coming.is_some() => ("Checking…".into(), LIGHT),
+                (_, Some(u)) => (format!("Version {} is there", u.number), GREEN),
+                (Some(Ok(_)), None) => ("Not there yet".into(), YELLOW),
+                _ => ("Choose your disc image first".into(), LIGHT),
+            }),
             _ => None,
         };
         let color = match (item, here) {
@@ -1080,10 +1191,25 @@ impl App {
         if let Some((say, color)) = status {
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 13.0, LIGHT);
             l.lines(pos2(left + 14.0 * unit, r.top() + r.height() * 0.74), &say, 13.0, color, 470.0);
+        } else if item == Item::Setup {
+            l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, if ready { GREEN } else { YELLOW });
+        } else if matches!(item, Item::Graphics | Item::Options) {
+            // Only shown here, and changed on their pages.
+            l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, LIGHT);
         } else if item == Item::Steam {
             let color = if matches!(self.steam, InSteam::Yes | InSteam::Restart) { GREEN } else { YELLOW };
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, color);
-        } else if matches!(item, Item::Name | Item::Export | Item::Import | Item::Make | Item::Decrypt | Item::Update) {
+        } else if matches!(
+            item,
+            Item::Name
+                | Item::Export
+                | Item::Import
+                | Item::Make
+                | Item::Decrypt
+                | Item::Update
+                | Item::Download
+                | Item::Package
+        ) {
             l.text(pos2(right, y), Align2::RIGHT_CENTER, &value, 15.0, if item == Item::Name { LIGHT } else { YELLOW });
         } else if !value.is_empty() {
             // Between two arrows at fixed places, so that they stay below the pointer.
@@ -1098,14 +1224,16 @@ impl App {
 
     fn sight(&self, closing: f32, now: f64) -> Sight {
         let s = &self.settings;
-        let state = if self.disc.coming.is_some() || self.files.coming.is_some() {
+        let state = if self.checking() {
             ("CHECKING", YELLOW)
         } else if !self.disc.good() {
             ("NO DISC", RED)
         } else if !self.files.good() {
             ("NO FILES", RED)
-        } else if !self.ready() {
+        } else if self.fits().is_err() {
             ("OTHER VERSION", RED)
+        } else if !self.ready() {
+            ("NO UPDATE", RED)
         } else {
             ("READY", GREEN)
         };
@@ -1139,6 +1267,7 @@ impl App {
         let ctx = ui.ctx().clone();
         self.disc.look();
         self.files.look();
+        self.patch.look();
         if let Some(Ok((_, art))) = &mut self.disc.result {
             let load = |i: Option<egui::ColorImage>| i.map(|i| ctx.load_texture("disc", i, TextureOptions::LINEAR));
             if let Some(t) = load(art.back.take()) {
@@ -1187,6 +1316,8 @@ impl App {
                 self.choose_files(&ctx, p);
             } else if p.extension().is_some_and(|e| e.eq_ignore_ascii_case("zip")) {
                 self.import(&ctx, p);
+            } else if game_update::is_package(&p) {
+                self.get_patch(&ctx, Some(p));
             } else {
                 self.choose_disc(&ctx, p);
             }
@@ -1297,6 +1428,7 @@ impl App {
             None if self.news.is_some() => (self.news.as_deref().unwrap_or_default(), GREEN),
             None => match &self.browser {
                 Some(b) if b.want == Want::Saves => (self.describe(Item::Import).2, YELLOW),
+                Some(b) if b.want == Want::Package => (self.describe(Item::Package).2, YELLOW),
                 Some(b) if b.want == Want::Disc => ("Your decrypted disc image (.iso), USA or Europe.", YELLOW),
                 Some(_) => ("The folder with your decrypted files, or the one with RPCS3.", YELLOW),
                 None => (self.describe(self.items[self.at]).2, YELLOW),
@@ -1343,6 +1475,7 @@ fn files(l: &Look, b: &Browser) {
         Want::Disc => "DISC IMAGE",
         Want::Folder => "DECRYPTED FILES",
         Want::Saves => "ZIP WITH SAVES",
+        Want::Package => "GAME UPDATE",
     };
     l.wide(l.at(264.0, 122.0), Align2::LEFT_CENTER, title, 18.0, Color32::WHITE);
     let place = b.folder.as_ref().map_or("Where are they?".into(), |f| short(f, 80));
@@ -1467,22 +1600,24 @@ mod tests {
             click(app, x, y);
             assert_eq!(app.items[app.at], item);
         };
+        app.open(Page::Graphics, Item::Rate);
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 1200.0, Item::Rate);
         middle(&mut app, 905.0, Item::Rate);
-        middle(&mut app, 1200.0, Item::FpsOverlay);
-        app.open(Page::Graphics, Item::Size);
         middle(&mut app, 1200.0, Item::Size);
         middle(&mut app, 905.0, Item::Shadows);
         middle(&mut app, 1200.0, Item::Filter);
         middle(&mut app, 1200.0, Item::Upscaling);
         assert!(app.settings.upscaling);
-        app.open(Page::Main, Item::Play);
         middle(&mut app, 1200.0, Item::Screen);
+        app.open(Page::Options, Item::Language);
+        middle(&mut app, 1200.0, Item::FpsOverlay);
         middle(&mut app, 905.0, Item::Volume);
         middle(&mut app, 1200.0, Item::Language);
-        // Without files nothing starts.
-        middle(&mut app, 800.0, Item::Play);
+        // Without files nothing starts, and the page for them opens.
+        app.open(Page::Main, Item::Tools);
+        click(&mut app, 800.0, 230.0);
+        assert_eq!((app.page, app.items[app.at]), (Page::Setup, Item::Disc));
         assert_eq!((app.settings.rate, app.settings.fullscreen, app.settings.volume), (60, true, 95));
         assert_eq!((app.settings.size, app.settings.shadows, app.settings.filter), ([1280, 800], 50, 2));
         assert_eq!(app.settings.language, "french");
@@ -1498,11 +1633,12 @@ mod tests {
         std::fs::write(top.join("disc/game.iso"), b"not one").unwrap();
         let settings = Settings { disc: top.join("gone.iso"), files: top.clone(), ..Settings::default() };
         let mut app = App::new(&ctx, settings, Path::new("unused"), None);
-        app.items = Page::Main.items(true);
+        app.steam_here = true;
+        app.open(Page::Setup, Item::Disc);
         let go = |app: &mut App, all: &[Action]| all.iter().for_each(|a| app.act(&ctx, *a, false));
         use Action::{Change, Leave, Move, Use};
         // Down to the disc, into the folder, past ".." to the file.
-        go(&mut app, &[Move(1), Use, Move(1), Use]);
+        go(&mut app, &[Use, Move(1), Use]);
         assert!(app.browser.is_some());
         go(&mut app, &[Move(1), Use]);
         assert!(app.browser.is_none());
@@ -1513,12 +1649,15 @@ mod tests {
         go(&mut app, &[Use, Change(-1), Leave]);
         assert_eq!((app.browser.is_none(), &app.settings.files), (true, &top.join("disc")));
         go(&mut app, &[Leave]);
-        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Files));
-        go(&mut app, &[Move(2), Change(1), Change(1), Move(1), Change(1)]);
+        assert_eq!((app.page, app.items[app.at]), (Page::Setup, Item::Files));
+        // The update needs a disc.
+        go(&mut app, &[Move(1), Use, Use]);
+        assert_eq!((app.page, app.trouble.is_some()), (Page::Patch, true));
+        go(&mut app, &[Leave, Leave]);
+        assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Setup));
+        go(&mut app, &[Move(3), Use, Change(1), Change(1), Leave, Move(-1), Use, Change(1)]);
         assert_eq!((&*app.settings.language, app.settings.rate), ("spanish", 60));
-        go(&mut app, &[Move(1), Change(1), Use]);
-        assert_eq!((app.items[app.at], app.settings.fps_overlay), (Item::FpsOverlay, FpsOverlay::Detailed));
-        go(&mut app, &[Move(3), Use, Change(1), Move(1), Use, Leave]);
+        go(&mut app, &[Move(1), Change(1), Move(2), Use, Leave]);
         assert_eq!((app.settings.size, app.settings.upscaling), ([1280, 800], true));
         assert_eq!((app.page, app.items[app.at]), (Page::Main, Item::Graphics));
         go(&mut app, &[Move(99)]);
@@ -1596,8 +1735,19 @@ mod tests {
     #[test]
     fn all_rows_fit_into_the_menu() {
         for (steam, page) in [false, true].into_iter().flat_map(|s| {
-            [Page::Main, Page::Files, Page::Profiles, Page::Graphics, Page::Controls, Page::Tools, Page::Report]
-                .map(|p| (s, p))
+            [
+                Page::Main,
+                Page::Setup,
+                Page::Files,
+                Page::Patch,
+                Page::Profiles,
+                Page::Graphics,
+                Page::Options,
+                Page::Controls,
+                Page::Tools,
+                Page::Report,
+            ]
+            .map(|p| (s, p))
         }) {
             let mut items = page.items(steam);
             if page == Page::Main {
@@ -1615,14 +1765,14 @@ mod tests {
         let ctx = egui::Context::default();
         let data = std::env::temp_dir().join(format!("mech-newer-{}", std::process::id()));
         let mut app = App::new(&ctx, Settings::default(), &data, None);
-        app.open(Page::Main, Item::Rate);
+        app.open(Page::Main, Item::Graphics);
         let (to, coming) = channel();
         app.newer.coming = Some(coming);
         app.follow_updates();
         assert_eq!(app.items[0], Item::Play);
         to.send(Ok(Some(New::default()))).unwrap();
         app.follow_updates();
-        assert_eq!((app.items[0], app.items[app.at]), (Item::Update, Item::Rate));
+        assert_eq!((app.items[0], app.items[app.at]), (Item::Update, Item::Graphics));
         app.open(Page::Tools, Item::Channel);
         app.act(&ctx, Action::Change(1), false);
         assert_eq!(app.settings.updates, "beta");

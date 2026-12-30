@@ -1,7 +1,7 @@
 //! Makes the one file that the PS5 version needs, which the player copies to the console.
 
-use crate::files::{Decrypted, Version, check_decrypted, check_disc, write_pack};
-use crate::{decrypt, profiles};
+use crate::files::{Decrypted, Version, check_decrypted, check_disc, find_update, write_pack};
+use crate::{decrypt, game_update, profiles};
 use mech_disc::pack;
 use std::path::{Path, PathBuf};
 
@@ -26,12 +26,20 @@ fn find(disc: &Path, files: &Path, data: &Path, version: Version) -> Result<Decr
 /// Returns the file. It is made beside the disc image, or in the folder "shared" if nothing can be written there.
 pub fn make(disc: &Path, files: &Path, data: &Path, progress: &dyn Fn(f32)) -> Result<PathBuf, String> {
     let version = check_disc(disc)?;
-    if pack::is(disc) {
-        check_decrypted(disc)?;
-        return Ok(disc.into());
-    }
-    let found = find(disc, files, data, version)?;
-    let id = if version == Version::Usa { "BLUS31194" } else { "BLES01898" };
+    let update = match game_update::find(disc, data, version) {
+        Some(u) => u,
+        None => game_update::make(None, decrypt::in_folder(files).or_else(decrypt::find), version, data, progress)?,
+    };
+    let found = if pack::is(disc) {
+        let found = check_decrypted(disc)?;
+        if find_update(disc, version).is_some() {
+            return Ok(disc.into());
+        }
+        // It was made before the player had the update.
+        found
+    } else {
+        find(disc, files, data, version)?
+    };
     let shared = profiles::shared(data);
     let beside = disc.parent().filter(|p| can_write(p));
     let to = match beside {
@@ -41,8 +49,8 @@ pub fn make(disc: &Path, files: &Path, data: &Path, progress: &dyn Fn(f32)) -> R
             &shared
         }
     };
-    let to = to.join(format!("MechanizedRecomp-PS5-{id}.iso"));
-    write_pack(disc, &found, &to, progress)?;
+    let to = to.join(format!("MechanizedRecomp-PS5-{}.iso", version.id()));
+    write_pack(disc, &found, &update, &to, progress)?;
     Ok(to)
 }
 fn can_write(folder: &Path) -> bool {

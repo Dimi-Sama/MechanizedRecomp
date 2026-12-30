@@ -2,7 +2,6 @@
 //! itself, and one that makes no sense only loses its own value.
 
 use crate::files::Version;
-use crate::update::CHANNELS;
 use mech_runtime::FpsOverlay;
 use std::path::{Path, PathBuf};
 use toml::Value;
@@ -35,6 +34,8 @@ pub const BUTTONS: [(&str, &str); 6] = [
     ("deck", "Steam Deck"),
     ("keyboard", "Keyboard"),
 ];
+/// Which newer versions of this program are offered, as in the settings and in the menu.
+pub const CHANNELS: [(&str, &str); 3] = [("stable", "Stable"), ("beta", "Beta"), ("off", "Off")];
 /// How far a move of the mouse or the controller turns, in percent.
 pub const TURNS: [u32; 9] = [0, 25, 50, 75, 100, 150, 200, 300, 400];
 /// The languages of the game, as in the file and as they call themselves. The first three are on every disc, the others

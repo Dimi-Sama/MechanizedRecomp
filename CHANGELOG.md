@@ -4,11 +4,16 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## Not released yet
 
+- **The publisher's last update of the game is supported, and needed from now on**: 1.02 for the USA disc, 1.01 for the European one. Online play, which is being worked on, will only
+  meet players who have it. In the launcher, **Setup game > Game update** downloads it from Sony's server or takes your own `.pkg` file. On a PS5, take **Prepare for PS5** again, or copy the
+  small folder `update` beside the game file. Your saves stay.
+- **The launcher is tidier:** the first page is short, and disc image, decrypted files and update are under **Setup game**, language, volume and FPS overlay under **Game options**,
+  frame rate and window under **Graphics**.
 - **ACs look as they should in the workshop and before a mission.** They were dark there, with edges like glowing metal, and had black or sparkling patches. They
   did not get the light of what is around them, and parts of their paint were lost while loading. Reported by two players.
 - **Loading no longer loses data.** When much was unpacked at once, pieces of 64 kB could go missing, and what was in memory before stayed in their place. That hit textures most
   visibly, but could have been anything.
-- **Windows: controllers go through SDL3 now.** A player's DualSense and Xbox controller did nothing without Steam. **Not tried with a real controller yet.**
+- **Windows: controllers go through SDL3 now.** A player's DualSense and Xbox controller did nothing without Steam. That player says that it works now.
   A DualSense or DualShock 4 can vibrate on Windows now too.
 - **A crash while the game prepares itself does not have to come back.** On one player's computer, the first start ended with an error each time. After such a crash, the
   next start now prepares with fewer processor threads, which takes longer but asks less of the computer. The cause there is **not known for sure**.
