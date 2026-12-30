@@ -37,6 +37,7 @@ mod rumble;
 mod screen;
 pub use screen::parse_size;
 mod search;
+mod socket;
 mod sound;
 mod spu;
 mod starting;

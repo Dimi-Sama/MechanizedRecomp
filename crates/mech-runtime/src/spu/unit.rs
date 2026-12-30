@@ -283,9 +283,13 @@ impl Unit<'_> {
             geometry::written(ea, here);
         }
         let there = mem::bytes(ea, size);
-        // Words are the units other processors may be looking at, so small aligned transfers are single stores.
+        // Other processors may be looking at words and doublewords, so these are single stores if they are aligned.
         if put && size == 4 && ea & 3 == 0 {
             mem::store32(ea, u32::from_be_bytes((*here).try_into().unwrap()));
+        } else if put && size == 8 && ea & 7 == 0 {
+            // Among others the entries of job queues, see `jobs::look_at`.
+            let both = u64::from_ne_bytes((*here).try_into().unwrap());
+            mem::atomic64(ea).store(both, Ordering::Release);
         } else if put && (ea | size) & 7 == 0 && crate::rsx::is_mapped(ea) {
             // Possibly commands that the graphics chip is waiting for.
             mem::write_lines(ea, here);

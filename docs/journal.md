@@ -1145,3 +1145,31 @@ says nothing about what jobs of fights read. Look at the pictures of a run befor
   PS5.
 - RecompLauncher installs full releases only, and runs `--prepare` again after each. The update is an optional input there; left out or empty, it comes from Sony. Tried as it would call it: with
   no file, the right one, and one of another region (`wrong-input update …`). Not tried inside RecompLauncher. Its rules forbid "a game download", but allow files that a project may not ship.
+
+### 2026-12-30: first steps for online play
+
+**Nothing of this can be used by players yet.** The game still runs as on a console without a network.
+
+- 118 network functions of the updated program were missing. 35 of the 36 without a name got theirs by hashing likely names (`names.txt`).
+- `mech-runtime/src/socket.rs` and `hle/net.rs`: all 26 functions of `sys_net`, on the computer's sockets. They are off unless `MECH_ONLINE=1` is set. The program uses TCP, UDP, and the console's own kind for players
+  (type 6, UDP port 3658 with a virtual port). Tested on Windows and Linux among themselves. **Not compared with RPCS3 yet:** the six bytes before each packet between players. Not tried with the game.
+- `mech-net`: a client for RPCN, written after its server's source. Password, login, ticket, servers, worlds and time work against RPCN 1.12.1 with OveredLink's patches on this PC, from Windows and Linux. It takes
+  only a server whose certificate is known beforehand. It compiles for the PS5, which needs the small headers in `tools/ps5/include` and `CFLAGS_x86_64_unknown_freebsd="-ffreestanding -I…"`.
+- The public server was not contacted. To do: rooms, friends, finding other players, the gate of the world mode, scores, voice, HTTP for the regulation, and accounts in the launcher.
+
+### 2026-12-30: tasks read an entry before it was written
+
+Two of seven scripted fights stopped, both while loading and on a PC with other work: once with "read of unmapped guest address 0x0" in `Unit::tell_port`, once with SPU instruction `0x28000000` at 0x9890.
+The second is `stopd` in the game's own zlib: the packed data made no sense. Every release so far has this fault.
+
+- **Cause:** in the queue that feeds the unpacking tasks (`_cellSpursLFQueuePushBody`), the half at 8 is how far it is **written**, and the word at 0xc the places that are **taken**. We had them the other way round,
+  so an entry was announced before it was stored. A task that looked in between unpacked the piece of the round before, while its buffer was being filled again.
+- **Shown** by a build that lets threads sleep at random (`work/online/stir`, not in the repository): 2 of 6 loads stopped. In the dump of one, the task's copy of the line has 10 at 8 and 9 at 0xc, and its entry
+  is the old one. The game's code compares what readers have taken with the half at 8 and never looks at 0xc.
+- **Corrected** by exchanging the two: take a place, store the entry, then announce it.
+- The unpacked data was also wrong without a stop, for example a model with a wild pointer. So this can have been behind other rare crashes, freezes and wrong pictures. Not proven for any report by players.
+
+A second fault, found first and taken for the cause: `take` read the entry of a **job** queue with two loads, the port first, so it could give the old port with the new description. The test `entries_are_seen_whole`
+had 176,409 mixed reads of 20 million before and none now. It is a real fault, but the next fight stopped all the same. Whether the first stop came from it or from wrong data is not known.
+
+Two faults of the new network code were found on the way: a wait did not end if the socket was closed just before it began, and the port for players could not be opened again within half a second.

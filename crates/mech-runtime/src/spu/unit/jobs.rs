@@ -363,6 +363,11 @@ impl Unit<'_> {
         true
     }
 }
+/// The two words of an entry, both from the same moment: the second says whether the first is new.
+fn look_at(entry: u32) -> (u32, u32) {
+    let both = u64::from_be(mem::atomic64(entry).load(std::sync::atomic::Ordering::Acquire));
+    ((both >> 32) as u32, both as u32)
+}
 /// Takes a job out of a queue, or finds that there is none. Either counts in what this SPU does now.
 fn take(at: u32, was_running: bool) -> Next {
     let mut seen = [0; 128];
@@ -382,7 +387,7 @@ fn take(at: u32, was_running: bool) -> Next {
     }
     let read = half(&seen, queue::READ);
     let entry = word(&seen, queue::RING) + read as u32 * 8;
-    let (owner, what) = (mem::r32(entry), mem::r32(entry + 4));
+    let (owner, what) = look_at(entry);
     if (what & queue::TURN != 0) != (seen[queue::TURNS] & queue::READ_TURN != 0) {
         return Next::Again;
     }
@@ -448,5 +453,37 @@ mod tests {
         assert_eq!(waiting(&l), 1);
         set_half(&mut l, queue::WRITE, 3);
         assert_eq!(waiting(&l), 4);
+    }
+
+    /// An SPU looks at an entry while it is stored. It must see all of it or nothing: with the old port and the new
+    /// description, a job would be reported to a port of the past, or to address 0.
+    #[test]
+    fn entries_are_seen_whole() {
+        use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
+        const ENTRY: u32 = 0x10008;
+        mem::init().unwrap();
+        mem::commit(ENTRY & !0xfff, 0x1000).unwrap();
+        let done = AtomicBool::new(false);
+        let wrong = std::thread::scope(|s| {
+            s.spawn(|| {
+                let mut n = 0u32;
+                while !done.load(Relaxed) {
+                    n = n.wrapping_add(1);
+                    mem::w64(ENTRY, (n as u64) << 32 | n as u64);
+                }
+            });
+            while mem::load32(ENTRY) == 0 {
+                std::hint::spin_loop();
+            }
+            let wrong = (0..20_000_000)
+                .filter(|_| {
+                    let (owner, what) = look_at(ENTRY);
+                    owner != what
+                })
+                .count();
+            done.store(true, Relaxed);
+            wrong
+        });
+        assert_eq!(wrong, 0);
     }
 }
