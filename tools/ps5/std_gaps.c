@@ -5,6 +5,18 @@ int mech12_pthread_setname_np(void *thread, const char *name) { return scePthrea
 /* Tells of no loaded object, so a backtrace has addresses and no names. */
 int dl_iterate_phdr(int (*tell)(void *, size_t, void *), void *data) { (void)tell; (void)data; return 0; }
 
+/* `accept` that also sets flags. The only one that Rust's crate `socket2` asks for is to close it when another program is started, which a title never does. */
+#include <errno.h>
+#include <sys/socket.h>
+#define ONLY_CLOSE_ON_EXEC 0x10000000
+int accept4(int s, struct sockaddr *restrict from, socklen_t *restrict length, int flags) {
+    if (flags & ~ONLY_CLOSE_ON_EXEC) { errno = EINVAL; return -1; }
+    return accept(s, from, length);
+}
+
+/* The reason why `getaddrinfo` found nothing. The number is in the message besides. */
+const char *mech12_gai_strerror(int number) { (void)number; return "the name was not found"; }
+
 /* Rust's standard library is built for FreeBSD 12 and later, where file numbers have 64 bits. The console has the structures from before that.
  * build_probe.sh lets Rust call these functions, under names of their own, so that C code keeps the console's. */
 #include <dirent.h>

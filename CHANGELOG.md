@@ -4,6 +4,8 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 
 ## Not released yet
 
+## 0.1.3
+
 - **The publisher's last update of the game is supported, and needed from now on**: 1.02 for the USA disc, 1.01 for the European one. Online play, which is being worked on, will only
   meet players who have it. In the launcher, **Setup game > Game update** downloads it from Sony's server or takes your own `.pkg` file. On a PS5, take **Prepare for PS5** again, or copy the
   small folder `update` beside the game file. Your saves stay.
@@ -30,8 +32,7 @@ What a player notices. The details are in the [journal](docs/journal.md). What i
 - **The game shows the buttons that you have:** keyboard and mouse, Xbox, Nintendo, Steam Deck or PlayStation, after what you touched last. The launcher can fix one.
 - **FSR 1** (launcher: **Graphics > Upscaling**): a picture that is smaller than the screen is made larger with sharper edges.
 - The launcher has pages of their own for graphics and controls. The small menu in the game (Select + L3) has upscaling, motion aiming and the mouse too.
-- PS5 and Linux before 6.7: only the textures and vertices that the game has changed are read again, instead of all of them for each picture. **Not tried
-  on a PS5 yet.** A Steam Deck that was made to work like a PS5 drew the first mission about a third faster. Windows and newer Linux did this already.
+- PS5 and Linux before 6.7: only the textures and vertices that the game has changed are read again, instead of all of them for each picture. A Steam Deck that was made to work like a PS5 drew the first mission about a third faster. Windows and newer Linux did this already.
 
 ## 0.1.2
 

@@ -1173,3 +1173,10 @@ A second fault, found first and taken for the cause: `take` read the entry of a 
 had 176,409 mixed reads of 20 million before and none now. It is a real fault, but the next fight stopped all the same. Whether the first stop came from it or from wrong data is not known.
 
 Two faults of the new network code were found on the way: a wait did not end if the socket was closed just before it began, and the port for players could not be opened again within half a second.
+
+The sockets need `accept4` and `gai_strerror` on the PS5, which the console does not have: both are in `std_gaps.c` now. Compiling alone does not show such gaps, only linking the title does.
+
+### 2026-12-30: 0.1.3
+
+The user played the PS5 build of beta 4 with the game's update for almost three minutes at 4K: workshop as it should look, mission 1 begun at 60 pictures/s, no stop. Not tried before the release: a mission to its end with the update,
+and this version on a Steam Deck.

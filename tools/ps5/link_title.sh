@@ -18,7 +18,7 @@ cc() { PS5_PAYLOAD_SDK="$sdk" sh "$vulkan/tooling/prospero-clang18" "$@"; }
 cc -std=c++20 -O2 -fno-exceptions -fno-rtti -c "$native/app_crt.cpp" -o "$work/app_crt.o"
 for c in std_gaps threads log; do cc -std=c11 -O2 -Wall -Wextra -Werror -fPIC -c "$here/$c.c" -o "$work/$c.o"; done
 # Some of Rust's calls go through std_gaps.c, threads.c and log.c, which say why.
-names=(); for f in stat lstat fstat fstatat readdir pthread_create pthread_join pthread_detach pthread_setname_np write writev; do names+=("--redefine-sym=$f=mech12_$f"); done
+names=(); for f in stat lstat fstat fstatat readdir pthread_create pthread_join pthread_detach pthread_setname_np write writev gai_strerror; do names+=("--redefine-sym=$f=mech12_$f"); done
 llvm-objcopy "${names[@]}" "$rust" "$work/rust.a"
 # Only what `main` reaches: the rest of Rust's library asks for functions that the console lacks. The driver has to stay whole, so this is
 # not left to the last link.
